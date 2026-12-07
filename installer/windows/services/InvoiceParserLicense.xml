@@ -1,0 +1,22 @@
+<!-- WinSW v2 service definition. install-services.ps1 sets the logon account to the virtual account NT SERVICE\InvoiceParserLicense. -->
+<service>
+  <id>InvoiceParserLicense</id>
+  <name>Invoice Parser - License Agent</name>
+  <description>Licence renewal and update checks with Off Manual. Has no access to documents or the database.</description>
+  <executable>%BASE%\..\server\invoice-parser-license-agent.exe</executable>
+  <workingdirectory>%BASE%\..\server</workingdirectory>
+  <env name="IP_DATA_DIR" value="%ProgramData%\InvoiceParser\data"/>
+  <env name="IP_LICENSE_SERVER_URL" value="@LICENSE_SERVER_URL@"/>
+  <startmode>Automatic</startmode>
+  <delayedAutoStart/>
+  <onfailure action="restart" delay="10 sec"/>
+  <onfailure action="restart" delay="60 sec"/>
+  <onfailure action="none"/>
+  <resetfailure>1 hour</resetfailure>
+  <stoptimeout>30 sec</stoptimeout>
+  <logpath>%ProgramData%\InvoiceParser\logs\InvoiceParserLicense</logpath>
+  <log mode="roll-by-size">
+    <sizeThreshold>10240</sizeThreshold>
+    <keepFiles>8</keepFiles>
+  </log>
+</service>

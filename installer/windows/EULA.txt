@@ -1,0 +1,9 @@
+INVOICE PARSER BY OFF MANUAL - END USER LICENCE AGREEMENT
+
+PLACEHOLDER. The commercial licence terms must be supplied by Off Manual before any customer release.
+The release checklist (docs/RELEASE_CHECKLIST.md) blocks publishing an installer that still contains this text.
+
+Privacy summary (factual, from the product design):
+- Invoices, extracted data, client and company details are processed and stored only on this server.
+- The only outbound connection is the licence agent, which sends the licence key, a random installation id,
+  the app version and the peak number of signed-in users. See NETWORK_ENDPOINTS in the documentation.

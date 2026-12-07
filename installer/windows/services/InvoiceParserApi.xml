@@ -1,0 +1,22 @@
+<!-- WinSW v2 service definition. install-services.ps1 sets the logon account to the virtual account NT SERVICE\InvoiceParserApi. -->
+<service>
+  <id>InvoiceParserApi</id>
+  <name>Invoice Parser - API</name>
+  <description>Local API for the Invoice Parser desktop app. Listens on 127.0.0.1 only; no outbound network access.</description>
+  <executable>%BASE%\..\server\invoice-parser-api.exe</executable>
+  <workingdirectory>%BASE%\..\server</workingdirectory>
+  <env name="IP_DATA_DIR" value="%ProgramData%\InvoiceParser\data"/>
+  <env name="IP_RUN_WORKER" value="0"/>
+  <startmode>Automatic</startmode>
+  <delayedAutoStart/>
+  <onfailure action="restart" delay="10 sec"/>
+  <onfailure action="restart" delay="60 sec"/>
+  <onfailure action="none"/>
+  <resetfailure>1 hour</resetfailure>
+  <stoptimeout>30 sec</stoptimeout>
+  <logpath>%ProgramData%\InvoiceParser\logs\InvoiceParserApi</logpath>
+  <log mode="roll-by-size">
+    <sizeThreshold>10240</sizeThreshold>
+    <keepFiles>8</keepFiles>
+  </log>
+</service>

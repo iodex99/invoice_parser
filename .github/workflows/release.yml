@@ -1,0 +1,38 @@
+name: Release
+
+on:
+  push:
+    tags: ["v*.*.*"]
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    uses: ./.github/workflows/windows-build.yml
+    with:
+      version: ${{ github.ref_name }}
+    secrets:
+      SIGN_PFX_BASE64: ${{ secrets.SIGN_PFX_BASE64 }}
+      SIGN_PFX_PASSWORD: ${{ secrets.SIGN_PFX_PASSWORD }}
+      LICENSE_SERVER_URL: ${{ secrets.LICENSE_SERVER_URL }}
+
+  draft-release:
+    needs: build
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write # create the draft release only
+    steps:
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: invoice-parser-windows-${{ github.ref_name }}
+          path: dist
+      - name: Create a DRAFT release (published by a person after the release checklist)
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          gh release create "$TAG" --repo "$GITHUB_REPOSITORY" --draft --verify-tag \
+            --title "Invoice Parser $TAG" \
+            --notes "Draft. Complete docs/RELEASE_CHECKLIST.md before publishing. Tally import of the generated files is verified manually, not by CI." \
+            dist/build/* dist/THIRD_PARTY_NOTICES.md

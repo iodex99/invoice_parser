@@ -237,3 +237,19 @@ def test_cross_language_vector_from_control_plane() -> None:
     keyring = {key_id: public_key_from_b64(data["public_key"])}
     payload = verify(data["token"], "IPL1", keyring)
     assert payload == data["payload"]
+
+
+def test_service_config_file(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    from local_api.config import settings_from_env
+
+    cfg = tmp_path / "service.env"
+    cfg.write_text(
+        "# written by the installer\nIP_DATA_DIR="
+        + str(tmp_path / "d")
+        + "\nIP_DATABASE_URL=postgresql+psycopg://ip:secret@127.0.0.1/ip\nIP_WORKERS=3\nPATH=ignored\n"
+    )
+    monkeypatch.setenv("IP_CONFIG_FILE", str(cfg))
+    monkeypatch.delenv("IP_DATA_DIR", raising=False)
+    monkeypatch.setenv("IP_WORKERS", "2")  # the environment overrides the file
+    s = settings_from_env()
+    assert s.data_dir == tmp_path / "d" and s.workers == 2 and s.db_url.startswith("postgresql")

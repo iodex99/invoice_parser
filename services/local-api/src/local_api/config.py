@@ -67,8 +67,32 @@ class Settings(BaseModel):
             d.mkdir(parents=True, exist_ok=True)
 
 
+def config_file_path() -> Path:
+    base = os.environ.get("PROGRAMDATA") or str(Path.home())
+    return Path(os.environ.get("IP_CONFIG_FILE") or Path(base) / "InvoiceParser" / "config" / "service.env")
+
+
+def read_config_file(path: Path) -> dict[str, str]:
+    """``KEY=value`` lines written by the installer. The file's ACL allows only Administrators and the service
+    account, so the database password is not kept in service definitions or the registry."""
+    out: dict[str, str] = {}
+    try:
+        text = path.read_text(encoding="utf-8")
+    except OSError:
+        return out
+    for raw in text.splitlines():
+        line = raw.strip()
+        if not line or line.startswith("#") or "=" not in line:
+            continue
+        key, value = line.split("=", 1)
+        key = key.strip()
+        if key.startswith("IP_"):
+            out[key] = value.strip()
+    return out
+
+
 def settings_from_env() -> Settings:
-    env = os.environ
+    env = {**read_config_file(config_file_path()), **os.environ}  # real environment variables win
     kwargs: dict[str, object] = {}
     if env.get("IP_DATA_DIR"):
         kwargs["data_dir"] = Path(env["IP_DATA_DIR"])

@@ -204,3 +204,32 @@ def test_trap_catches_outbound_attempts(monkeypatch: pytest.MonkeyPatch) -> None
     with pytest.raises(OSError):
         urllib.request.urlopen("http://example.com", timeout=2)
     assert len(trap.attempts) == 3
+
+
+def test_no_telemetry_sdk_or_exporter_installed() -> None:
+    """FastAPI depends on the OpenTelemetry *API* package, which is a no-op on its own. No SDK, exporter, crash
+    reporter or analytics client may be installed, so nothing can be collected or sent."""
+    from importlib import metadata
+
+    installed = {(d.metadata["Name"] or "").lower() for d in metadata.distributions()}
+    forbidden = {
+        n
+        for n in installed
+        if n.startswith(
+            (
+                "opentelemetry-sdk",
+                "opentelemetry-exporter",
+                "opentelemetry-instrumentation",
+                "sentry",
+                "posthog",
+                "mixpanel",
+                "segment-analytics",
+                "bugsnag",
+                "rollbar",
+                "datadog",
+                "ddtrace",
+                "newrelic",
+            )
+        )
+    }
+    assert forbidden == set()

@@ -329,7 +329,8 @@ def main(argv: list[str] | None = None) -> int:
 
     ap = argparse.ArgumentParser(prog="invoice-parser-backup", description="Back up or restore Invoice Parser data.")
     sub = ap.add_subparsers(dest="cmd", required=True)
-    sub.add_parser("create")
+    c = sub.add_parser("create")
+    c.add_argument("--label", default="manual", choices=["manual", "pre-upgrade", "auto"])
     v = sub.add_parser("verify")
     v.add_argument("archive", type=Path)
     r = sub.add_parser("restore", help="restore (stop the Invoice Parser service first)")
@@ -338,7 +339,7 @@ def main(argv: list[str] | None = None) -> int:
     settings = get_settings()
     try:
         if args.cmd == "create":
-            info = create_backup(settings)
+            info = create_backup(settings, label=args.label)
             print(f"Backup written: {info.path} ({info.files} files)")
         elif args.cmd == "verify":
             m = verify_backup(args.archive)

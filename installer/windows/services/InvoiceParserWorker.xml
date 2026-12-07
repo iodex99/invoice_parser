@@ -1,0 +1,21 @@
+<!-- WinSW v2 service definition. install-services.ps1 sets the logon account to the virtual account NT SERVICE\InvoiceParserWorker. -->
+<service>
+  <id>InvoiceParserWorker</id>
+  <name>Invoice Parser - Document Worker</name>
+  <description>Reads invoices (OCR, extraction, validation) on this server. No network access.</description>
+  <executable>%BASE%\..\server\invoice-parser-worker.exe</executable>
+  <workingdirectory>%BASE%\..\server</workingdirectory>
+  <env name="IP_DATA_DIR" value="%ProgramData%\InvoiceParser\data"/>
+  <startmode>Automatic</startmode>
+  <delayedAutoStart/>
+  <onfailure action="restart" delay="10 sec"/>
+  <onfailure action="restart" delay="60 sec"/>
+  <onfailure action="none"/>
+  <resetfailure>1 hour</resetfailure>
+  <stoptimeout>30 sec</stoptimeout>
+  <logpath>%ProgramData%\InvoiceParser\logs\InvoiceParserWorker</logpath>
+  <log mode="roll-by-size">
+    <sizeThreshold>10240</sizeThreshold>
+    <keepFiles>8</keepFiles>
+  </log>
+</service>

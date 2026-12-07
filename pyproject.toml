@@ -22,6 +22,12 @@ dev = [
   "pip-audit>=2.7",
   "pip-licenses>=5.0",
 ]
+# Windows packaging only. PyInstaller is GPL-2.0 with a bootloader exception that permits distributing bundled
+# applications under any licence; it is a build tool and is not itself shipped as a library.
+build = [
+  "pyinstaller>=6.11",
+  "cyclonedx-bom>=5.1",
+]
 
 [tool.uv]
 package = false
