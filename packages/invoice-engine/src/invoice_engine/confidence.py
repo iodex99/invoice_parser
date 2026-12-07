@@ -99,7 +99,7 @@ def score_document(inv: ExtractedInvoice, *, auto_threshold: float = 0.95) -> Do
         route = Route.BLOCKED
         reasons.extend(i.message for i in errors[:5])
         doc = min(doc, 0.3)
-    elif warnings or weak or (not inv.items and inv.totals.taxable_amount.value is None):
+    elif warnings or weak or (not inv.active_items and inv.totals.taxable_amount.value is None):
         route = Route.NEEDS_REVIEW
         reasons.extend(i.message for i in warnings[:5])
         reasons.extend(f"Low confidence: {p}" for p in weak[:5])

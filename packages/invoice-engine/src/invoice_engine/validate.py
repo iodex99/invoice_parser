@@ -161,11 +161,14 @@ def validate_invoice(inv: ExtractedInvoice, cfg: ValidationConfig | None = None,
     # ------------------------------------------------------------------ line arithmetic
     line_taxable_sum = ZERO
     line_cgst = line_sgst = line_igst = line_cess = ZERO
-    lines_complete = bool(inv.items)
-    for it in inv.items:
+    items = inv.active_items
+    lines_complete = bool(items)
+    for line_no, it in enumerate(inv.items):
+        if it.removed:
+            continue
         q, r, disc = _v(it.quantity), _v(it.rate), _v(it.discount) or ZERO
         tv = _v(it.taxable_value)
-        ref = f"items[{it.index}]"
+        ref = f"items.{line_no}"  # the same path the review screen and edits use (position in the list)
         if q is not None and r is not None:
             gross = q * r
             if tv is None:
@@ -224,7 +227,7 @@ def validate_invoice(inv: ExtractedInvoice, cfg: ValidationConfig | None = None,
                 )
 
     # ------------------------------------------------------------------ totals
-    if inv.items and lines_complete:
+    if items and lines_complete:
         if (
             t.taxable_amount.effective is None
             and t.subtotal.effective is not None

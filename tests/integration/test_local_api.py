@@ -669,6 +669,68 @@ def test_review_lock_names_the_holder(client: TestClient, synth: ModuleType, tmp
     assert client.post(f"/api/documents/{doc['id']}/lock", headers=auth(tok)).status_code == 200
 
 
+def test_add_remove_restore_lines(client: TestClient, synth: ModuleType, tmp_path: Path) -> None:
+    admin = setup_admin(client)
+    company = _company(client, admin, synth)
+    pdf = _invoices(synth, tmp_path, 1)[0]
+    batch = client.post(f"/api/companies/{company['id']}/batches", headers=auth(admin), json={"name": "Lines"}).json()
+    client.post(
+        f"/api/batches/{batch['id']}/files",
+        headers=auth(admin),
+        files=[("files", (pdf.name, pdf.read_bytes(), "application/pdf"))],
+    )
+    drain(client)
+    doc = client.get("/api/documents", headers=auth(admin), params={"batch_id": batch["id"]}).json()["items"][0]
+    d = client.get(f"/api/documents/{doc['id']}", headers=auth(admin)).json()
+    items = d["extraction"]["items"]
+    n = len(items)
+    assert n >= 1
+    first = items[0]
+
+    def edit(version: int, **body: Any) -> Any:
+        return client.patch(f"/api/documents/{doc['id']}", headers=auth(admin), json={"version": version, **body})
+
+    # remove: the line stays, with its reading and evidence, but no longer counts
+    r = edit(d["version"], remove_lines=[0])
+    assert r.status_code == 200, r.text
+    d = r.json()
+    line = d["extraction"]["items"][0]
+    assert line["removed"] is True
+    assert line["description"]["value"] == first["description"]["value"]
+    assert line["taxable_value"]["evidence"] == first["taxable_value"]["evidence"]
+    # a removed line cannot be changed until it is restored
+    r = edit(d["version"], changes={"items.0.description": "x"})
+    assert r.status_code == 422 and "restore" in r.json()["detail"]["message"]
+    # nonsense is refused
+    assert edit(d["version"], remove_lines=[n + 5]).status_code == 422
+    assert edit(d["version"], remove_lines=[0], restore_lines=[0]).status_code == 422
+    assert edit(d["version"], add_lines=51).status_code == 422
+
+    # restore it, and add a line filled in by the reviewer in the same request
+    r = edit(
+        d["version"],
+        restore_lines=[0],
+        add_lines=1,
+        changes={f"items.{n}.description": "Loading charges", f"items.{n}.quantity": "1", f"items.{n}.rate": "250"},
+    )
+    assert r.status_code == 200, r.text
+    d = r.json()
+    items = d["extraction"]["items"]
+    assert items[0]["removed"] is False and len(items) == n + 1
+    added = items[n]
+    assert added["added_by_user"] is True and added["index"] == max(i["index"] for i in items[:n]) + 1
+    assert added["description"]["user_value"] == "Loading charges" and added["description"]["value"] is None
+    assert added["description"]["evidence"] is None and added["description"]["status"] == "corrected"
+    # the engine still derives what it can from the reviewer's values (and says so)
+    assert added["taxable_value"]["value"] == "250.00"
+    assert added["taxable_value"]["evidence"]["method"] == "derived"
+
+    events = [a for a in client.get("/api/audit", headers=auth(admin)).json() if a["action"] == "document.edited"]
+    details = [e["details"] for e in events]
+    assert any(x.get("lines_removed") == [first["index"]] for x in details)
+    assert any(x.get("lines_restored") == [first["index"]] and x.get("lines_added") == 1 for x in details)
+
+
 def test_queue_search_sort_counts_and_onboarding(client: TestClient, synth: ModuleType, tmp_path: Path) -> None:
     admin = setup_admin(client)
     ob = client.get("/api/dashboard", headers=auth(admin)).json()["onboarding"]

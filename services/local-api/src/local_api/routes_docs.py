@@ -39,6 +39,7 @@ from .processing import (
     EditError,
     UploadRejected,
     apply_edits,
+    apply_item_ops,
     effective_classification,
     enqueue,
     evaluate_document,
@@ -437,6 +438,10 @@ class EditIn(Strict):
     version: int
     changes: dict[str, Any] = Field(default_factory=dict, max_length=200)
     category: VoucherCategory | None = None
+    # line operations run before `changes`, so `changes` can fill in a line added in the same request
+    add_lines: int = Field(default=0, ge=0, le=50)
+    remove_lines: list[int] = Field(default_factory=list, max_length=500)
+    restore_lines: list[int] = Field(default_factory=list, max_length=500)
 
 
 @router.patch("/documents/{doc_id}")
@@ -449,6 +454,7 @@ def edit_document(doc_id: str, body: EditIn, p: CanReview, db: DbDep) -> dict[st
         raise api_error(status.HTTP_409_CONFLICT, "not_editable", f"A document that is {d.status} cannot be edited.")
     inv = load_invoice(d)
     try:
+        line_ops = apply_item_ops(inv, add=body.add_lines, remove=body.remove_lines, restore=body.restore_lines)
         touched = apply_edits(inv, body.changes)
     except EditError as e:
         raise api_error(422, "invalid_edit", str(e)) from e
@@ -470,7 +476,7 @@ def edit_document(doc_id: str, body: EditIn, p: CanReview, db: DbDep) -> dict[st
         user=p.user,
         entity="document",
         entity_id=d.id,
-        details={"fields": touched, "category": body.category.value if body.category else None},
+        details={"fields": touched, "category": body.category.value if body.category else None, **line_ops},
     )
     _commit(db, d)
     return doc_detail(d)

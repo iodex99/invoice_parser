@@ -69,6 +69,12 @@ function lockedBy(e: ApiError): LockState {
 
 type LockState = { k: 'none' } | { k: 'pending' } | { k: 'mine' } | { k: 'other'; holder: string; name?: string };
 type SaveState = 'idle' | 'pending' | 'saving' | 'saved' | 'error';
+interface LineOps {
+  add: number;
+  remove: number[];
+  restore: number[];
+}
+const NO_LINE_OPS: LineOps = { add: 0, remove: [], restore: [] };
 type Dialog = null | 'reject' | 'exclude' | 'duplicate' | 'retry' | 'delete' | 'help';
 
 function fieldDomId(path: string): string {
@@ -226,6 +232,8 @@ export function ReviewScreen({ docId, queue }: { docId: string; queue: string[] 
   const draftsRef = useRef(drafts);
   draftsRef.current = drafts;
   const categoryRef = useRef<VoucherCategory | null>(null);
+  /** Line operations waiting for the next save (sent with any pending drafts, in the same request). */
+  const lineOpsRef = useRef<LineOps>(NO_LINE_OPS);
   const chain = useRef<Promise<boolean>>(Promise.resolve(true));
   const timer = useRef<number | null>(null);
   const lockRef = useRef(lock);
@@ -236,6 +244,10 @@ export function ReviewScreen({ docId, queue }: { docId: string; queue: string[] 
   const issues = useMemo(() => sortIssues(inv?.issues ?? []), [inv]);
   const order = useMemo(() => fieldOrder(inv), [inv]);
   const attention = useMemo(() => attentionPaths(inv, issueMap, drafts), [inv, issueMap, drafts]);
+  // list positions are kept (edit paths use them), removed lines are listed apart
+  const lines = useMemo(() => (inv?.items ?? []).map((item, i) => ({ item, i })), [inv]);
+  const activeLines = useMemo(() => lines.filter((l) => !l.item.removed), [lines]);
+  const removedLines = useMemo(() => lines.filter((l) => l.item.removed), [lines]);
   const editable =
     !!doc && EDITABLE.has(doc.status) && lock.k === 'mine' && can('review') && !readOnly && !conflict && !!inv;
 
@@ -301,6 +313,9 @@ export function ReviewScreen({ docId, queue }: { docId: string; queue: string[] 
     if (!current) return true;
     const snapshot = { ...draftsRef.current };
     const category = categoryRef.current;
+    const ops = lineOpsRef.current;
+    const hasOps = ops.add > 0 || ops.remove.length > 0 || ops.restore.length > 0;
+    lineOpsRef.current = NO_LINE_OPS;
     const changes: Record<string, unknown> = {};
     const errors: Record<string, string> = {};
     for (const [path, text] of Object.entries(snapshot)) {
@@ -309,7 +324,7 @@ export function ReviewScreen({ docId, queue }: { docId: string; queue: string[] 
       else errors[path] = parsed.error;
     }
     setFieldErrors(errors);
-    if (!Object.keys(changes).length && !category) {
+    if (!Object.keys(changes).length && !category && !hasOps) {
       setSaveState(Object.keys(errors).length ? 'error' : 'idle');
       return !Object.keys(errors).length;
     }
@@ -317,6 +332,9 @@ export function ReviewScreen({ docId, queue }: { docId: string; queue: string[] 
     try {
       const body: Record<string, unknown> = { version: current.version, changes };
       if (category) body.category = category;
+      if (ops.add) body.add_lines = ops.add;
+      if (ops.remove.length) body.remove_lines = ops.remove;
+      if (ops.restore.length) body.restore_lines = ops.restore;
       const updated = await patch<DocumentDetail>(`/api/documents/${current.id}`, body);
       docRef.current = updated;
       setDoc(updated);
@@ -392,6 +410,31 @@ export function ReviewScreen({ docId, queue }: { docId: string; queue: string[] 
   const setCategory = (c: VoucherCategory): void => {
     categoryRef.current = c;
     void flush();
+  };
+
+  // ---------------------------------------------------------------- line items
+  const removeLine = (pos: number): void => {
+    // unsaved typing on the line would be refused once it is removed: drop it
+    const prefix = `items.${pos}.`;
+    const kept = Object.fromEntries(Object.entries(draftsRef.current).filter(([p]) => !p.startsWith(prefix)));
+    draftsRef.current = kept;
+    setDrafts(kept);
+    if (focused?.startsWith(prefix)) setFocused(null);
+    lineOpsRef.current = { ...lineOpsRef.current, remove: [...lineOpsRef.current.remove, pos] };
+    void flush().then((ok) => {
+      if (ok) notify(`Line ${docRef.current?.extraction?.items[pos]?.index ?? pos + 1} removed. It is kept under "Removed lines" and can be restored.`, 'success');
+    });
+  };
+  const restoreLine = (pos: number): void => {
+    lineOpsRef.current = { ...lineOpsRef.current, restore: [...lineOpsRef.current.restore, pos] };
+    void flush();
+  };
+  const addLine = (): void => {
+    const pos = docRef.current?.extraction?.items.length ?? 0;
+    lineOpsRef.current = { ...lineOpsRef.current, add: lineOpsRef.current.add + 1 };
+    void flush().then((ok) => {
+      if (ok) focusPath(`items.${pos}.description`);
+    });
   };
 
   const applyCandidate = (path: string, value: unknown): void => {
@@ -930,9 +973,19 @@ export function ReviewScreen({ docId, queue }: { docId: string; queue: string[] 
               })}
 
               <section className="panel" aria-labelledby="items-h">
-                <h2 id="items-h">Line items ({inv.items.length})</h2>
-                {inv.items.length === 0 ? (
-                  <div className="small muted">No line items were read.</div>
+                <div className="row between">
+                  <h2 id="items-h">Line items ({activeLines.length})</h2>
+                  {editable ? (
+                    <Button small variant="secondary" onClick={addLine} title="Add a line the reader missed">
+                      + Add line
+                    </Button>
+                  ) : null}
+                </div>
+                {activeLines.length === 0 ? (
+                  <div className="small muted">
+                    {inv.items.length ? 'Every line was removed.' : 'No line items were read.'}
+                    {editable ? ' Use "Add line" to type one in.' : ''}
+                  </div>
                 ) : (
                   <div className="items-scroll">
                     <table className="table items">
@@ -942,15 +995,29 @@ export function ReviewScreen({ docId, queue }: { docId: string; queue: string[] 
                           {ITEM_COLUMNS.map((c) => (
                             <th key={c.key}>{c.label}</th>
                           ))}
+                          {editable ? <th><span className="sr-only">Remove</span></th> : null}
                         </tr>
                       </thead>
                       <tbody>
-                        {inv.items.map((item, i) => {
+                        {activeLines.map(({ item, i }) => {
                           const rowIssues = issueMap.get(`items.${i}`) ?? [];
                           return (
                             <tr key={i} className={rowIssues.length ? `sev-${worstSeverity(rowIssues)}` : undefined}>
-                              <td className="muted" title={rowIssues.map((x) => x.message).join('\n')}>
+                              <td
+                                className="muted"
+                                title={[
+                                  item.added_by_user ? 'Added by a reviewer (not read from the page)' : '',
+                                  ...rowIssues.map((x) => x.message),
+                                ]
+                                  .filter(Boolean)
+                                  .join('\n')}
+                              >
                                 {item.index ?? i + 1}
+                                {item.added_by_user ? (
+                                  <span className="line-added" aria-label="added by a reviewer">
+                                    +
+                                  </span>
+                                ) : null}
                               </td>
                               {ITEM_COLUMNS.map((c) => {
                                 const path = `items.${i}.${c.key}`;
@@ -968,10 +1035,23 @@ export function ReviewScreen({ docId, queue }: { docId: string; queue: string[] 
                                       .filter(Boolean)
                                       .join('\n')}
                                   >
-                                    <FieldInput {...editorProps(path, `Item ${i + 1} ${c.label}`, true)} />
+                                    <FieldInput {...editorProps(path, `Item ${item.index ?? i + 1} ${c.label}`, true)} />
                                   </td>
                                 );
                               })}
+                              {editable ? (
+                                <td>
+                                  <button
+                                    type="button"
+                                    className="line-remove"
+                                    onClick={() => removeLine(i)}
+                                    aria-label={`Remove line ${item.index ?? i + 1}`}
+                                    title="Remove this line (for example a total or a note read as an item). It can be restored."
+                                  >
+                                    ×
+                                  </button>
+                                </td>
+                              ) : null}
                             </tr>
                           );
                         })}
@@ -979,6 +1059,33 @@ export function ReviewScreen({ docId, queue }: { docId: string; queue: string[] 
                     </table>
                   </div>
                 )}
+                {removedLines.length ? (
+                  <details className="removed-lines">
+                    <summary>Removed lines ({removedLines.length})</summary>
+                    <p className="small muted">
+                      Not counted in the checks or exported. What was read stays here, with its place on the page.
+                    </p>
+                    <ul>
+                      {removedLines.map(({ item, i }) => {
+                        const desc = effectiveValue(item.description);
+                        const amount = effectiveValue(item.taxable_value);
+                        return (
+                          <li key={i}>
+                            <span>
+                              Line {item.index ?? i + 1}: {desc ? displayValue(desc, 'text') : '(no description)'}
+                              {amount != null ? ` · ${displayValue(amount, 'amount')}` : ''}
+                            </span>
+                            {editable ? (
+                              <Button small variant="ghost" onClick={() => restoreLine(i)}>
+                                Restore
+                              </Button>
+                            ) : null}
+                          </li>
+                        );
+                      })}
+                    </ul>
+                  </details>
+                ) : null}
               </section>
 
               <section className="panel small muted" aria-label="Document information">

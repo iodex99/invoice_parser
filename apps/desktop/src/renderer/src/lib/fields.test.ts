@@ -214,3 +214,27 @@ describe('fields to check', () => {
     expect(nextAttention(order, [], null, 1)).toBeNull();
   });
 });
+
+describe('removed lines', () => {
+  const withRemoved = {
+    ...inv,
+    items: [
+      { index: 1, quantity: field('2'), description: field('Widget') },
+      { index: 2, quantity: field(null), description: field('Sub total'), removed: true },
+      { index: 3, quantity: field(null), description: field(null, { user_value: 'Loading' }), added_by_user: true },
+    ],
+  } as unknown as ExtractedInvoice;
+
+  it('leave the review order and the attention list, keeping list positions for the others', () => {
+    const order = fieldOrder(withRemoved);
+    expect(order.some((p) => p.startsWith('items.1.'))).toBe(false);
+    expect(order).toContain('items.0.quantity');
+    expect(order).toContain('items.2.quantity');
+    expect(attentionPaths(withRemoved, new Map()).some((p) => p.startsWith('items.1.'))).toBe(false);
+  });
+
+  it('draw no evidence boxes', () => {
+    expect(evidenceBoxes(withRemoved, 0).some((b) => b.path.startsWith('items.1.'))).toBe(false);
+    expect(evidenceBoxes(withRemoved, 0).some((b) => b.path === 'items.0.quantity')).toBe(true);
+  });
+});

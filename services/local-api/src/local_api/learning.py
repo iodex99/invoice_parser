@@ -63,6 +63,8 @@ def corrections(inv: ExtractedInvoice) -> list[tuple[str, str, str, str]]:
             if f.user_value is not None and _norm(f.user_value) != _norm(f.value):
                 out.append((f"{side}.{name}", _norm(f.value), str(f.value or ""), str(f.user_value)))
     for item in inv.items:
+        if item.removed or item.added_by_user:  # nothing was read there to learn a correction from
+            continue
         desc = _norm(item.description.effective)
         if not desc:
             continue
@@ -148,7 +150,7 @@ def apply_rules(db: DbSession, inv: ExtractedInvoice, company_id: str) -> list[s
         elif field.startswith("items."):
             name = field.split(".", 1)[1]
             desc_match, _, old = match.partition("|")
-            for item in inv.items:
+            for item in inv.active_items:
                 f = getattr(item, name, None)
                 if f is not None and _norm(item.description.effective) == desc_match and _norm(f.value) == old:
                     targets.append(f)

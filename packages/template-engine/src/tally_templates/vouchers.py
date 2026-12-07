@@ -289,7 +289,7 @@ def build_voucher(
         ("other", Decimal(t.other_charges.effective or 0), mapping.other_charges_ledger),
     ]
     charges_total = sum((c[1] for c in charges), ZERO)
-    usable_items = [it for it in inv.items if it.taxable_value.effective is not None]
+    usable_items = [it for it in inv.active_items if it.taxable_value.effective is not None]
     unknown_rate_items: list[int] = []
     if usable_items:
         for it in usable_items:

@@ -294,6 +294,10 @@ export interface LineItem {
   line_total: Field<string>;
   page: number | null;
   bbox: BBox | null;
+  /** Removed by a reviewer: kept with what was read and its evidence, but ignored by checks and exports. */
+  removed?: boolean;
+  /** Typed in by a reviewer: user values only, nothing on the page. */
+  added_by_user?: boolean;
 }
 
 export interface Totals {

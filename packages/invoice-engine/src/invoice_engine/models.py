@@ -165,6 +165,10 @@ class LineItem(BaseModel):
     line_total: Field[Decimal] = PField(default_factory=Field)
     page: int | None = None
     bbox: BBox | None = None
+    # Reviewer changes to the list of lines. A removed line keeps its values and evidence (so the change can be
+    # undone and audited) but is ignored by checks and exports. An added line has user values only, no evidence.
+    removed: bool = False
+    added_by_user: bool = False
 
 
 class Totals(BaseModel):
@@ -257,6 +261,11 @@ class ExtractedInvoice(BaseModel):
     ocr_mean_confidence: float | None = None
     qr_payload: dict[str, Any] | None = None
     engine_version: str = ""
+
+    @property
+    def active_items(self) -> list[LineItem]:
+        """The lines that count: everything except lines a reviewer removed."""
+        return [it for it in self.items if not it.removed]
 
     def all_issues(self, severity: str | None = None) -> list[Issue]:
         return [i for i in self.issues if severity is None or i.severity == severity]

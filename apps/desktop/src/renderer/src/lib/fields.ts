@@ -376,7 +376,8 @@ export function evidenceBoxes(inv: ExtractedInvoice | null, page: number): { pat
   for (const g of GROUPS) {
     for (const def of g.fields) add(`${g.root}.${def.key}`, getField(inv, `${g.root}.${def.key}`));
   }
-  inv.items.forEach((_, i) => {
+  inv.items.forEach((it, i) => {
+    if (it.removed) return;
     for (const c of ITEM_COLUMNS) add(`items.${i}.${c.key}`, getField(inv, `items.${i}.${c.key}`));
   });
   return out;
@@ -402,7 +403,8 @@ export function fieldOrder(inv: ExtractedInvoice | null | undefined): string[] {
     if (!getAtPath(inv, g.root)) continue;
     for (const f of g.fields) out.push(`${g.root}.${f.key}`);
   }
-  inv.items.forEach((_, i) => {
+  inv.items.forEach((it, i) => {
+    if (it.removed) return;
     for (const c of ITEM_COLUMNS) out.push(`items.${i}.${c.key}`);
   });
   return out;

@@ -20,7 +20,7 @@ from invoice_engine.confidence import Route, score_document
 from invoice_engine.dates import parse_date
 from invoice_engine.duplicates import Fingerprint, find_duplicates, invoice_no_key, supplier_key
 from invoice_engine.filesafety import FileKind, SafetyStatus, sniff
-from invoice_engine.models import DocumentType, ExtractedInvoice, FieldStatus
+from invoice_engine.models import DocumentType, ExtractedInvoice, FieldStatus, LineItem
 from invoice_engine.numbers import parse_amount
 from invoice_engine.pipeline import PipelineOptions, process_file
 from invoice_engine.validate import validate_invoice
@@ -414,6 +414,8 @@ def apply_edits(inv: ExtractedInvoice, changes: dict[str, Any]) -> list[str]:
                 obj = getattr(obj, p)
             else:
                 raise EditError(f"unknown field {path!r}")
+        if isinstance(obj, LineItem) and obj.removed:
+            raise EditError(f"line {obj.index} was removed; restore it before changing it")
         leaf = parts[-1]
         if leaf == "address_lines":
             if not isinstance(raw, list):
@@ -429,6 +431,37 @@ def apply_edits(inv: ExtractedInvoice, changes: dict[str, Any]) -> list[str]:
             f.status = FieldStatus.CORRECTED
         touched.append(path)
     return touched
+
+
+MAX_LINES = 500
+
+
+def apply_item_ops(inv: ExtractedInvoice, *, add: int, remove: list[int], restore: list[int]) -> dict[str, Any]:
+    """Add empty lines, or remove / restore lines by position. Nothing is deleted: a removed line keeps its values
+    and evidence and can be restored. Returns what changed, for the audit record."""
+    if add and len(inv.items) + add > MAX_LINES:
+        raise EditError(f"an invoice can have at most {MAX_LINES} lines")
+    if set(remove) & set(restore):
+        raise EditError("a line cannot be removed and restored at once")
+    for pos in [*remove, *restore]:
+        if not 0 <= pos < len(inv.items):
+            raise EditError(f"no line at position {pos}")
+    out: dict[str, Any] = {}
+    removed = [pos for pos in sorted(set(remove)) if not inv.items[pos].removed]
+    restored = [pos for pos in sorted(set(restore)) if inv.items[pos].removed]
+    for pos in removed:
+        inv.items[pos].removed = True
+    for pos in restored:
+        inv.items[pos].removed = False
+    if add:
+        start = max((it.index for it in inv.items), default=0)
+        inv.items.extend(LineItem(index=start + k + 1, added_by_user=True) for k in range(add))
+        out["lines_added"] = add
+    if removed:
+        out["lines_removed"] = [inv.items[p].index for p in removed]
+    if restored:
+        out["lines_restored"] = [inv.items[p].index for p in restored]
+    return out
 
 
 def revalidate(inv: ExtractedInvoice) -> None:
