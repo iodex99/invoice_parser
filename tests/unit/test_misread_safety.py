@@ -123,3 +123,43 @@ def test_taxable_value_is_not_computed_from_lines_that_disagree_with_the_printed
     agree.totals.subtotal = Field.found(Decimal("8493.00"), "8,493.00", Method.OCR)
     validate_invoice(agree)
     assert agree.totals.taxable_amount.value == Decimal("8493.00")
+
+
+def test_a_taxable_value_summed_from_ocr_lines_is_uncertain() -> None:
+    from invoice_engine.models import FieldStatus
+
+    scan = ExtractedInvoice(items=[_line(1, "225.00"), _line(2, "8268.00")])  # no sub-total printed
+    validate_invoice(scan)
+    assert scan.totals.taxable_amount.value == Decimal("8493.00")
+    assert scan.totals.taxable_amount.status == FieldStatus.UNCERTAIN
+
+    pdf = ExtractedInvoice(items=[_line(1, "225.00")])
+    for f in (pdf.items[0].quantity, pdf.items[0].rate, pdf.items[0].taxable_value):
+        assert f.evidence is not None
+        f.evidence.method = Method.PDF_TEXT
+    validate_invoice(pdf)
+    assert pdf.totals.taxable_amount.status == FieldStatus.OK
+
+
+def test_an_ocr_name_with_a_glued_company_suffix_is_uncertain_but_unchanged() -> None:
+    from invoice_engine.extract import _flag_glued_suffix
+    from invoice_engine.models import FieldStatus
+
+    glued = Field.found("Delta RetailLLP", "Delta RetailLLP", Method.OCR, confidence=0.97, status=FieldStatus.OK)
+    _flag_glued_suffix(glued)
+    assert glued.value == "Delta RetailLLP" and glued.status == FieldStatus.UNCERTAIN
+    for name in ("Delta Retail LLP", "Kaveri Electricals Pvt Ltd", "Shree Ganesh Traders"):
+        f = Field.found(name, name, Method.OCR, confidence=0.97, status=FieldStatus.OK)
+        _flag_glued_suffix(f)
+        assert f.status == FieldStatus.OK, name
+
+
+def test_a_seller_label_missing_a_letter_is_not_the_name() -> None:
+    page = _page(
+        [("TAX INVOICE", 0.4)],
+        [("Seler", 0.05)],
+        [("Kaveri Electricals Pvt Ltd", 0.05)],
+        [("Buyer", 0.05)],
+        [("Delta Retail LLP", 0.05)],
+    )
+    assert extract_document([page]).supplier.legal_name.value == "Kaveri Electricals Pvt Ltd"

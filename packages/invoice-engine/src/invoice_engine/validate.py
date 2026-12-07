@@ -13,7 +13,7 @@ from datetime import date, timedelta
 from decimal import ROUND_CEILING, ROUND_FLOOR, Decimal
 
 from . import gstin
-from .models import DocumentType, ExtractedInvoice, Field, FieldStatus, Issue, Method
+from .models import DocumentType, ExtractedInvoice, Field, FieldStatus, Issue, LineItem, Method
 
 ZERO = Decimal("0")
 
@@ -53,6 +53,12 @@ def _words_agree(words: Decimal, total: Decimal) -> bool:
         return False
     other = total if whole[0] is words else words
     return other.to_integral_value(ROUND_FLOOR) <= whole[0] <= other.to_integral_value(ROUND_CEILING)
+
+
+def _read_by_ocr(it: LineItem) -> bool:
+    return any(
+        f.evidence is not None and f.evidence.method == Method.OCR for f in (it.quantity, it.rate, it.taxable_value)
+    )
 
 
 def _derive(f: Field[Decimal], value: Decimal, rule: str) -> Field[Decimal]:
@@ -269,6 +275,10 @@ def validate_invoice(inv: ExtractedInvoice, cfg: ValidationConfig | None = None,
             )
         elif t.taxable_amount.effective is None:
             t.taxable_amount = _derive(t.taxable_amount, line_taxable_sum, "sum of line taxable values")
+            if any(_read_by_ocr(it) for it in items):
+                # nothing printed confirms a sum of OCR'd lines: one misread digit changes it
+                t.taxable_amount.status = FieldStatus.UNCERTAIN
+                t.taxable_amount.messages.append("Sum of lines read by OCR; check it against the page.")
         elif not _close(t.taxable_amount.effective, line_taxable_sum, cfg.sum_tolerance):
             # printed taxable may include freight; checked again in the grand total equation
             charges = sum((_v(x) or ZERO) for x in (t.freight, t.packing, t.other_charges))

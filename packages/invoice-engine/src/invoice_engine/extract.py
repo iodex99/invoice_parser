@@ -208,6 +208,17 @@ def find_labelled_value(
 _SLASH_MISREAD = re.compile(r"[A-Za-z][Il|](?:20)?\d{2}-\d{2}(?!\d)")
 
 
+_GLUED_SUFFIX = re.compile(r"[a-z](?:LLP|Ltd|Pvt|Limited|Private|Industries|Enterprises|Traders)(?![a-z])")
+
+
+def _flag_glued_suffix(f: Field[str]) -> None:
+    """Mark, never change, an OCR'd name whose company suffix is glued to the word before it ("Delta RetailLLP")."""
+    ev = f.evidence
+    if f.value and ev and ev.method == Method.OCR and f.status == FieldStatus.OK and _GLUED_SUFFIX.search(f.value):
+        f.status = FieldStatus.UNCERTAIN
+        f.messages.append("OCR may have lost a space in this name; check it against the page.")
+
+
 def _flag_slash_misread(f: Field[str]) -> None:
     """Mark, never change, an OCR'd number where a letter sits in the usual place of a "/"."""
     ev = f.evidence
@@ -229,7 +240,7 @@ _BUYER_LABEL = re.compile(
 _SHIP_LABEL = re.compile(
     r"(?i)\b(ship(?:ped)?\s*to|consignee|delivery\s+address|details\s+of\s+consignee|deliver\s+to)\b"
 )
-_SELLER_LABEL = re.compile(r"(?i)\b(sold\s*by|seller|supplier|vendor|from|details\s+of\s+supplier|billed\s+by)\b")
+_SELLER_LABEL = re.compile(r"(?i)\b(sold\s*by|sel+er|supplier|vendor|from|details\s+of\s+supplier|billed\s+by)\b")
 _ADDRESS_STOP = re.compile(
     r"(?i)\b(gstin|gst\s*no|state\s*(?:code|name)?|pan|phone|ph\.?|mobile|mob|tel|email|e-mail|contact|"
     r"invoice|date|place\s+of\s+supply|cin|fssai|website)(?![a-z])"  # not \b: OCR may glue "Phone020-..."
@@ -376,7 +387,7 @@ def _clean_name(s: str) -> str:
 
 _LABEL_PREFIX = re.compile(
     r"(?i)^[(\[]?\s*(m/s\.?|messrs\.?|name\s*[:\-]?|[bs]ill(?:ed)?[\s:.]*to|ship(?:ped)?\s*to|buyer|consignee|"
-    r"sold\s*by|seller|supplier|customer\s+name|details\s+of\s+\w+|from|billed\s*by|vendor)(?![A-Za-z])"
+    r"sold\s*by|sel+er|supplier|customer\s+name|details\s+of\s+\w+|from|billed\s*by|vendor)(?![A-Za-z])"
     r"\s*[)\]'`]?\s*[:\-]?\s*"  # also a label fragment left in brackets: "(Ship to)", "Bill to)"
 )
 
@@ -793,6 +804,8 @@ def extract_document(pages: list[PageText]) -> ExtractedInvoice:
         exclude = {str(p.legal_name.value).lower() for p in (inv.buyer, inv.consignee) if p.legal_name.value}
         inv.supplier.legal_name = _name_from_letterhead(doc, exclude)
     _assign_unplaced_gstins(doc, inv, blocks, gst_hits)
+    for p in (inv.supplier, inv.buyer, inv.consignee):
+        _flag_glued_suffix(p.legal_name)
 
     # line items and totals
     items, table_end, tax_summary = extract_line_items(doc)
