@@ -1,0 +1,81 @@
+# Invoice Parser — guide for firm staff
+
+Invoice Parser reads purchase and sales invoices (PDFs, scans, phone photos) on your firm's own server and turns
+them into TallyPrime import files. Invoices never leave the server. The app contacts Off Manual only to check
+the licence.
+
+The same information is in the app under **Help & glossary**.
+
+## Who does what
+
+| Role | Can do |
+|---|---|
+| **Firm Admin** | Everything: users, companies, settings, backups, audit log, licence, deleting documents |
+| **Reviewer** | Upload, review, approve, export, manage client companies |
+| **User** | Upload and correct fields. Cannot approve or export |
+
+## First day (Firm Admin)
+
+The **Dashboard** shows a getting-started checklist. Work through it top to bottom:
+
+1. **Add a client company** (Companies → New company): its name, GSTIN(s) and state. The GSTIN decides whether
+   an invoice is a purchase or a sale for this company.
+2. **Set the Tally ledger names** (Companies → Edit → *Tally ledger names*). Use the names exactly as they exist
+   in the client's TallyPrime company. `{rate}` stands for the full GST rate and `{half}` for the CGST/SGST rate;
+   the form shows what each pattern gives at 18%. Leave a field empty to use the standard name.
+3. **Add your team** (Users → New user). Give everyone their own sign-in.
+4. **Turn on two-step sign-in** for your account (click your name, top right).
+5. **Take a backup** (Backups → Back up now). Automatic backups also run every 24 hours. Copy the backup folder
+   to encrypted media off the server.
+
+## Every day
+
+1. **Upload.** Open *Batches & upload* and drag invoices onto the dashed box, or click *Choose files…*. Files
+   go into the open batch (or a new, dated one). Reading starts at once; the progress bar shows how far it got.
+2. **Review.** *Dashboard → Next up → Start reviewing*, or the *Document queue*. Use the search box (press `/`)
+   to find a file, invoice number, GSTIN, party or amount.
+   - Click a field to see where it was read on the page.
+   - Press **N** to jump to the next field that still needs a look (uncertain, missing, invalid or flagged).
+     The button *Next to check* shows how many are left.
+   - Type a correction, or press **Enter** to confirm an uncertain value that is right.
+   - **A** approves, **J / K** move to the next / previous document, **?** lists every shortcut.
+   - The app never guesses: if a value could not be read with confidence, it is flagged for you, not filled in.
+3. **Approve.** *Auto-ready* documents (every key field read with high confidence, nothing flagged) can be
+   approved together from the queue. A quick look is still wise.
+4. **Export.** *Tally exports → Export approved documents*, then *Download…*. Each package is checked against
+   the TallyPrime template rules before it is released, and contains an exceptions report and the list of
+   masters (ledgers, stock items, units) it needs.
+5. **Import into TallyPrime yourself.** Create the listed masters first, import, then check Tally's import log
+   and the voucher count. **The app cannot see Tally, so this step is not verified automatically.**
+
+## What the labels mean
+
+| Document status | Meaning |
+|---|---|
+| Needs review | Some fields are uncertain or there are warnings |
+| Blocked | Errors (for example totals that do not add up) must be fixed before approval |
+| Auto-ready | Read with high confidence, nothing flagged |
+| Possible duplicate | Looks like another document: the same file, the same supplier and invoice number, or a first page that looks the same. Open it to compare |
+| Password needed | Use *Retry…* on the document and enter the PDF's password |
+
+Field labels: **OK**, **Uncertain** (confirm or correct), **Missing**, **Invalid** (fails a check such as the
+GSTIN check digit), **Conflict** (the invoice shows different values in different places), **Corrected** (changed
+by a reviewer; the original reading is kept).
+
+## When something looks wrong
+
+- **Many uncertain fields on a scan:** rescan at 300 dpi, flat and straight, in good light.
+- **Wrong voucher type:** check the company's GSTIN under Companies.
+- **Tally refuses the import:** create the masters listed in the package, then import again.
+- **"Service not reachable":** the Invoice Parser service on the server is stopped; ask the Firm Admin.
+- **The banner says read-only:** the licence has lapsed past its grace period. You can still view documents,
+  export what is already approved, take backups and delete, but not upload or approve. See *Licence*.
+
+## Privacy and deletion
+
+- A Firm Admin can delete a document or an export package (with a reason). The audit log records that it
+  happened, not what it contained. Older backups still hold it until they are pruned.
+- An optional retention period deletes finished documents and export packages automatically
+  (`IP_RETENTION_DAYS` on the server; see *Privacy & security* in the app).
+- The *Audit log* shows every sign-in, change, decision and export; *Verify chain* checks that no entry was
+  altered or removed.

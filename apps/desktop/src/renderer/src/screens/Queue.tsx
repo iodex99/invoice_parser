@@ -299,7 +299,7 @@ export function QueueScreen({ initial }: { initial: Extract<Route, { name: 'queu
                   {d.duplicates ? (
                     <span
                       className="badge badge-warn"
-                      title={`Looks like ${d.duplicates === 1 ? 'another document' : `${d.duplicates} other documents`} (same supplier and invoice number, or the same file). Open it to compare.`}
+                      title={`Looks like ${d.duplicates === 1 ? 'another document' : `${d.duplicates} other documents`} (the same file, the same supplier and invoice number, or a page that looks the same). Open it to compare.`}
                     >
                       Possible duplicate
                     </span>

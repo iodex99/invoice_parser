@@ -42,6 +42,22 @@ All notable changes. Versions follow semantic versioning. Dates are IST.
 - **Desktop client (Electron + React):** the full review workflow over a token-isolated, allowlisted IPC bridge
   to the local API; loopback only, `connect-src 'none'`, sandboxed renderer, Electron fuses, no telemetry or
   auto-update.
+- **Easier to use, for every role:**
+  - Dashboard: a getting-started checklist for each role and a "Next up" list with direct actions.
+  - Queue: search by file, invoice number, GSTIN, party or amount (`/`), sorting, counts on the status
+    filters, a clear "Possible duplicate" badge.
+  - Upload by dragging files onto the Batches screen. Paths come only from real dropped files (resolved in
+    the preload), and the main process re-checks each one. A dated batch is created when none is open.
+  - Review: "Next to check" (N / Shift+N) steps through the fields that still need a look.
+  - Tally ledger names are edited in a form, with a preview of rate patterns; raw JSON remains as an
+    advanced view.
+  - A Help & glossary screen; a readable audit log, with filters by area.
+  - Control plane: a "Needs attention" list (renewals due, overdue, suspended, installations gone quiet);
+    dates shown as DD-MM-YYYY.
+- **Queue API:** `GET /api/documents` takes `q`, `sort` and `order`, and returns per-status `counts`.
+  `GET /api/dashboard` returns onboarding facts.
+- **Installer smoke test** in the Windows build (install, health, loopback binding, firewall, upgrade,
+  uninstall). A real CycloneDX SBOM for the desktop app's JavaScript and Electron runtime.
 - **Control plane (Next.js + Prisma):** licence activation/refresh and signed release manifests; Razorpay test
   mode with signature-verified, idempotent webhooks; admin portal with TOTP; GST invoices. Refuses to start
   with a live Razorpay key unless explicitly authorised.
@@ -62,6 +78,13 @@ All notable changes. Versions follow semantic versioning. Dates are IST.
 - Pages scanned on their side are turned upright before extraction; previously they were read as vertical
   text.
 - Every role now sees who holds a review lock (display name); two-step sign-in setup shows a QR code.
+- The Node SBOM shipped with the installer was empty (the generator could not read the pnpm workspace and
+  its errors were ignored). The build now fails instead of releasing an empty SBOM.
+- Saving a company without changes no longer writes an audit entry; a change lists only the fields that
+  changed.
+- Control plane: two concurrent activations from the same installation no longer report "bound to another
+  installation", and concurrent refreshes cannot lower the recorded peak seat use.
+- A silent install that fails now exits instead of waiting on an error dialog.
 
 ### Known gaps
 - Tesseract is not benchmarked.
@@ -69,11 +92,13 @@ All notable changes. Versions follow semantic versioning. Dates are IST.
 - Import of generated files into TallyPrime has not been verified. This is a manual release step.
 - Backups are not encrypted by the app. Store them on encrypted media.
 - Learned rules cover party fields and item HSN/unit only. Ledger and voucher-type mappings stay per company.
-- The control plane has not been run against a real PostgreSQL database or a Razorpay test account. Its
-  Prisma repositories, admin UI and checkout page are unit-tested with fakes only. No Prisma migration is
-  committed yet.
+- The control plane's Prisma repositories (webhooks, invoice numbering, licence activation and refresh,
+  dashboard attention) are tested against PostgreSQL 16 in CI, from the committed migration. Admin server
+  actions, sign-in and the checkout page are tested only with fakes, and nothing has run against a Razorpay
+  test account.
 - Control plane: refresh does not enforce `min_supported_version`; a plan change that nets to a credit is shown
   but not applied; a seat increase after an early renewal is prorated for the current period only.
-- Desktop: native upload and save dialogs have not been exercised in an automated run; line items can be edited
-  but not added or removed.
+- Desktop: drag-and-drop upload was exercised with real files over the DevTools protocol, but the native
+  open/save dialogs have not been exercised in an automated run. Line items can be edited but not added or
+  removed.
 - Production licence signing key, code-signing certificate and EULA text must come from Off Manual.

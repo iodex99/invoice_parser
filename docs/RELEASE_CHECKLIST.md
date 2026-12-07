@@ -23,6 +23,10 @@ box below is checked.
 - [ ] `CHANGELOG.md` has an entry for the version.
 - [ ] The draft release contains the installer, `SHA256SUMS.txt`, both SBOMs and `THIRD_PARTY_NOTICES.md`.
 - [ ] The installer is Authenticode-signed (`Get-AuthenticodeSignature` → Valid).
+- [ ] The `smoke-test` job of the Windows build passed: silent install, services running under virtual
+      accounts, `/api/health`, API bound to loopback only, outbound-block firewall rules, data ACLs, upgrade in
+      place, silent uninstall keeping firm data (`installer/windows/smoke-test.ps1`; can also be run on a VM).
+      It does not sign in, process invoices or check Tally: the next items stay manual.
 - [ ] Clean install on a fresh Windows VM: services start, desktop app signs in, a sample invoice goes through
       upload → review → export.
 - [ ] Upgrade from the previous release on a VM with data: pre-upgrade backup created, migrations applied,

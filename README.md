@@ -2,7 +2,7 @@
 
 Privacy-first, on-premise invoice intelligence for Indian accounting firms. Invoices are read, classified and validated entirely on the firm's own Windows server, then exported into the firm's TallyPrime import templates. No cloud OCR or AI service is used to process invoices.
 
-Status: under active development. See `docs/` for architecture, the Tally template audit and security documentation, and `CHANGELOG.md` for progress.
+Status: under active development. Firm staff: see `docs/USER_GUIDE.md`. See `docs/` for architecture, the Tally template audit and security documentation, and `CHANGELOG.md` for progress.
 
 | Path | Contents |
 |---|---|
