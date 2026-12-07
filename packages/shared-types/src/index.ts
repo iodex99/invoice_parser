@@ -84,6 +84,8 @@ export interface User {
 export interface TotpSetup {
   secret: string;
   uri: string;
+  /** PNG data URL of the setup URI as a QR code, made on the server; null if it could not be made */
+  qr_png: string | null;
 }
 
 // ------------------------------------------------------------------------------------------ companies

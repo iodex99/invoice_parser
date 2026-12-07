@@ -120,6 +120,25 @@ def totp_uri(secret: str, username: str, issuer: str = "Invoice Parser") -> str:
     return pyotp.TOTP(secret).provisioning_uri(name=username, issuer_name=issuer)
 
 
+def qr_png_data_url(text: str, module_px: int = 6, quiet_modules: int = 4) -> str | None:
+    """A QR code as a PNG data URL, made locally with OpenCV (no network, no extra dependency)."""
+    import base64
+
+    import cv2
+    import numpy as np
+
+    try:
+        qr = cv2.QRCodeEncoder.create().encode(text)
+    except cv2.error:
+        return None
+    if qr is None or qr.size == 0:
+        return None
+    qr = np.pad(qr, quiet_modules, constant_values=255)
+    big = cv2.resize(qr, None, fx=module_px, fy=module_px, interpolation=cv2.INTER_NEAREST)
+    ok, png = cv2.imencode(".png", big)
+    return "data:image/png;base64," + base64.b64encode(png.tobytes()).decode() if ok else None
+
+
 def verify_totp(secret: str, code: str) -> bool:
     code = code.strip().replace(" ", "")
     return code.isdigit() and len(code) == 6 and pyotp.TOTP(secret).verify(code, valid_window=1)

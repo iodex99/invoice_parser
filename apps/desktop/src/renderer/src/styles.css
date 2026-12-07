@@ -78,6 +78,14 @@ p {
 .break {
   word-break: break-all;
 }
+.totp-qr {
+  display: block;
+  image-rendering: pixelated;
+  background: #fff;
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+}
+
 .select-all {
   user-select: all;
 }

@@ -132,7 +132,18 @@ def test_roles_and_forced_password_change(client: TestClient) -> None:
 
 def test_totp_and_recovery_codes(client: TestClient) -> None:
     admin = setup_admin(client)
-    secret = client.post("/api/auth/totp/setup", headers=auth(admin)).json()["secret"]
+    setup = client.post("/api/auth/totp/setup", headers=auth(admin)).json()
+    secret = setup["secret"]
+    # the QR code is made on the server and decodes to the setup URI
+    import base64
+
+    import cv2
+    import numpy as np
+
+    assert setup["qr_png"].startswith("data:image/png;base64,")
+    png = np.frombuffer(base64.b64decode(setup["qr_png"].split(",", 1)[1]), np.uint8)
+    decoded, _, _ = cv2.QRCodeDetector().detectAndDecode(cv2.imdecode(png, cv2.IMREAD_GRAYSCALE))
+    assert decoded == setup["uri"] and secret in decoded
     assert client.post("/api/auth/totp/enable", headers=auth(admin), json={"code": "000000"}).status_code == 422
     codes = client.post("/api/auth/totp/enable", headers=auth(admin), json={"code": pyotp.TOTP(secret).now()}).json()[
         "recovery_codes"

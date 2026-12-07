@@ -22,6 +22,7 @@ from .security import (
     new_token,
     new_totp_secret,
     password_problems,
+    qr_png_data_url,
     session_expiry,
     token_hash,
     totp_uri,
@@ -274,7 +275,8 @@ def totp_setup(p: PrincipalDep, db: DbDep, state: StateDep) -> dict[str, Any]:
     secret = new_totp_secret()
     p.user.totp_secret_enc = state.box.seal(secret)
     db.commit()
-    return {"secret": secret, "uri": totp_uri(secret, p.user.username)}
+    uri = totp_uri(secret, p.user.username)
+    return {"secret": secret, "uri": uri, "qr_png": qr_png_data_url(uri)}
 
 
 class CodeIn(Strict):

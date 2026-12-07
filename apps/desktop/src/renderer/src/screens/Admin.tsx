@@ -280,9 +280,12 @@ function TotpSection(): ReactNode {
       ) : setup ? (
         <form onSubmit={(e) => void enable(e)} className="stack">
           <p>
-            In your authenticator app (Google Authenticator, Microsoft Authenticator, …) add an account with this key,
-            then enter the 6-digit code it shows.
+            In your authenticator app (Google Authenticator, Microsoft Authenticator, …) scan this code or add an
+            account with the key below, then enter the 6-digit code it shows.
           </p>
+          {setup.qr_png?.startsWith('data:image/png;base64,') ? (
+            <img className="totp-qr" src={setup.qr_png} alt="QR code for two-step sign-in setup" width={220} height={220} />
+          ) : null}
           <dl className="kv">
             <dt>Key</dt>
             <dd className="mono select-all">{setup.secret.replace(/(.{4})/g, '$1 ').trim()}</dd>
