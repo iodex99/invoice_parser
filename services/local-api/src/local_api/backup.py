@@ -34,7 +34,7 @@ from .db import make_engine
 from .migrate import current
 
 FORMAT = 1
-_DIRS = ("documents", "exports", "keys")
+_DIRS = ("documents", "exports", "keys", "license")
 
 
 class BackupError(RuntimeError):
@@ -118,7 +118,8 @@ def create_backup(settings: Settings, *, label: str = "manual") -> BackupInfo:
                 if not root.exists():
                     continue
                 for f in sorted(root.rglob("*")):
-                    if f.is_file() and not f.name.startswith(".upload-") and not f.name.endswith(".part"):
+                    transient = f.name.startswith((".upload-", ".")) or f.name.endswith((".part", ".tmp"))
+                    if f.is_file() and not transient and f.parent.name not in ("requests", "results"):
                         arc = f"{d}/{f.relative_to(root).as_posix()}"
                         entries[arc] = _sha256(f)
                         zf.write(f, arc)

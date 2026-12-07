@@ -65,7 +65,33 @@ def _client(request: Request) -> str:
     return (request.headers.get("x-client-name") or "")[:128] or "unknown"
 
 
+def _seats_in_use(db: DbDep, state: StateDep, excluding_user: str | None = None) -> int:
+    now = utcnow()
+    idle_cutoff = now - timedelta(minutes=state.settings.session_idle_minutes)
+    q = select(func.count(func.distinct(Session.user_id))).where(
+        Session.kind == "session",
+        Session.revoked.is_(False),
+        Session.expires_at > now,
+        Session.last_seen_at > idle_cutoff,
+    )
+    if excluding_user:
+        q = q.where(Session.user_id != excluding_user)
+    return int(db.execute(q).scalar() or 0)
+
+
+def _check_seats(db: DbDep, state: StateDep, user: User) -> None:
+    seats = state.license.status().seats
+    if seats is not None and _seats_in_use(db, state, excluding_user=user.id) >= seats:
+        raise api_error(
+            status.HTTP_403_FORBIDDEN,
+            "seats_exhausted",
+            f"All {seats} licensed seats are in use. Ask a colleague to sign out, or add seats.",
+        )
+
+
 def _start_session(db: DbDep, state: StateDep, user: User, request: Request, kind: str = "session") -> str:
+    if kind == "session":
+        _check_seats(db, state, user)
     token = new_token()
     now = utcnow()
     expires = now + MFA_WINDOW if kind == "mfa" else session_expiry(now, state.settings.session_absolute_hours)
@@ -79,6 +105,9 @@ def _start_session(db: DbDep, state: StateDep, user: User, request: Request, kin
             client=_client(request),
         )
     )
+    if kind == "session":
+        db.flush()
+        state.license.record_seats(_seats_in_use(db, state))
     return token
 
 

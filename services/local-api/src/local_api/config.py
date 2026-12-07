@@ -32,7 +32,11 @@ class Settings(BaseModel):
     allowed_hosts: list[str] = Field(default_factory=lambda: ["127.0.0.1", "localhost"])
     auto_backup_hours: int = 24  # 0 disables automatic backups
     auto_backup_keep: int = 14
-    license_server_url: str | None = None  # the only outbound endpoint; see docs/NETWORK_ENDPOINTS.md
+    license_server_url: str | None = None
+    enforce_license: bool = True
+    license_keyring_path: str | None = None  # default: the keyring shipped inside the license agent package
+    license_allow_test_keys: bool = False
+    license_agent_inprocess: bool = False  # True only for development / single-PC installs without the agent service  # the only outbound endpoint; see docs/NETWORK_ENDPOINTS.md
 
     @property
     def db_url(self) -> str:
@@ -76,6 +80,12 @@ def settings_from_env() -> Settings:
         kwargs["workers"] = max(1, int(env["IP_WORKERS"]))
     if env.get("IP_LICENSE_SERVER_URL"):
         kwargs["license_server_url"] = env["IP_LICENSE_SERVER_URL"]
+    if env.get("IP_LICENSE_KEYRING"):
+        kwargs["license_keyring_path"] = env["IP_LICENSE_KEYRING"]
+    kwargs["license_allow_test_keys"] = env.get("IP_LICENSE_ALLOW_TEST_KEYS") == "1"
+    kwargs["license_agent_inprocess"] = env.get("IP_LICENSE_AGENT_INPROCESS") == "1"
+    if env.get("IP_RUN_WORKER") == "0":
+        kwargs["run_worker"] = False
     return Settings(**kwargs)  # type: ignore[arg-type]
 
 

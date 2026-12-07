@@ -18,9 +18,11 @@ from .backup import BackupScheduler
 from .config import Settings, get_settings
 from .db import User, make_engine, make_sessionmaker
 from .deps import AppState, DbDep
+from .licensing import LicenseGate
 from .routes_admin import router as admin_router
 from .routes_auth import router as auth_router
 from .routes_docs import router as docs_router
+from .routes_license import router as license_router
 from .security import SecretBox
 from .worker import WorkerPool
 
@@ -46,7 +48,7 @@ def create_app(settings: Settings | None = None, *, ocr_engine: Any = None, migr
 
         upgrade(engine)
     maker = make_sessionmaker(engine)
-    state = AppState(settings, maker, SecretBox(settings.keys_dir))
+    state = AppState(settings, maker, SecretBox(settings.keys_dir), LicenseGate(settings))
     pool = WorkerPool(settings, maker, state.box, ocr_engine) if settings.run_worker else None
     backups = (
         BackupScheduler(settings, settings.auto_backup_hours, settings.auto_backup_keep)
@@ -79,6 +81,18 @@ def create_app(settings: Settings | None = None, *, ocr_engine: Any = None, migr
     app.add_middleware(TrustedHostMiddleware, allowed_hosts=settings.allowed_hosts)
 
     @app.middleware("http")
+    async def read_only_when_unlicensed(
+        request: Request, call_next: Callable[[Request], Awaitable[Response]]
+    ) -> Response:
+        if state.license.blocks(request.method, request.url.path):
+            st = state.license.status()
+            return JSONResponse(
+                status_code=403,
+                content={"detail": {"code": "read_only", "message": st.message, "license_state": st.state.value}},
+            )
+        return await call_next(request)
+
+    @app.middleware("http")
     async def security_headers(request: Request, call_next: Callable[[Request], Awaitable[Response]]) -> Response:
         resp = await call_next(request)
         for k, v in _SECURITY_HEADERS.items():
@@ -97,11 +111,18 @@ def create_app(settings: Settings | None = None, *, ocr_engine: Any = None, migr
     @app.get("/api/health")
     def health(db: DbDep) -> dict[str, Any]:
         users = db.execute(select(func.count(User.id))).scalar() or 0
-        return {"status": "ok", "version": __version__, "setup_required": users == 0}
+        lic = state.license.status()
+        return {
+            "status": "ok",
+            "version": __version__,
+            "setup_required": users == 0,
+            "license": {"state": lic.state.value, "read_only": lic.read_only},
+        }
 
     app.include_router(auth_router)
     app.include_router(admin_router)
     app.include_router(docs_router)
+    app.include_router(license_router)
     return app
 
 

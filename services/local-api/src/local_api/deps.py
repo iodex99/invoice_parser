@@ -14,6 +14,7 @@ from sqlalchemy.orm import sessionmaker
 
 from .config import Settings
 from .db import Session, User, utcnow
+from .licensing import LicenseGate
 from .security import ROLE_PERMS, Perm, Role, SecretBox, token_hash
 
 
@@ -22,6 +23,7 @@ class AppState:
     settings: Settings
     sessionmaker: sessionmaker[Any]
     box: SecretBox
+    license: LicenseGate
 
 
 def api_error(code: int, error: str, message: str, **extra: Any) -> HTTPException:

@@ -1,0 +1,239 @@
+"""License agent: signed envelopes, the offline state machine, clock rollback and the network contract."""
+
+from __future__ import annotations
+
+import base64
+import hashlib
+import json
+from datetime import UTC, datetime, timedelta
+from pathlib import Path
+from typing import Any
+
+import httpx
+import pytest
+from license_agent.agent import Agent, AgentError, ControlPlane
+from license_agent.envelope import EnvelopeError, b64url_encode, public_key_from_b64, verify
+from license_agent.licence import LicenseStore, State, current_status, evaluate, load_keyring
+
+ROOT = Path(__file__).resolve().parents[2]
+NOW = datetime.now(UTC)
+
+
+def ring(kit: Any) -> dict[str, Any]:
+    return load_keyring(kit.keyring_path, allow_test_keys=True)
+
+
+# ------------------------------------------------------------------------------------------ envelope
+def test_envelope_roundtrip_and_tampering(license_kit: Any) -> None:
+    tok = license_kit.issue("inst_x")
+    assert verify(tok, "IPL1", ring(license_kit))["firm_name"] == "Test Firm"
+    prefix, body, sig = tok.split(".")
+    forged = json.loads(base64.urlsafe_b64decode(body + "=="))
+    forged["seats"] = 999
+    bad = f"{prefix}.{b64url_encode(json.dumps(forged).encode())}.{sig}"
+    with pytest.raises(EnvelopeError, match="bad signature"):
+        verify(bad, "IPL1", ring(license_kit))
+    with pytest.raises(EnvelopeError):
+        verify(tok, "IPM1", ring(license_kit))  # a licence is not a manifest
+    with pytest.raises(EnvelopeError, match="unknown key"):
+        verify(tok, "IPL1", {})
+    for junk in ("", "IPL1", "IPL1.!!.!!", "IPL1.e30.AAAA", "x" * 70000):
+        with pytest.raises(EnvelopeError):
+            verify(junk, "IPL1", ring(license_kit))
+
+
+def test_test_keys_are_ignored_unless_allowed(license_kit: Any) -> None:
+    assert load_keyring(license_kit.keyring_path) == {}
+    assert set(load_keyring(license_kit.keyring_path, allow_test_keys=True)) == {"test-1"}
+
+
+def test_shipped_keyring_contains_no_test_keys() -> None:
+    data = json.loads((ROOT / "services/licensing/src/license_agent/keyring.json").read_text())
+    assert not [k for k in data["keys"] if k.get("test")]
+
+
+# ------------------------------------------------------------------------------------------ states
+@pytest.mark.parametrize(
+    ("over", "now_shift", "expected"),
+    [
+        ({}, timedelta(0), State.ACTIVE),
+        ({"status": "suspended"}, timedelta(0), State.SUSPENDED),
+        ({}, timedelta(days=35), State.GRACE),  # valid_until = +30 d, grace 15 d
+        ({}, timedelta(days=46), State.EXPIRED),
+        ({"valid_from": (NOW + timedelta(days=5)).isoformat()}, timedelta(0), State.NOT_YET_VALID),
+        ({"issued_at": (NOW + timedelta(days=3)).isoformat()}, timedelta(0), State.CLOCK_ERROR),
+    ],
+)
+def test_licence_states(license_kit: Any, over: dict[str, Any], now_shift: timedelta, expected: State) -> None:
+    tok = license_kit.issue("inst_a", **over)
+    st, _ = evaluate(tok, ring(license_kit), "inst_a", NOW + now_shift, None)
+    assert st.state == expected
+    assert st.read_only == (expected not in (State.ACTIVE, State.GRACE))
+
+
+def test_wrong_installation_and_garbage(license_kit: Any) -> None:
+    st, _ = evaluate(license_kit.issue("inst_a"), ring(license_kit), "inst_b", NOW, None)
+    assert st.state == State.INVALID and st.read_only
+    st, _ = evaluate("IPL1.garbage.x", ring(license_kit), "inst_b", NOW, None)
+    assert st.state == State.INVALID
+    st, _ = evaluate(None, ring(license_kit), "inst_b", NOW, None)
+    assert st.state == State.UNLICENSED and st.read_only
+
+
+def test_clock_rollback_detected_and_mac_protected(tmp_path: Path, license_kit: Any) -> None:
+    store = LicenseStore(tmp_path)
+    iid = store.installation_id()
+    store.save_token(license_kit.issue(iid))
+    assert current_status(store, ring(license_kit), NOW).state == State.ACTIVE
+    store.advance_clock(NOW + timedelta(days=10))  # the server once saw a later date
+    assert current_status(store, ring(license_kit), NOW).state == State.CLOCK_ERROR  # clock set back 10 days
+    assert current_status(store, ring(license_kit), NOW + timedelta(days=10)).state == State.ACTIVE
+    # editing the stored time breaks its MAC: it is ignored, not trusted
+    data = json.loads((store.dir / "clock.json").read_text())
+    data["t"] = (NOW - timedelta(days=400)).isoformat()
+    (store.dir / "clock.json").write_text(json.dumps(data))
+    assert store.trusted_time() is None
+    # the high-water mark never moves backwards on its own
+    store.advance_clock(NOW + timedelta(days=20))
+    store.advance_clock(NOW)
+    assert store.trusted_time() == NOW + timedelta(days=20)
+
+
+def test_installation_id_is_random_and_stable(tmp_path: Path) -> None:
+    a = LicenseStore(tmp_path / "a").installation_id()
+    assert a == LicenseStore(tmp_path / "a").installation_id()
+    assert a != LicenseStore(tmp_path / "b").installation_id()
+    assert a.startswith("inst_") and len(a) == 37
+
+
+# ------------------------------------------------------------------------------------------ network contract
+class FakePlane:
+    """A stand-in control plane that records exactly what the agent sends."""
+
+    def __init__(self, kit: Any, iid_override: str | None = None) -> None:
+        self.kit, self.iid_override = kit, iid_override
+        self.bodies: list[tuple[str, dict[str, Any]]] = []
+        self.manifest: str | None = None
+        self.files: dict[str, bytes] = {}
+
+    def handler(self, request: httpx.Request) -> httpx.Response:
+        path = request.url.path
+        if request.method == "POST":
+            body = json.loads(request.content)
+            self.bodies.append((path, body))
+            iid = self.iid_override or body["installation_id"]
+            tok = self.kit.issue(iid, license_id="lic_42")
+            return httpx.Response(200, json={"token": tok, "server_time": datetime.now(UTC).isoformat()})
+        if path == "/api/v1/releases/manifest":
+            return httpx.Response(200, json={"manifest": self.manifest})
+        if path in self.files:
+            return httpx.Response(200, content=self.files[path])
+        return httpx.Response(404)
+
+
+def make_agent(tmp_path: Path, kit: Any, plane: FakePlane) -> Agent:
+    client = httpx.Client(transport=httpx.MockTransport(plane.handler))
+    cp = ControlPlane("https://licensing.example.test", client=client)
+    return Agent(LicenseStore(tmp_path), ring(kit), cp, "0.1.0", updates_dir=tmp_path / "updates")
+
+
+def test_activation_sends_only_allowlisted_fields(tmp_path: Path, license_kit: Any) -> None:
+    plane = FakePlane(license_kit)
+    agent = make_agent(tmp_path, license_kit, plane)
+    agent.store.record_seats(4)
+    p = agent.activate("abcd-efgh-2345-6789")
+    assert p.license_id == "lic_42"
+    path, body = plane.bodies[0]
+    assert path == "/api/v1/licenses/activate"
+    assert set(body) == {"license_key", "installation_id", "app_version"}
+    assert body["license_key"] == "ABCD-EFGH-2345-6789"
+    assert current_status(agent.store, ring(license_kit)).state == State.ACTIVE
+    agent.refresh()
+    path, body = plane.bodies[1]
+    assert set(body) == {"license_id", "installation_id", "app_version", "seats_in_use"}
+    assert body["seats_in_use"] == 4
+    assert agent.store.take_peak_seats() == 0  # the peak is reset after it is reported
+
+
+def test_licence_for_another_installation_is_refused(tmp_path: Path, license_kit: Any) -> None:
+    agent = make_agent(tmp_path, license_kit, FakePlane(license_kit, iid_override="inst_" + "1" * 32))
+    with pytest.raises(AgentError):
+        agent.activate("ABCD-EFGH-2345-6789")
+    assert agent.store.token() is None
+
+
+def test_requests_through_the_store(tmp_path: Path, license_kit: Any) -> None:
+    agent = make_agent(tmp_path, license_kit, FakePlane(license_kit))
+    rid = agent.store.submit("activate", license_key="ABCD-EFGH-2345-6789")
+    bad = agent.store.submit("activate", license_key="not a key")
+    agent.tick()
+    assert agent.store.take_result(rid) == {"ok": True, "license_id": "lic_42"}
+    assert agent.store.take_result(bad)["ok"] is False  # type: ignore[index]
+    assert not list(agent.store.requests.iterdir())  # the licence key is not left on disk
+
+
+def test_https_required() -> None:
+    with pytest.raises(AgentError):
+        ControlPlane("http://licensing.example.test")
+    ControlPlane("http://127.0.0.1:9000")  # loopback allowed for local testing
+
+
+def _manifest(kit: Any, artifact: bytes, **over: Any) -> dict[str, Any]:
+    m = {
+        "format": 1,
+        "key_id": "test-1",
+        "channel": "stable",
+        "version": "0.2.0",
+        "released_at": NOW.isoformat(),
+        "min_supported_version": "0.1.0",
+        "notes": "Fixes.",
+        "rollback_to": None,
+        "artifacts": [
+            {
+                "name": "InvoiceParser-Setup-0.2.0.exe",
+                "url": "https://licensing.example.test/dl/setup.exe",
+                "sha256": hashlib.sha256(artifact).hexdigest(),
+                "size": len(artifact),
+            }
+        ],
+    }
+    m.update(over)
+    return m
+
+
+def test_update_manifest_verified_and_artifact_hash_checked(tmp_path: Path, license_kit: Any) -> None:
+    plane = FakePlane(license_kit)
+    payload = b"MZ fake installer bytes"
+    plane.files["/dl/setup.exe"] = payload
+    plane.manifest = license_kit.sign_raw(_manifest(license_kit, payload), "IPM1")
+    agent = make_agent(tmp_path, license_kit, plane)
+    info = agent.check_updates()
+    assert info and info["newer"] and info["sha256_verified"]
+    assert Path(info["downloaded_path"]).read_bytes() == payload
+
+    # a download that does not match the signed hash is deleted
+    plane.files["/dl/setup.exe"] = b"MZ tampered!!!!!!!!!!!"
+    plane.manifest = license_kit.sign_raw(_manifest(license_kit, payload, version="0.3.0"), "IPM1")
+    with pytest.raises(AgentError):
+        agent.check_updates()
+    assert not list((tmp_path / "updates").glob("0.3.0-*"))
+
+    # a manifest signed by anyone else is rejected
+    from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
+    from license_agent.envelope import sign
+
+    plane.manifest = sign(_manifest(license_kit, payload), "IPM1", Ed25519PrivateKey.generate())
+    with pytest.raises(AgentError):
+        agent.check_updates()
+
+
+def test_cross_language_vector_from_control_plane() -> None:
+    """The control plane (TypeScript) publishes a test vector; the Python verifier must accept it."""
+    vec = ROOT / "apps/superadmin/test-vectors/license.json"
+    if not vec.exists():
+        pytest.skip("control plane test vector not generated yet")
+    data = json.loads(vec.read_text())
+    key_id = data.get("key_id") or data["payload"]["key_id"]
+    keyring = {key_id: public_key_from_b64(data["public_key"])}
+    payload = verify(data["token"], "IPL1", keyring)
+    assert payload == data["payload"]

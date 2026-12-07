@@ -1,1 +1,1 @@
-"""Invoice Parser by Off Manual."""
+"""Invoice Parser document-processing worker (separate, network-isolated process)."""

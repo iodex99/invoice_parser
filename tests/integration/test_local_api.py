@@ -24,8 +24,19 @@ ADMIN_PW = "Correct-Horse-42"
 
 
 @pytest.fixture
-def settings(tmp_path: Path) -> Settings:
-    return Settings(data_dir=tmp_path / "data", run_worker=False, allowed_hosts=["testserver", "127.0.0.1"])
+def settings(tmp_path: Path, license_kit: Any) -> Settings:
+    from license_agent.licence import LicenseStore
+
+    s = Settings(
+        data_dir=tmp_path / "data",
+        run_worker=False,
+        allowed_hosts=["testserver", "127.0.0.1"],
+        license_keyring_path=str(license_kit.keyring_path),
+        license_allow_test_keys=True,
+    )
+    store = LicenseStore(s.data_dir)
+    store.save_token(license_kit.issue(store.installation_id(), seats=3))
+    return s
 
 
 @pytest.fixture
@@ -340,10 +351,18 @@ def test_backup_and_restore_roundtrip(client: TestClient, synth: ModuleType, tmp
     # restore into a fresh location (as after a disk failure)
     from local_api.config import Settings
 
-    target = Settings(data_dir=tmp_path / "restored" / "data", run_worker=False)
+    target = Settings(data_dir=tmp_path / "restored" / "data", run_worker=False, enforce_license=False)
     aside = restore_backup(archive, target, known_revisions=known_revisions())
     assert not aside.exists()  # nothing was there before
-    app2 = create_app(Settings(data_dir=target.data_dir, run_worker=False, allowed_hosts=["testserver"]))
+    app2 = create_app(
+        Settings(
+            data_dir=target.data_dir,
+            run_worker=False,
+            allowed_hosts=["testserver"],
+            license_keyring_path=st.settings.license_keyring_path,
+            license_allow_test_keys=True,
+        )
+    )
     with TestClient(app2) as c2:
         tok = c2.post("/api/auth/login", json={"username": "admin", "password": ADMIN_PW}).json()["token"]
         docs = c2.get("/api/documents", headers=auth(tok)).json()["items"]
@@ -361,6 +380,7 @@ def test_background_worker_processes_uploads(synth: ModuleType, tmp_path: Path) 
         worker_poll_seconds=0.2,
         auto_backup_hours=0,
         allowed_hosts=["testserver"],
+        enforce_license=False,
     )
     with TestClient(create_app(s)) as c:
         admin = setup_admin(c)
@@ -380,3 +400,53 @@ def test_background_worker_processes_uploads(synth: ModuleType, tmp_path: Path) 
             time.sleep(0.3)
         assert docs[0]["status"] in ("auto_ready", "needs_review"), docs[0]
         assert c.get("/api/dashboard", headers=auth(admin)).json()["queue"]["queued"] == 0
+
+
+# ------------------------------------------------------------------------------------------ licensing
+def test_read_only_without_licence(tmp_path: Path, license_kit: Any) -> None:
+    from license_agent.licence import LicenseStore
+
+    s = Settings(
+        data_dir=tmp_path / "data",
+        run_worker=False,
+        allowed_hosts=["testserver"],
+        license_keyring_path=str(license_kit.keyring_path),
+        license_allow_test_keys=True,
+    )
+    with TestClient(create_app(s)) as c:
+        h = c.get("/api/health").json()
+        assert h["license"] == {"state": "unlicensed", "read_only": True}
+        admin = setup_admin(c)  # setup and sign-in still work
+        r = c.post("/api/companies", headers=auth(admin), json={"name": "Acme"})
+        assert r.status_code == 403 and r.json()["detail"]["code"] == "read_only"
+        assert c.get("/api/companies", headers=auth(admin)).status_code == 200  # reading still works
+        assert c.post("/api/backups", headers=auth(admin)).status_code == 201  # data is never held hostage
+        # a licence for another installation is refused
+        r = c.post("/api/license/import", headers=auth(admin), json={"token": license_kit.issue("inst_" + "0" * 32)})
+        assert r.status_code == 422
+        # offline activation with a licence file for this installation
+        iid = LicenseStore(s.data_dir).installation_id()
+        r = c.post("/api/license/import", headers=auth(admin), json={"token": license_kit.issue(iid, seats=1)})
+        assert r.status_code == 200 and r.json()["state"] == "active" and r.json()["seats"] == 1
+        assert c.post("/api/companies", headers=auth(admin), json={"name": "Acme"}).status_code == 201
+        # seats: one seat is taken by the admin, so a second user cannot sign in concurrently
+        c.post(
+            "/api/users",
+            headers=auth(admin),
+            json={"username": "ravi", "display_name": "Ravi", "role": "user", "password": "Temp-Pass-991"},
+        )
+        r = c.post("/api/auth/login", json={"username": "ravi", "password": "Temp-Pass-991"})
+        assert r.status_code == 403 and r.json()["detail"]["code"] == "seats_exhausted"
+        c.post("/api/auth/logout", headers=auth(admin))
+        assert c.post("/api/auth/login", json={"username": "ravi", "password": "Temp-Pass-991"}).status_code == 200
+        # an expired licence (past grace) makes the app read-only again
+        from datetime import UTC, datetime, timedelta
+
+        past = datetime.now(UTC) - timedelta(days=60)
+        LicenseStore(s.data_dir).save_token(
+            license_kit.issue(
+                iid, valid_until=past.isoformat(), grace_days=15, issued_at=(past - timedelta(days=30)).isoformat()
+            )
+        )
+        lic = c.app.state.ip.license.status(fresh=True)  # type: ignore[attr-defined]
+        assert lic.state.value == "expired" and lic.read_only

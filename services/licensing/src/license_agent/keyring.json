@@ -1,0 +1,4 @@
+{
+  "comment": "Ed25519 public keys trusted for licences and release manifests. Production keys are added by the release process (docs/RELEASE_CHECKLIST.md). Entries with test=true are honoured only when IP_LICENSE_ALLOW_TEST_KEYS=1.",
+  "keys": []
+}
