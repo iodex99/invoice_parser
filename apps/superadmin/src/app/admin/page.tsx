@@ -1,9 +1,35 @@
 import Link from "next/link";
+import type { ReactNode } from "react";
 import { requireAdmin } from "@/lib/auth/session";
 import { prisma } from "@/lib/db";
 import { loadAttention, QUIET_AFTER_DAYS, RENEWAL_WINDOW_DAYS } from "@/lib/attention";
 import { ist } from "@/lib/format";
 import { createNotification } from "./actions";
+
+function Stat({ icon, label, children }: { icon: string; label: string; children: ReactNode }) {
+  return (
+    <div className="card stat">
+      <span className="stat-ico" aria-hidden="true">
+        <svg
+          width="20"
+          height="20"
+          viewBox="0 0 24 24"
+          fill="none"
+          stroke="currentColor"
+          strokeWidth="1.8"
+          strokeLinecap="round"
+          strokeLinejoin="round"
+        >
+          <path d={icon} />
+        </svg>
+      </span>
+      <div>
+        <div className="stat-n">{children}</div>
+        <div className="stat-l">{label}</div>
+      </div>
+    </div>
+  );
+}
 
 export default async function Dashboard() {
   await requireAdmin("firms:read");
@@ -19,24 +45,18 @@ export default async function Dashboard() {
     <>
       <h1>Dashboard</h1>
       <div className="grid">
-        <div className="card">
-          <div className="muted">Firms</div>
-          <div style={{ fontSize: 24 }}>
-            <Link href="/admin/firms">{firms}</Link>
-          </div>
-        </div>
-        <div className="card">
-          <div className="muted">Active subscriptions</div>
-          <div style={{ fontSize: 24 }}>{activeSubs}</div>
-        </div>
-        <div className="card">
-          <div className="muted">Bound installations</div>
-          <div style={{ fontSize: 24 }}>{installations}</div>
-        </div>
-        <div className="card">
-          <div className="muted">Open orders</div>
-          <div style={{ fontSize: 24 }}>{pendingPayments}</div>
-        </div>
+        <Stat icon="M3 21h18M5 21V7l7-4 7 4v14M9 9h1M14 9h1M9 13h1M14 13h1M10 21v-4h4v4" label="Firms">
+          <Link href="/admin/firms">{firms}</Link>
+        </Stat>
+        <Stat icon="M20 6 9 17l-5-5" label="Active subscriptions">
+          {activeSubs}
+        </Stat>
+        <Stat icon="M4 5h16v10H4zM8 19h8M12 15v4" label="Bound installations">
+          {installations}
+        </Stat>
+        <Stat icon="M4 7h16v12H4zM4 11h16M8 15h3" label="Open orders">
+          {pendingPayments}
+        </Stat>
       </div>
       <h2>Needs attention</h2>
       {attention.length === 0 ? (

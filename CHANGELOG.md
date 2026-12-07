@@ -83,6 +83,8 @@ All notable changes. Versions follow semantic versioning. Dates are IST.
     document stands, processing status and recent batches;
   - a split sign-in screen, clearer badges, tables, review panels, dialogs and notifications. System fonts only;
     nothing is loaded from the network.
+- **Control plane restyled** to match: gradient header with the current section marked, stat tiles, dark mode
+  that follows the operating system, and a new sign-in page.
 
 ### Fixed
 - Evidence highlights on scanned pages now line up with the original page (they were in the coordinates of the

@@ -1,6 +1,7 @@
 import type { ReactNode } from "react";
 import { requireAdmin } from "@/lib/auth/session";
 import { can } from "@/lib/auth/roles";
+import { BrandMark } from "@/components/BrandMark";
 import { NavLink } from "@/components/NavLink";
 import { logout } from "./actions";
 
@@ -12,7 +13,12 @@ export default async function AdminLayout({ children }: { children: ReactNode })
   return (
     <>
       <header className="top">
-        <span className="brand">Off Manual</span>
+        <span className="brand">
+          <BrandMark />
+          <span>
+            Off Manual <small>control plane</small>
+          </span>
+        </span>
         <nav aria-label="Sections" className="sections">
           <NavLink href="/admin">Dashboard</NavLink>
           <NavLink href="/admin/firms">Firms</NavLink>
@@ -24,8 +30,13 @@ export default async function AdminLayout({ children }: { children: ReactNode })
         </nav>
         <span className="spacer" />
         {testMode ? <span className="testmode">RAZORPAY TEST MODE</span> : null}
-        <span>
-          {admin.email} ({admin.role})
+        <span className="who" title={`${admin.email} (${admin.role})`}>
+          <span className="avatar" aria-hidden="true">
+            {admin.email.slice(0, 2)}
+          </span>
+          <span>
+            {admin.email} <small>({admin.role})</small>
+          </span>
         </span>
         <form action={logout} className="inline">
           <button type="submit" className="secondary">
