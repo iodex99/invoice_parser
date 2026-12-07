@@ -61,6 +61,7 @@ All notable changes. Versions follow semantic versioning. Dates are IST.
   deskewed/resized copy the OCR read).
 - Pages scanned on their side are turned upright before extraction; previously they were read as vertical
   text.
+- Every role now sees who holds a review lock (display name); two-step sign-in setup shows a QR code.
 
 ### Known gaps
 - Tesseract is not benchmarked.
@@ -73,6 +74,6 @@ All notable changes. Versions follow semantic versioning. Dates are IST.
   committed yet.
 - Control plane: refresh does not enforce `min_supported_version`; a plan change that nets to a credit is shown
   but not applied; a seat increase after an early renewal is prorated for the current period only.
-- Desktop: native upload and save dialogs have not been exercised in an automated run; no QR code for TOTP
-  setup (secret shown as text); line items can be edited but not added or removed.
+- Desktop: native upload and save dialogs have not been exercised in an automated run; line items can be edited
+  but not added or removed.
 - Production licence signing key, code-signing certificate and EULA text must come from Off Manual.
