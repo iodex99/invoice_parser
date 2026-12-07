@@ -1,0 +1,41 @@
+# Release checklist (Off Manual)
+
+A tag `vX.Y.Z` builds the installer and creates a **draft** GitHub release. A person publishes it only after every
+box below is checked.
+
+## One-time prerequisites (owner decisions / credentials)
+
+- [ ] **Production licence signing key.** Generate the Ed25519 keypair offline (`apps/superadmin/scripts/gen-signing-key.mjs`).
+      Store the private key only in the control plane's secret store. Add the public key (with
+      `"test": false`) to `services/licensing/src/license_agent/keyring.json`. Until this is done, shipped
+      builds accept no licences and stay read-only.
+- [ ] **Code-signing certificate** (Authenticode, ideally EV). Store it as `SIGN_PFX_BASE64` /
+      `SIGN_PFX_PASSWORD` repository secrets. Unsigned installers must not reach customers.
+- [ ] **Licence server URL** as the `LICENSE_SERVER_URL` secret (HTTPS).
+- [ ] **EULA text** replaces the placeholder in `installer/windows/EULA.txt`.
+- [ ] Razorpay **live** keys are configured only after written authorisation from the business owner
+      (`ALLOW_LIVE_PAYMENTS=true`).
+
+## Every release
+
+- [ ] CI is green on the tagged commit (lint, strict types, tests on Linux and Windows, OCR tests, pip-audit,
+      licence policy, pnpm audit).
+- [ ] `CHANGELOG.md` has an entry for the version.
+- [ ] The draft release contains the installer, `SHA256SUMS.txt`, both SBOMs and `THIRD_PARTY_NOTICES.md`.
+- [ ] The installer is Authenticode-signed (`Get-AuthenticodeSignature` → Valid).
+- [ ] Clean install on a fresh Windows VM: services start, desktop app signs in, a sample invoice goes through
+      upload → review → export.
+- [ ] Upgrade from the previous release on a VM with data: pre-upgrade backup created, migrations applied,
+      data intact, then `rollback.ps1` returns to the previous version successfully.
+- [ ] **Tally import check (manual):** import the generated sample package into a scratch TallyPrime company
+      and confirm vouchers, ledgers, GST and totals. Record the TallyPrime version used. Never claim Tally
+      import verification without doing this.
+- [ ] Network check on the VM: only `invoice-parser-license-agent.exe` makes outbound connections.
+- [ ] Register the release in the control plane: artifact URL, SHA-256 and size; channel `beta` first, then
+      `stable`.
+- [ ] Publish the GitHub release.
+
+## Rollback of a bad release
+
+Mark the release as rolled back in the control plane. The signed manifest then advertises `rollback_to`, and
+firms run `rollback.ps1` (or reinstall the previous installer, which keeps data).

@@ -1,0 +1,86 @@
+# Architecture
+
+Invoice Parser has two systems that share no customer data.
+
+* **System A, the firm-local server.** It runs on the CA firm's own Windows server. It reads invoices, keeps all
+  data, and exports TallyPrime import files. Staff use it through the desktop app over RDP.
+* **System B, the Off Manual control plane.** A cloud web app for licensing, billing and releases. It never
+  receives invoices or anything extracted from them.
+
+```
+ Firm's Windows server (System A)                                     Off Manual cloud (System B)
+ ┌──────────────────────────────────────────────────────────────┐      ┌──────────────────────────────┐
+ │ RDP sessions: Desktop app (Electron)                         │      │ apps/superadmin (Next.js)    │
+ │   renderer (React, no network) ──IPC──▶ main process         │      │  - admin portal              │
+ │                                         │ HTTP 127.0.0.1:8765│      │  - /api/v1/licenses/*        │
+ │ ┌───────────────────────────────────────▼──────────────────┐ │      │  - /api/v1/releases/manifest │
+ │ │ InvoiceParserApi service (FastAPI)  outbound: BLOCKED     │ │      │  - Razorpay (test mode)      │
+ │ │  auth/RBAC · review · exports · audit · backups · gate    │ │      │ PostgreSQL (Prisma)          │
+ │ └───────┬───────────────────────────────┬──────────────────┘ │      └──────────────▲───────────────┘
+ │         │ database (SQLite / PostgreSQL)│ <data>/license      │                     │ HTTPS: licence key,
+ │ ┌───────▼──────────────────────────┐ ┌──▼──────────────────┐ │                     │ installation id,
+ │ │ InvoiceParserWorker service      │ │ InvoiceParserLicense│─┼─────────────────────┘ version, peak seats
+ │ │ OCR · extraction · validation    │ │ (license agent)     │ │
+ │ │ outbound: BLOCKED                │ │ outbound: 443 only  │ │
+ │ └──────────────────────────────────┘ └─────────────────────┘ │
+ └──────────────────────────────────────────────────────────────┘
+```
+
+## Repository
+
+| Path | What it is |
+|---|---|
+| `packages/invoice-engine` | Offline document intelligence: file safety checks, PDF text layer, image preprocessing, OCR (RapidOCR/ONNX), layout, field extraction with evidence, tables, GST and arithmetic validation, e-invoice QR, classification, confidence scoring, duplicate detection |
+| `packages/template-engine` (`tally_templates`) | Template registry (from the audit of the supplied Tally templates), voucher building, workbook writer and verifier, export packages |
+| `services/local-api` | FastAPI service: auth, RBAC, companies, batches, queue, review, exports, audit log, backups, migrations, licence gate |
+| `services/ocr-worker` | Standalone worker process (same code as the in-API worker threads) for network isolation |
+| `services/licensing` (`license_agent`) | Offline licence verification and the only outbound connection |
+| `apps/desktop` | Electron + React desktop client |
+| `apps/superadmin` | Off Manual control plane (Next.js, Prisma, PostgreSQL) |
+| `packages/billing-engine` | Integer-paise billing, proration and GST maths (TypeScript) |
+| `installer/windows` | PyInstaller bundle, WinSW services, NSIS installer, install/upgrade/rollback scripts |
+| `tests/` | Unit, integration, security (network audit) tests and the synthetic invoice corpus |
+
+## Document pipeline (System A)
+
+1. **Upload.** Files are streamed into a content-addressed store (`documents/<company>/<sha[:2]>/<sha>.<ext>`).
+   The type is sniffed from the content; the file name is display-only. Size limits apply.
+2. **Queue.** One `Job` row per file. Workers claim jobs atomically (conditional UPDATE) and send heartbeats. If a
+   worker dies, its job returns to the queue. Batches can be paused, resumed or cancelled.
+3. **Inspection.** The file safety checks cover: PDF encryption (open password supported), page and pixel limits,
+   decompression bombs, corrupt files, and active PDF content markers.
+4. **Text.** Digital PDF pages use the embedded text layer. Scanned pages are deskewed, cleaned and OCR'd. Mixed
+   pages OCR only their large image regions that have no text.
+5. **Segmentation** splits multi-invoice PDFs into documents.
+6. **Extraction.** Label/value rules, party blocks, a table parser and totals. Every value carries evidence:
+   method, page, bbox, confidence and raw text.
+7. **E-invoice QR.** Decoded locally. The signature is checked if the IRP public key is installed; QR values are
+   compared with printed values.
+8. **Validation.** Mandatory fields, GSTIN checksums, dates, and arithmetic per line, per head and per total
+   with tolerances. Values derived during validation are marked `derived`. Nothing is altered to force a
+   reconciliation.
+9. **Classification.** The voucher type is decided from the company's point of view, using its GSTIN (0.99),
+   then PAN (0.90), then name (0.75, always reviewed). Debit notes always need a decision.
+10. **Scoring and routing.** `auto_ready`, `needs_review` or `blocked`. Duplicates are checked three ways:
+    exact file, visual (perceptual hash of page 1) and accounting (supplier + invoice number + FY).
+11. **Review.** Corrections are stored as `user_value` beside the extracted value and its evidence. Every edit
+    re-validates and re-scores the document. Optimistic concurrency uses `version`, and an advisory lock warns
+    when two people open the same invoice.
+12. **Export.** Approved documents are turned into vouchers and written into copies of the firm's own Tally
+    templates. Each workbook is re-read and verified before the package (zip with workbooks, exceptions,
+    masters required, README and manifest) is released. Tally import itself is **not** verified automatically.
+
+## Key properties
+
+* **Local only:** the API binds to 127.0.0.1 and only loopback Host headers are accepted. The firewall blocks
+  all outbound traffic for the API and worker services. A network audit test runs the whole cycle with sockets
+  trapped.
+* **No variable cost:** no cloud OCR or AI. The models ship with the installer and are verified by SHA-256.
+* **Integrity:**
+  * The audit log is hash-chained and its integrity can be verified.
+  * Exports are verified before release and hash-checked on download.
+  * Backups carry per-file checksums.
+* **Licensing never holds data hostage:** on expiry the app is read-only. Viewing, exports, downloads and
+  backups keep working.
+
+See the ADRs in `docs/adr/` for the main decisions and their trade-offs.

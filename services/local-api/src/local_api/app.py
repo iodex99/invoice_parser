@@ -143,3 +143,7 @@ def run() -> None:
         server_header=False,
         proxy_headers=False,
     )
+
+
+if __name__ == "__main__":
+    run()
