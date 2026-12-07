@@ -43,7 +43,7 @@ def _close(a: Decimal, b: Decimal, tol: Decimal) -> bool:
 def _derive(f: Field[Decimal], value: Decimal, rule: str) -> Field[Decimal]:
     out: Field[Decimal] = Field.found(value, None, Method.DERIVED, rule=rule)
     out.messages.append("Computed from other values on the invoice; not printed on the document.")
-    return out if f.value is None else f
+    return out if f.effective is None else f
 
 
 def validate_invoice(inv: ExtractedInvoice, cfg: ValidationConfig | None = None, *, today: date | None = None) -> None:
@@ -172,7 +172,7 @@ def validate_invoice(inv: ExtractedInvoice, cfg: ValidationConfig | None = None,
                 it.taxable_value = _derive(
                     it.taxable_value, (gross - disc).quantize(Decimal("0.01")), "qty x rate - discount"
                 )
-                tv = it.taxable_value.value
+                tv = it.taxable_value.effective
             elif not _close(gross - disc, tv, cfg.line_tolerance) and not _close(gross, tv, cfg.line_tolerance):
                 # a discount percentage column is common: accept qty x rate x (1 - disc%) when it fits
                 pct_ok = disc and disc < 100 and _close(gross * (1 - disc / 100), tv, cfg.line_tolerance)
@@ -226,38 +226,38 @@ def validate_invoice(inv: ExtractedInvoice, cfg: ValidationConfig | None = None,
     # ------------------------------------------------------------------ totals
     if inv.items and lines_complete:
         if (
-            t.taxable_amount.value is None
-            and t.subtotal.value is not None
-            and _close(t.subtotal.value, line_taxable_sum, cfg.sum_tolerance)
+            t.taxable_amount.effective is None
+            and t.subtotal.effective is not None
+            and _close(t.subtotal.effective, line_taxable_sum, cfg.sum_tolerance)
         ):
-            t.taxable_amount = _derive(t.taxable_amount, t.subtotal.value, "subtotal")
-        if t.taxable_amount.value is None:
+            t.taxable_amount = _derive(t.taxable_amount, t.subtotal.effective, "subtotal")
+        if t.taxable_amount.effective is None:
             t.taxable_amount = _derive(t.taxable_amount, line_taxable_sum, "sum of line taxable values")
-        elif not _close(t.taxable_amount.value, line_taxable_sum, cfg.sum_tolerance):
+        elif not _close(t.taxable_amount.effective, line_taxable_sum, cfg.sum_tolerance):
             # printed taxable may include freight; checked again in the grand total equation
             charges = sum((_v(x) or ZERO) for x in (t.freight, t.packing, t.other_charges))
-            if not _close(t.taxable_amount.value, line_taxable_sum + charges, cfg.sum_tolerance):
+            if not _close(t.taxable_amount.effective, line_taxable_sum + charges, cfg.sum_tolerance):
                 t.taxable_amount.status = FieldStatus.CONFLICT
                 issues.append(
                     Issue(
                         code="taxable_sum_mismatch",
                         severity="error",
-                        message=f"Sum of line amounts {line_taxable_sum:.2f} does not match taxable total {t.taxable_amount.value:.2f}.",
+                        message=f"Sum of line amounts {line_taxable_sum:.2f} does not match taxable total {t.taxable_amount.effective:.2f}.",
                         fields=["totals.taxable_amount"],
                         expected=f"{line_taxable_sum:.2f}",
-                        actual=f"{t.taxable_amount.value:.2f}",
+                        actual=f"{t.taxable_amount.effective:.2f}",
                     )
                 )
         for name, line_sum in (("cgst", line_cgst), ("sgst", line_sgst), ("igst", line_igst), ("cess", line_cess)):
             f: Field[Decimal] = getattr(t, name)
-            if line_sum and f.value is None:
+            if line_sum and f.effective is None:
                 setattr(t, name, _derive(f, line_sum, f"sum of line {name}"))
-            elif line_sum and f.value is not None and not _close(f.value, line_sum, cfg.sum_tolerance):
+            elif line_sum and f.effective is not None and not _close(f.effective, line_sum, cfg.sum_tolerance):
                 issues.append(
                     Issue(
                         code=f"{name}_sum_mismatch",
                         severity="warning",
-                        message=f"Sum of line {name.upper()} {line_sum:.2f} differs from total {name.upper()} {f.value:.2f}.",
+                        message=f"Sum of line {name.upper()} {line_sum:.2f} differs from total {name.upper()} {f.effective:.2f}.",
                         fields=[f"totals.{name}"],
                     )
                 )
@@ -375,7 +375,7 @@ def validate_invoice(inv: ExtractedInvoice, cfg: ValidationConfig | None = None,
 
     for name in ("grand_total", "taxable_amount"):
         f2: Field[Decimal] = getattr(t, name)
-        if len(set(f2.candidates) - {f2.value}) > 0 and f2.status == FieldStatus.OK:
+        if f2.user_value is None and len(set(f2.candidates) - {f2.value}) > 0 and f2.status == FieldStatus.OK:
             f2.status = FieldStatus.CONFLICT
             issues.append(
                 Issue(

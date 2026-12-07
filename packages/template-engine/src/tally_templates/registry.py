@@ -20,12 +20,14 @@ class TemplateError(RuntimeError):
 
 @cache
 def registry() -> dict[str, Any]:
-    return json.loads((_REG_DIR / "registry.json").read_text(encoding="utf-8"))
+    data: dict[str, Any] = json.loads((_REG_DIR / "registry.json").read_text(encoding="utf-8"))
+    return data
 
 
 @cache
 def catalog() -> dict[str, Any]:
-    return json.loads((_REG_DIR / "catalog.generated.json").read_text(encoding="utf-8"))
+    data: dict[str, Any] = json.loads((_REG_DIR / "catalog.generated.json").read_text(encoding="utf-8"))
+    return data
 
 
 def templates_dir() -> Path:

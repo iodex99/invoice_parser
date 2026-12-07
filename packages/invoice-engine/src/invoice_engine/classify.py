@@ -182,9 +182,7 @@ def classify(inv: ExtractedInvoice, company: CompanyProfile) -> Classification:
         )
     perspective, conf, evidence, conflict = identify_role(inv, company)
     if perspective is None:
-        return Classification(
-            None, None, 0.0, evidence, needs_review=True, reason=_CONFLICT_TEXT.get(conflict or "")
-        )
+        return Classification(None, None, 0.0, evidence, needs_review=True, reason=_CONFLICT_TEXT.get(conflict or ""))
     counter = inv.buyer if perspective == Perspective.SUPPLIER else inv.supplier
     review = conf < 0.9
     if dtype in _SALE_LIKE:

@@ -12,7 +12,7 @@ from __future__ import annotations
 
 from collections import OrderedDict
 from dataclasses import dataclass, field
-from datetime import date
+from datetime import date as Date  # the Voucher dataclass has a field named "date"
 from decimal import ROUND_HALF_UP, Decimal
 from typing import Literal
 
@@ -62,26 +62,26 @@ class PartyDetails:
 class Voucher:
     category: VoucherCategory
     voucher_type_name: str
-    date: date
+    date: Date
     number: str | None
     change_mode: str  # Item Invoice | Accounting Invoice
     entries: list[LedgerEntry]
     party: PartyDetails
     reference_no: str | None = None
-    reference_date: date | None = None
+    reference_date: Date | None = None
     narration: str | None = None
     bill_name: str | None = None  # New Ref bill allocation on the party ledger when set
     original_invoice_no: str | None = None
-    original_invoice_date: date | None = None
+    original_invoice_date: Date | None = None
     supplier_note_no: str | None = None
-    supplier_note_date: date | None = None
+    supplier_note_date: Date | None = None
     note_reason: str | None = None
     einvoice_ack_no: str | None = None
-    einvoice_ack_date: date | None = None
+    einvoice_ack_date: Date | None = None
     einvoice_irn: str | None = None
     eway_bill_no: str | None = None
     order_no: str | None = None
-    order_date: date | None = None
+    order_date: Date | None = None
     source_ref: str | None = None  # document id in the local database, for traceability
 
     @property

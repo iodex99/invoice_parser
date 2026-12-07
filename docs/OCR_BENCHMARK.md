@@ -22,18 +22,24 @@ and blurs slightly. It does not simulate photographs, folds, stamps, handwriting
 Machine: Intel Core i3-1115G4 (2 cores / 4 threads), Windows 11, CPU only, with other applications running
 (CPU load was near 100% throughout, so the timings are pessimistic).
 
-| Set | Files | Field accuracy (14 fields) | Time per file |
-|---|---|---|---|
-| Digital PDFs, seed 777 (held out from tuning) | 60 | 100.00% | 0.26–1.4 s |
-| Digital PDFs, seed 20250401 | 12 | 100.00% | 0.9 s |
-| Simulated scans (OCR), seed 20250401 | 11 | 99.31% | 15–22 s per page |
+| Set | Files | Header fields + totals (14) | Addresses | Line items | Overall | Time per file |
+|---|---|---|---|---|---|---|
+| Digital PDFs, seed 777 (held out from tuning) | 60 | 100.00% | 100.00% | 100.00% | 100.00% | 0.18 s |
+| Simulated scans (OCR), seed 20250401 | 11 | 99.35% | 100.00% | 95.56% | 98.58% | 12.9 s |
 
-The fields are: document type, invoice number, invoice date, supplier and buyer GSTIN, supplier and buyer name,
-line-item count, taxable amount, CGST, SGST, IGST, grand total and original invoice number (credit notes).
+The 14 header fields are: document type, invoice number, invoice date, supplier and buyer GSTIN, supplier and
+buyer name, line-item count, taxable amount, CGST, SGST, IGST, grand total and original invoice number (credit
+notes). Addresses are compared line by line after whitespace and punctuation normalisation. Line items are scored
+field by field (description, HSN/SAC, quantity, unit, rate, taxable value) and an item counts as correct only
+when every one of its fields matches.
 
-The one remaining scan error is a genuine misread: `KAV/25-26/0054` was read as `KAVI25-26/0054` (the slash
-taken for an "I"). We deliberately do not add a special-case rule for it. Such values are marked as OCR
-evidence for review, and the reviewer compares them against the highlighted image region.
+The remaining scan errors are genuine OCR misreads, not parsing faults:
+
+* `KAV/25-26/0054` read as `KAVI25-26/0054` (the slash taken for an "I").
+* `Copper Wire 1.5 sq mm (90 m coil)` lost its closing bracket on two invoices.
+
+We deliberately add no special-case rules for these. Such values carry OCR evidence and confidence, and the
+reviewer checks them against the highlighted image region.
 
 ## Engine configuration
 
@@ -54,6 +60,13 @@ evidence for review, and the reviewer compares them against the highlighted imag
 3. A GSTIN glued to its label by OCR (`GSTIN/UIN07AAP...`) was missed because of a word-boundary requirement.
 4. A "GST %" column made the table parser skip the first item row (it was mistaken for a tax sub-header).
 5. Seller and buyer names picked up text from the invoice-details column printed beside them.
+6. The buyer address ran on into the item table, and a phone number was taken as an address line.
+7. Serial numbers were glued to item descriptions when the "Sl" header was not recognised.
+8. Long descriptions were cut at the next column's header position; text columns now end where the next text
+   column begins.
+9. A quantity printed with its unit ("100 NOS") was lost when the number fell under the Unit column.
+10. Two headers OCR'd as one cell ("Rate Taxable Value") hid a column; merged header cells are now split at
+    the start of a keyword that belongs to a different column.
 
 ## Next
 

@@ -102,7 +102,7 @@ def render_page(path: Path, index: int, *, dpi: int = 300, password: str | None 
     try:
         page = pdf[index]
         bitmap = page.render(scale=dpi / 72, may_draw_forms=False)
-        img = bitmap.to_pil().convert("RGB")
+        img: Image.Image = bitmap.to_pil().convert("RGB")
         page.close()
         return img
     finally:

@@ -77,6 +77,7 @@ def _verify_rs256(parts: list[str], pem: Path) -> bool:
     from cryptography.x509 import load_pem_x509_certificate
 
     raw = pem.read_bytes()
+    key: Any
     try:
         key = load_pem_x509_certificate(raw).public_key()
     except ValueError:

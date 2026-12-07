@@ -11,6 +11,7 @@ import re
 from dataclasses import dataclass
 from datetime import date
 from decimal import Decimal
+from typing import Any
 
 from . import dates, gstin, numbers
 from .doctype import classify_title, detect_cancelled, detect_copy_marking
@@ -49,7 +50,7 @@ def _status(conf: float, source: str) -> FieldStatus:
     return FieldStatus.UNCERTAIN if source == "ocr" and conf < OCR_UNCERTAIN else FieldStatus.OK
 
 
-def _field(value, hit: Hit, *, status: FieldStatus | None = None) -> Field:  # type: ignore[no-untyped-def]
+def _field(value, hit: Hit, *, status: FieldStatus | None = None) -> Field[Any]:  # type: ignore[no-untyped-def]
     return Field.found(
         value,
         hit.text,

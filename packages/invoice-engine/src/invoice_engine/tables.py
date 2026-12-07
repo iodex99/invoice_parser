@@ -8,6 +8,7 @@ pages when the header repeats.
 
 from __future__ import annotations
 
+import itertools
 import re
 from dataclasses import dataclass
 from decimal import Decimal
@@ -96,8 +97,50 @@ def _classify_cell(text: str) -> str | None:
 _TAX_SUBCOLUMNS = {f"{t}_{k}" for t in ("cgst", "sgst", "igst", "cess") for k in ("rate", "amount")}
 
 
+def _split_merged_header(seg: list[Word]) -> list[list[Word]]:
+    """Split a header cell that holds several column titles ("Rate Taxable Value", "Qty Rate").
+
+    Narrow gaps between neighbouring headers often merge them into one segment, especially after OCR. Every
+    keyword match is located in the cell; where a match of a *different* column starts at a word boundary
+    and does not overlap an earlier match ("Taxable Value" stays whole), the cell is split.
+    """
+    if len(seg) < 2:
+        return [seg]
+    starts: list[int] = []
+    pos = 0
+    for w in seg:
+        starts.append(pos)
+        pos += len(w.text) + 1
+    text = " ".join(w.text for w in seg)
+    matches: list[tuple[int, int, str]] = []
+    for name, rx in COLUMN_KEYWORDS:
+        if name == "sr":
+            continue
+        for hit in rx.finditer(text):
+            matches.append((hit.start(), hit.end(), name))
+    matches.sort(key=lambda t: (t[0], -(t[1] - t[0])))
+    kept: list[tuple[int, int, str]] = []
+    for t in matches:
+        if kept and t[0] < kept[-1][1]:
+            continue  # overlaps a longer/earlier match ("Value" inside "Taxable Value")
+        kept.append(t)
+    cut_words: list[int] = []
+    for (_, _, prev_name), (s, _, name) in itertools.pairwise(kept):
+        if name != prev_name and s in starts:
+            cut_words.append(starts.index(s))
+    if not cut_words:
+        return [seg]
+    pieces, last = [], 0
+    for c in cut_words:
+        if c > last:
+            pieces.append(seg[last:c])
+            last = c
+    pieces.append(seg[last:])
+    return pieces
+
+
 def _header_columns(line: Line, below: Line | None) -> list[Column] | None:
-    cells = [(" ".join(w.text for w in seg), seg) for seg in line.segments()]
+    cells = [(" ".join(w.text for w in piece), piece) for seg in line.segments() for piece in _split_merged_header(seg)]
     cols: list[Column] = []
     for text, seg in cells:
         name = _classify_cell(text)
