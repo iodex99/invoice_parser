@@ -127,6 +127,9 @@ jobs:
           node-version: "22"
           cache: pnpm
       - run: pnpm install --frozen-lockfile
+      - name: Generate the Prisma client
+        working-directory: apps/superadmin
+        run: pnpm exec prisma generate
       - name: Apply the committed migrations
         working-directory: apps/superadmin
         run: pnpm exec prisma migrate deploy
