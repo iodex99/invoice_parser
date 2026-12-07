@@ -30,6 +30,11 @@ All notable changes. Versions follow semantic versioning. Dates are IST.
   - offline Ed25519 licences with grace and read-only on lapse; clock-rollback detection; seat enforcement;
   - an isolated license-agent service (the only network client); signed update manifests with verified
     downloads.
+- **Learning from corrections:** when a reviewer corrects a party field (name, state, PIN) or an item's HSN/SAC
+  or unit and approves, the correction is remembered for that supplier GSTIN. A later invoice with the same
+  original reading gets the corrected value, marked `learned` with the rule id, and keeps its own reading as
+  evidence. Rules are versioned, audited and can be switched off. A rule never overrides a different reading or
+  a reviewer's value.
 - **Standalone OCR worker service** for network isolation.
 - **Windows packaging:** PyInstaller bundle; WinSW services under virtual accounts with ACLs and firewall rules;
   NSIS installer with upgrade, backup and rollback.
@@ -44,6 +49,6 @@ All notable changes. Versions follow semantic versioning. Dates are IST.
 - No real-invoice benchmark yet; one needs consented, anonymised firm samples.
 - Import of generated files into TallyPrime has not been verified. This is a manual release step.
 - Backups are not encrypted by the app. Store them on encrypted media.
-- Learning from corrections (supplier-specific rules) is modelled in the database but not yet applied.
+- Learned rules cover party fields and item HSN/unit only. Ledger and voucher-type mappings stay per company.
 - Per-document deletion and retention policies are not yet implemented.
 - Production licence signing key, code-signing certificate and EULA text must come from Off Manual.
