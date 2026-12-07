@@ -1,0 +1,391 @@
+"""Accounting validation and reconciliation of an extracted invoice.
+
+Principles:
+* Extracted values are never altered to force reconciliation.
+* Values computed here are marked ``Method.DERIVED`` so reviewers can tell them from printed values.
+* Rounding differences within configurable tolerances are distinguished from real discrepancies.
+"""
+
+from __future__ import annotations
+
+from dataclasses import dataclass
+from datetime import date, timedelta
+from decimal import Decimal
+
+from . import gstin
+from .models import DocumentType, ExtractedInvoice, Field, FieldStatus, Issue, Method
+
+ZERO = Decimal("0")
+
+
+@dataclass
+class ValidationConfig:
+    line_tolerance: Decimal = Decimal("0.05")  # per-line arithmetic (qty x rate etc.)
+    tax_tolerance: Decimal = Decimal("0.10")  # tax amount vs taxable x rate, per line / per head
+    sum_tolerance: Decimal = Decimal("0.50")  # sums of lines vs printed totals
+    grand_total_tolerance: Decimal = Decimal("1.00")  # max implied round-off
+    max_invoice_age_days: int = 8 * 366
+    future_date_grace_days: int = 1
+    require_buyer_gstin_for_b2b: bool = False
+    standard_gst_rates: tuple[Decimal, ...] = tuple(
+        Decimal(x) for x in ("0", "0.1", "0.25", "1", "1.5", "3", "5", "6", "7.5", "12", "18", "28", "40")
+    )
+
+
+def _v(f: Field[Decimal]) -> Decimal | None:
+    return f.effective
+
+
+def _close(a: Decimal, b: Decimal, tol: Decimal) -> bool:
+    return abs(a - b) <= tol
+
+
+def _derive(f: Field[Decimal], value: Decimal, rule: str) -> Field[Decimal]:
+    out: Field[Decimal] = Field.found(value, None, Method.DERIVED, rule=rule)
+    out.messages.append("Computed from other values on the invoice; not printed on the document.")
+    return out if f.value is None else f
+
+
+def validate_invoice(inv: ExtractedInvoice, cfg: ValidationConfig | None = None, *, today: date | None = None) -> None:
+    cfg = cfg or ValidationConfig()
+    today = today or date.today()
+    issues: list[Issue] = []
+    d = inv.document
+    t = inv.totals
+    dtype = d.document_type.effective or DocumentType.UNKNOWN
+
+    # ------------------------------------------------------------------ mandatory and format checks
+    def require(field: Field, name: str, label: str, severity: str = "error") -> None:  # type: ignore[type-arg]
+        if field.effective in (None, ""):
+            field.status = FieldStatus.MISSING
+            issues.append(
+                Issue(code="missing_field", severity=severity, message=f"{label} was not found.", fields=[name])
+            )
+
+    if dtype.is_voucher_candidate:
+        require(d.invoice_number, "document.invoice_number", "Invoice number")
+        require(d.invoice_date, "document.invoice_date", "Invoice date")
+        require(t.grand_total, "totals.grand_total", "Invoice total")
+        require(inv.supplier.legal_name, "supplier.legal_name", "Supplier name", "warning")
+        require(inv.buyer.legal_name, "buyer.legal_name", "Buyer name", "warning")
+        if dtype in (DocumentType.TAX_INVOICE, DocumentType.CREDIT_NOTE, DocumentType.DEBIT_NOTE):
+            require(inv.supplier.gstin, "supplier.gstin", "Supplier GSTIN")
+        if cfg.require_buyer_gstin_for_b2b:
+            require(inv.buyer.gstin, "buyer.gstin", "Buyer GSTIN", "warning")
+    if dtype in (DocumentType.CREDIT_NOTE, DocumentType.DEBIT_NOTE) and not d.original_invoice_number.effective:
+        issues.append(
+            Issue(
+                code="note_without_original",
+                severity="warning",
+                message="Credit/debit note does not show the original invoice number.",
+                fields=["document.original_invoice_number"],
+            )
+        )
+
+    for key, party in (("supplier", inv.supplier), ("buyer", inv.buyer)):
+        g = party.gstin.effective
+        if g:
+            chk = gstin.validate(g)
+            if not chk.valid:
+                party.gstin.status = FieldStatus.INVALID
+                issues.append(
+                    Issue(
+                        code="invalid_gstin",
+                        severity="error",
+                        message=f"{key.title()} GSTIN {g}: {chk.reason}.",
+                        fields=[f"{key}.gstin"],
+                    )
+                )
+            elif party.pan.effective and chk.pan and party.pan.effective != chk.pan:
+                issues.append(
+                    Issue(
+                        code="pan_gstin_mismatch",
+                        severity="warning",
+                        message=f"{key.title()} PAN {party.pan.effective} does not match the PAN inside GSTIN {g}.",
+                        fields=[f"{key}.pan", f"{key}.gstin"],
+                    )
+                )
+    if inv.supplier.gstin.effective and inv.supplier.gstin.effective == inv.buyer.gstin.effective:
+        issues.append(
+            Issue(
+                code="same_gstin_both_parties",
+                severity="error",
+                message="Supplier and buyer have the same GSTIN; party detection is probably wrong.",
+                fields=["supplier.gstin", "buyer.gstin"],
+            )
+        )
+
+    inv_date = d.invoice_date.effective
+    if inv_date:
+        if inv_date > today + timedelta(days=cfg.future_date_grace_days):
+            d.invoice_date.status = FieldStatus.INVALID
+            issues.append(
+                Issue(
+                    code="future_date",
+                    severity="error",
+                    message=f"Invoice date {inv_date} is in the future.",
+                    fields=["document.invoice_date"],
+                )
+            )
+        elif (today - inv_date).days > cfg.max_invoice_age_days:
+            issues.append(
+                Issue(
+                    code="old_invoice",
+                    severity="warning",
+                    message=f"Invoice date {inv_date} is unusually old.",
+                    fields=["document.invoice_date"],
+                )
+            )
+        due = d.due_date.effective
+        if due and due < inv_date:
+            issues.append(
+                Issue(
+                    code="due_before_invoice",
+                    severity="warning",
+                    message="Due date is before the invoice date.",
+                    fields=["document.due_date"],
+                )
+            )
+    irn = d.irn.effective
+    if irn and (len(irn) != 64 or any(c not in "0123456789abcdefABCDEF" for c in irn)):
+        d.irn.status = FieldStatus.INVALID
+        issues.append(
+            Issue(
+                code="invalid_irn",
+                severity="warning",
+                message="IRN is not a 64-character hash.",
+                fields=["document.irn"],
+            )
+        )
+
+    # ------------------------------------------------------------------ line arithmetic
+    line_taxable_sum = ZERO
+    line_cgst = line_sgst = line_igst = line_cess = ZERO
+    lines_complete = bool(inv.items)
+    for it in inv.items:
+        q, r, disc = _v(it.quantity), _v(it.rate), _v(it.discount) or ZERO
+        tv = _v(it.taxable_value)
+        ref = f"items[{it.index}]"
+        if q is not None and r is not None:
+            gross = q * r
+            if tv is None:
+                it.taxable_value = _derive(
+                    it.taxable_value, (gross - disc).quantize(Decimal("0.01")), "qty x rate - discount"
+                )
+                tv = it.taxable_value.value
+            elif not _close(gross - disc, tv, cfg.line_tolerance) and not _close(gross, tv, cfg.line_tolerance):
+                # a discount percentage column is common: accept qty x rate x (1 - disc%) when it fits
+                pct_ok = disc and disc < 100 and _close(gross * (1 - disc / 100), tv, cfg.line_tolerance)
+                if not pct_ok:
+                    it.taxable_value.status = FieldStatus.CONFLICT
+                    issues.append(
+                        Issue(
+                            code="line_amount_mismatch",
+                            severity="error",
+                            message=f"Line {it.index}: quantity x rate ({gross:.2f}) does not match amount {tv:.2f}.",
+                            fields=[f"{ref}.quantity", f"{ref}.rate", f"{ref}.taxable_value"],
+                            expected=f"{gross - disc:.2f}",
+                            actual=f"{tv:.2f}",
+                        )
+                    )
+        if tv is None:
+            lines_complete = False
+            continue
+        line_taxable_sum += tv
+        rate = _v(it.gst_rate)
+        if rate is not None and rate not in cfg.standard_gst_rates:
+            it.gst_rate.status = FieldStatus.UNCERTAIN
+            issues.append(
+                Issue(
+                    code="unusual_gst_rate",
+                    severity="warning",
+                    message=f"Line {it.index}: GST rate {rate}% is not a standard rate.",
+                    fields=[f"{ref}.gst_rate"],
+                )
+            )
+        c, s, i_, ce = _v(it.cgst), _v(it.sgst), _v(it.igst), _v(it.cess)
+        line_cgst += c or ZERO
+        line_sgst += s or ZERO
+        line_igst += i_ or ZERO
+        line_cess += ce or ZERO
+        if rate is not None:
+            expected_tax = (tv * rate / 100).quantize(Decimal("0.01"))
+            actual = (c or ZERO) + (s or ZERO) + (i_ or ZERO)
+            if (c is not None or i_ is not None) and not _close(actual, expected_tax, cfg.tax_tolerance):
+                issues.append(
+                    Issue(
+                        code="line_tax_mismatch",
+                        severity="warning",
+                        message=f"Line {it.index}: tax {actual:.2f} differs from {rate}% of {tv:.2f} ({expected_tax:.2f}).",
+                        fields=[f"{ref}.gst_rate", f"{ref}.cgst", f"{ref}.igst"],
+                        expected=f"{expected_tax:.2f}",
+                        actual=f"{actual:.2f}",
+                    )
+                )
+
+    # ------------------------------------------------------------------ totals
+    if inv.items and lines_complete:
+        if (
+            t.taxable_amount.value is None
+            and t.subtotal.value is not None
+            and _close(t.subtotal.value, line_taxable_sum, cfg.sum_tolerance)
+        ):
+            t.taxable_amount = _derive(t.taxable_amount, t.subtotal.value, "subtotal")
+        if t.taxable_amount.value is None:
+            t.taxable_amount = _derive(t.taxable_amount, line_taxable_sum, "sum of line taxable values")
+        elif not _close(t.taxable_amount.value, line_taxable_sum, cfg.sum_tolerance):
+            # printed taxable may include freight; checked again in the grand total equation
+            charges = sum((_v(x) or ZERO) for x in (t.freight, t.packing, t.other_charges))
+            if not _close(t.taxable_amount.value, line_taxable_sum + charges, cfg.sum_tolerance):
+                t.taxable_amount.status = FieldStatus.CONFLICT
+                issues.append(
+                    Issue(
+                        code="taxable_sum_mismatch",
+                        severity="error",
+                        message=f"Sum of line amounts {line_taxable_sum:.2f} does not match taxable total {t.taxable_amount.value:.2f}.",
+                        fields=["totals.taxable_amount"],
+                        expected=f"{line_taxable_sum:.2f}",
+                        actual=f"{t.taxable_amount.value:.2f}",
+                    )
+                )
+        for name, line_sum in (("cgst", line_cgst), ("sgst", line_sgst), ("igst", line_igst), ("cess", line_cess)):
+            f: Field[Decimal] = getattr(t, name)
+            if line_sum and f.value is None:
+                setattr(t, name, _derive(f, line_sum, f"sum of line {name}"))
+            elif line_sum and f.value is not None and not _close(f.value, line_sum, cfg.sum_tolerance):
+                issues.append(
+                    Issue(
+                        code=f"{name}_sum_mismatch",
+                        severity="warning",
+                        message=f"Sum of line {name.upper()} {line_sum:.2f} differs from total {name.upper()} {f.value:.2f}.",
+                        fields=[f"totals.{name}"],
+                    )
+                )
+
+    # tax heads consistency
+    cg, sg, ug, ig = _v(t.cgst), _v(t.sgst), _v(t.utgst), _v(t.igst)
+    if (cg or sg or ug) and ig:
+        issues.append(
+            Issue(
+                code="mixed_tax_heads",
+                severity="error",
+                message="Invoice shows both IGST and CGST/SGST; check the tax treatment.",
+                fields=["totals.igst", "totals.cgst", "totals.sgst"],
+            )
+        )
+    if cg is not None and (sg or ug) is not None and not _close(cg, (sg or ug or ZERO), cfg.tax_tolerance):
+        issues.append(
+            Issue(
+                code="cgst_sgst_unequal",
+                severity="warning",
+                message=f"CGST {cg} and SGST/UTGST {sg or ug} differ.",
+                fields=["totals.cgst", "totals.sgst"],
+            )
+        )
+    sup_state = inv.supplier.state_code.effective
+    pos = d.place_of_supply_code.effective or inv.buyer.state_code.effective
+    if sup_state and pos:
+        intra = sup_state == pos
+        if intra and ig:
+            issues.append(
+                Issue(
+                    code="igst_on_intrastate",
+                    severity="warning",
+                    message="Supplier state equals place of supply but IGST is charged. This can be correct (e.g. SEZ, "
+                    "export, specific services); please confirm.",
+                    fields=["totals.igst"],
+                )
+            )
+        if not intra and (cg or sg) and not ig:
+            issues.append(
+                Issue(
+                    code="cgst_on_interstate",
+                    severity="warning",
+                    message="Supplier state differs from place of supply but CGST/SGST is charged; please confirm.",
+                    fields=["totals.cgst", "totals.sgst"],
+                )
+            )
+
+    # grand total reconciliation (two hypotheses for charges: outside or inside the taxable value)
+    gt = _v(t.grand_total)
+    taxable = _v(t.taxable_amount)
+    if gt is not None and taxable is not None:
+        taxes = sum((x or ZERO) for x in (cg, sg, ug, ig, _v(t.cess)))
+        charges = sum((_v(x) or ZERO) for x in (t.freight, t.packing, t.other_charges))
+        tcs = _v(t.tcs) or ZERO
+        discount = _v(t.total_discount) or ZERO
+        ro = _v(t.round_off)
+        candidates = []
+        for incl_charges in (False, True):
+            for incl_discount in (False, True):
+                base = (
+                    taxable + taxes + tcs + (ZERO if incl_charges else charges) - (discount if incl_discount else ZERO)
+                )
+                candidates.append((base, incl_charges, incl_discount))
+        matched = None
+        for base, ic, idisc in candidates:
+            implied = gt - base
+            if ro is not None and _close(base + ro, gt, Decimal("0.02")):
+                matched = (base, ic, idisc, ro, False)
+                break
+            if ro is None and abs(implied) <= cfg.grand_total_tolerance:
+                matched = (base, ic, idisc, implied, True)
+                break
+        if matched is None:
+            best = min(candidates, key=lambda c: abs(gt - c[0] - (ro or ZERO)))
+            t.grand_total.status = FieldStatus.CONFLICT
+            issues.append(
+                Issue(
+                    code="grand_total_mismatch",
+                    severity="error",
+                    message=f"Taxable {taxable:.2f} + taxes {taxes:.2f} + charges/TCS/round-off do not add up to total {gt:.2f}.",
+                    fields=["totals.grand_total", "totals.taxable_amount"],
+                    expected=f"{best[0] + (ro or ZERO):.2f}",
+                    actual=f"{gt:.2f}",
+                )
+            )
+        else:
+            _, _, _, round_amount, implied_ro = matched
+            if implied_ro and round_amount != 0:
+                t.round_off = _derive(
+                    t.round_off, round_amount.quantize(Decimal("0.01")), "grand total - computed total"
+                )
+                issues.append(
+                    Issue(
+                        code="implied_round_off",
+                        severity="info",
+                        message=f"No round-off line was printed; the difference of {round_amount:.2f} is treated as round-off.",
+                        fields=["totals.round_off"],
+                    )
+                )
+
+    words_val = _v(t.amount_in_words_value)
+    if words_val is not None and gt is not None and not _close(words_val, gt, Decimal("1.00")):
+        issues.append(
+            Issue(
+                code="amount_in_words_mismatch",
+                severity="error",
+                message=f"Amount in words ({words_val}) does not match the invoice total ({gt}).",
+                fields=["totals.amount_in_words", "totals.grand_total"],
+            )
+        )
+    elif words_val is not None and gt is not None and t.grand_total.status == FieldStatus.UNCERTAIN:
+        t.grand_total.status = FieldStatus.OK  # independent confirmation of an OCR-uncertain total
+        t.grand_total.messages.append("Confirmed by the amount in words.")
+
+    for name in ("grand_total", "taxable_amount"):
+        f2: Field[Decimal] = getattr(t, name)
+        if len(set(f2.candidates) - {f2.value}) > 0 and f2.status == FieldStatus.OK:
+            f2.status = FieldStatus.CONFLICT
+            issues.append(
+                Issue(
+                    code=f"{name}_conflict",
+                    severity="warning",
+                    message=f"Several different values were found for {name.replace('_', ' ')}: "
+                    f"{', '.join(str(c) for c in [f2.value, *f2.candidates])}.",
+                    fields=[f"totals.{name}"],
+                )
+            )
+
+    # replace previous validation results, keep extraction-time issues
+    inv.issues = [i for i in inv.issues if i.code.startswith("extract_")] + issues

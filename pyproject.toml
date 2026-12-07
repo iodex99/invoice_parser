@@ -49,7 +49,7 @@ extend-exclude = ["apps", "node_modules"]
 
 [tool.ruff.lint]
 select = ["E", "F", "W", "I", "B", "UP", "S", "C4", "SIM", "RUF"]
-ignore = ["S101", "RUF001", "RUF002", "RUF003", "S603", "S607"]
+ignore = ["S101", "RUF001", "RUF002", "RUF003", "S603", "S607", "UP046", "E501"]
 
 [tool.ruff.lint.per-file-ignores]
 "tests/**" = ["S", "B"]

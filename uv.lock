@@ -768,6 +768,7 @@ dependencies = [
     { name = "opencv-python-headless" },
     { name = "pdfplumber" },
     { name = "pillow" },
+    { name = "pydantic" },
     { name = "pypdfium2" },
     { name = "rapidfuzz" },
 ]
@@ -783,6 +784,7 @@ requires-dist = [
     { name = "opencv-python-headless", specifier = ">=4.10" },
     { name = "pdfplumber", specifier = ">=0.11" },
     { name = "pillow", specifier = ">=11.0" },
+    { name = "pydantic", specifier = ">=2.9" },
     { name = "pypdfium2", specifier = ">=4.30" },
     { name = "rapidfuzz", specifier = ">=3.10" },
     { name = "rapidocr-onnxruntime", marker = "extra == 'ocr'", specifier = ">=1.4" },

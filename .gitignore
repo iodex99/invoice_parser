@@ -47,3 +47,7 @@ Thumbs.db
 # Generated test output
 tests/output/
 tests/synthetic-invoices/generated/
+
+# OCR model binaries are fetched at build time (scripts/fetch_models.py), not committed
+models/ocr/*.onnx
+models/ocr/*.part

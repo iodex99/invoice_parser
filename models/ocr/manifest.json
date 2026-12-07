@@ -1,0 +1,31 @@
+{
+  "description": "Offline OCR models bundled with the installer. Fetched at build time by scripts/fetch_models.py and verified by SHA-256. Never downloaded by the installed application.",
+  "models": [
+    {
+      "file": "en_PP-OCRv3_rec_infer.onnx",
+      "role": "primary text recognition (English/Latin, emits word spaces)",
+      "url": "https://huggingface.co/SWHL/RapidOCR/resolve/main/PP-OCRv3/en_PP-OCRv3_rec_infer.onnx",
+      "sha256": "ef7abd8bd3629ae57ea2c28b425c1bd258a871b93fd2fe7c433946ade9b5d9ea",
+      "size": 8967018,
+      "license": "Apache-2.0",
+      "origin": "PaddleOCR PP-OCRv3 English recognition model, ONNX conversion by the RapidOCR project"
+    }
+  ],
+  "bundled_with_rapidocr": [
+    {
+      "file": "ch_PP-OCRv4_det_infer.onnx",
+      "role": "text detection",
+      "license": "Apache-2.0"
+    },
+    {
+      "file": "ch_PP-OCRv4_rec_infer.onnx",
+      "role": "fallback recognition for lines the English model reads poorly (very long lines)",
+      "license": "Apache-2.0"
+    },
+    {
+      "file": "ch_ppocr_mobile_v2.0_cls_infer.onnx",
+      "role": "text direction classification",
+      "license": "Apache-2.0"
+    }
+  ]
+}
