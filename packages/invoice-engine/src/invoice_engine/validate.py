@@ -10,7 +10,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from datetime import date, timedelta
-from decimal import Decimal
+from decimal import ROUND_CEILING, ROUND_FLOOR, Decimal
 
 from . import gstin
 from .models import DocumentType, ExtractedInvoice, Field, FieldStatus, Issue, Method
@@ -38,6 +38,21 @@ def _v(f: Field[Decimal]) -> Decimal | None:
 
 def _close(a: Decimal, b: Decimal, tol: Decimal) -> bool:
     return abs(a - b) <= tol
+
+
+def _words_agree(words: Decimal, total: Decimal) -> bool:
+    """The amount in words states the total exactly, or states it rounded to whole rupees (either way round).
+
+    Two whole-rupee amounts (or two amounts with paise) must be equal: a one-rupee difference between them is a
+    misread digit, not rounding.
+    """
+    if words == total:
+        return True
+    whole = [x for x in (words, total) if x == x.to_integral_value()]
+    if len(whole) != 1:
+        return False
+    other = total if whole[0] is words else words
+    return other.to_integral_value(ROUND_FLOOR) <= whole[0] <= other.to_integral_value(ROUND_CEILING)
 
 
 def _derive(f: Field[Decimal], value: Decimal, rule: str) -> Field[Decimal]:
@@ -276,13 +291,24 @@ def validate_invoice(inv: ExtractedInvoice, cfg: ValidationConfig | None = None,
                 fields=["totals.igst", "totals.cgst", "totals.sgst"],
             )
         )
-    if cg is not None and (sg or ug) is not None and not _close(cg, (sg or ug or ZERO), cfg.tax_tolerance):
+    # The state/UT head that carries the tax: a printed 0.00 SGST must not hide a non-zero CGST (0 is falsy).
+    state_head = sg if sg else ug if ug is not None else sg
+    if cg is not None and state_head is not None and not _close(cg, state_head, cfg.tax_tolerance):
         issues.append(
             Issue(
                 code="cgst_sgst_unequal",
                 severity="warning",
-                message=f"CGST {cg} and SGST/UTGST {sg or ug} differ.",
+                message=f"CGST {cg} and SGST/UTGST {state_head} differ.",
                 fields=["totals.cgst", "totals.sgst"],
+            )
+        )
+    if dtype == DocumentType.BILL_OF_SUPPLY and any(x for x in (cg, sg, ug, ig)):
+        issues.append(
+            Issue(
+                code="tax_on_bill_of_supply",
+                severity="warning",
+                message="A bill of supply cannot charge GST, but tax amounts were read; check the document type.",
+                fields=["document.document_type", "totals.cgst", "totals.sgst", "totals.igst"],
             )
         )
     sup_state = inv.supplier.state_code.effective
@@ -318,21 +344,29 @@ def validate_invoice(inv: ExtractedInvoice, cfg: ValidationConfig | None = None,
         tcs = _v(t.tcs) or ZERO
         discount = _v(t.total_discount) or ZERO
         ro = _v(t.round_off)
+        # Under reverse charge the recipient pays the GST to the government, so the supplier's total may leave the
+        # (printed) tax out. That hypothesis is tried only when the document says reverse charge applies.
+        tax_options = (taxes, ZERO) if d.reverse_charge.effective and taxes else (taxes,)
         candidates = []
-        for incl_charges in (False, True):
-            for incl_discount in (False, True):
-                base = (
-                    taxable + taxes + tcs + (ZERO if incl_charges else charges) - (discount if incl_discount else ZERO)
-                )
-                candidates.append((base, incl_charges, incl_discount))
+        for tax_part in tax_options:
+            for incl_charges in (False, True):
+                for incl_discount in (False, True):
+                    base = (
+                        taxable
+                        + tax_part
+                        + tcs
+                        + (ZERO if incl_charges else charges)
+                        - (discount if incl_discount else ZERO)
+                    )
+                    candidates.append((base, incl_charges, incl_discount, tax_part != taxes))
         matched = None
-        for base, ic, idisc in candidates:
+        for base, ic, idisc, tax_excluded in candidates:
             implied = gt - base
             if ro is not None and _close(base + ro, gt, Decimal("0.02")):
-                matched = (base, ic, idisc, ro, False)
+                matched = (base, ic, idisc, ro, False, tax_excluded)
                 break
             if ro is None and abs(implied) <= cfg.grand_total_tolerance:
-                matched = (base, ic, idisc, implied, True)
+                matched = (base, ic, idisc, implied, True, tax_excluded)
                 break
         if matched is None:
             best = min(candidates, key=lambda c: abs(gt - c[0] - (ro or ZERO)))
@@ -348,7 +382,17 @@ def validate_invoice(inv: ExtractedInvoice, cfg: ValidationConfig | None = None,
                 )
             )
         else:
-            _, _, _, round_amount, implied_ro = matched
+            _, _, _, round_amount, implied_ro, tax_excluded = matched
+            if tax_excluded:
+                issues.append(
+                    Issue(
+                        code="reverse_charge_total_excludes_tax",
+                        severity="warning",
+                        message=f"Reverse charge applies and the total {gt:.2f} leaves out the tax of {taxes:.2f}, "
+                        "which the recipient pays. Confirm the reverse-charge treatment.",
+                        fields=["document.reverse_charge", "totals.grand_total"],
+                    )
+                )
             if implied_ro and round_amount != 0:
                 t.round_off = _derive(
                     t.round_off, round_amount.quantize(Decimal("0.01")), "grand total - computed total"
@@ -363,7 +407,7 @@ def validate_invoice(inv: ExtractedInvoice, cfg: ValidationConfig | None = None,
                 )
 
     words_val = _v(t.amount_in_words_value)
-    if words_val is not None and gt is not None and not _close(words_val, gt, Decimal("1.00")):
+    if words_val is not None and gt is not None and not _words_agree(words_val, gt):
         issues.append(
             Issue(
                 code="amount_in_words_mismatch",
@@ -372,8 +416,9 @@ def validate_invoice(inv: ExtractedInvoice, cfg: ValidationConfig | None = None,
                 fields=["totals.amount_in_words", "totals.grand_total"],
             )
         )
-    elif words_val is not None and gt is not None and t.grand_total.status == FieldStatus.UNCERTAIN:
-        t.grand_total.status = FieldStatus.OK  # independent confirmation of an OCR-uncertain total
+    elif words_val is not None and gt == words_val and t.grand_total.status == FieldStatus.UNCERTAIN:
+        # independent confirmation of an OCR-uncertain total; words that only round it do not confirm the paise
+        t.grand_total.status = FieldStatus.OK
         t.grand_total.messages.append("Confirmed by the amount in words.")
 
     for name in ("grand_total", "taxable_amount"):

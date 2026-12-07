@@ -66,6 +66,7 @@ NUMERIC_COLUMNS = {
 _STOP = re.compile(
     r"(?i)^\s*(sub[\s-]?total|total\b|grand\s*total|taxable\s*(?:value|amount)|amount\s*(?:chargeable|in\s*words)|"
     r"rupees|bank\s*details|terms|declaration|e\.?\s*&\s*o\.?\s*e|less\b|add\b|round|cgst|sgst|igst|freight|"
+    r"(?:output|input)\s+(?:c|s|i|ut)?gst|(?:output|input)\s+tax|"
     r"for\s+[A-Z]|authori[sz]ed\s*signatory)"
 )
 _TOTAL_ROW = re.compile(r"(?i)^\s*(total|sub[\s-]?total)\b")
@@ -354,12 +355,24 @@ def _build_item(index: int, cells: dict[str, list[Word]], page: int, source: str
     return item
 
 
+def _is_tax_summary(cols: list[Column]) -> bool:
+    """An HSN-wise tax summary ("HSN/SAC | Taxable Value | Central Tax | State Tax") also has an HSN column and
+    amounts, but no description, quantity or rate: it repeats the tax per HSN and is not a list of items."""
+    names = {c.name for c in cols}
+    return "hsn" in names and not ({"description", "quantity", "rate"} & names)
+
+
+def _item_header(line: Line, below: Line | None) -> list[Column] | None:
+    cols = _header_columns(line, below)
+    return None if cols is None or _is_tax_summary(cols) else cols
+
+
 def find_table_header(doc: Doc) -> int | None:
     """Index of the first line that is an item-table header, if any."""
     lines = doc.lines
     for i, line in enumerate(lines):
         below = lines[i + 1] if i + 1 < len(lines) and lines[i + 1].page == line.page else None
-        if _header_columns(line, below) is not None:
+        if _item_header(line, below) is not None:
             return i
     return None
 
@@ -373,7 +386,7 @@ def extract_line_items(doc: Doc) -> tuple[list[LineItem], int, list[TaxSummaryRo
     while i < len(lines):
         line = lines[i]
         below = lines[i + 1] if i + 1 < len(lines) and lines[i + 1].page == line.page else None
-        cols = _header_columns(line, below)
+        cols = _item_header(line, below)
         if cols is None:
             i += 1
             continue
@@ -400,10 +413,14 @@ def extract_line_items(doc: Doc) -> tuple[list[LineItem], int, list[TaxSummaryRo
                     pending_desc = []
                 items.append(_build_item(len(items) + 1, cells, row.page, source))
             else:
-                desc_words = (
-                    cells.get("description", []) + cells.get("hsn", []) if "description" in cells else row.words
-                )
-                text_words = [w for w in desc_words if not re.fullmatch(r"[\d.,%]+", w.text)]
+                # A wrapped description keeps its own numbers ("... plant, quarter 3"); bare numbers elsewhere on a
+                # text-only row (an HSN cell, stray figures) are not part of the description.
+                if "description" in cells:
+                    text_words = cells["description"] + [
+                        w for w in cells.get("hsn", []) if not re.fullmatch(r"[\d.,%]+", w.text)
+                    ]
+                else:
+                    text_words = [w for w in row.words if not re.fullmatch(r"[\d.,%]+", w.text)]
                 if items and items[-1].page == row.page and row.y0 - prev_y < 0.03:
                     d = items[-1].description
                     if d.value and text_words:

@@ -38,6 +38,8 @@ class Fingerprint:
     invoice_no_key: str | None
     invoice_date: date | None
     grand_total: Decimal | None
+    # Position of this invoice within its file: one multi-invoice PDF yields several documents with the same SHA-256.
+    part_index: int = 0
 
 
 @dataclass(frozen=True)
@@ -73,7 +75,7 @@ def find_duplicates(new: Fingerprint, candidates: list[Fingerprint]) -> list[Dup
     for c in candidates:
         if c.doc_id == new.doc_id:
             continue
-        if c.sha256 == new.sha256:
+        if c.sha256 == new.sha256 and c.part_index == new.part_index:  # other parts of one file are other invoices
             out.append(DuplicateMatch(DuplicateKind.EXACT_FILE, c.doc_id, 1.0, "Identical file already uploaded."))
             continue
         if (

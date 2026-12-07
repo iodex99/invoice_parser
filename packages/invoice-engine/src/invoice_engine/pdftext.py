@@ -36,6 +36,8 @@ class PdfPageInfo:
 def _image_regions(page: pdfplumber.page.Page) -> tuple[float, list[tuple[float, float, float, float]]]:
     w, h = float(page.width), float(page.height)
     area = w * h
+    if area <= 0:  # degenerate MediaBox: nothing can be placed on the page
+        return 0.0, []
     covered = 0.0
     large: list[tuple[float, float, float, float]] = []
     for im in page.images:
@@ -54,7 +56,11 @@ def extract_pdf_text(path: Path, password: str | None = None) -> tuple[list[Page
     with pdfplumber.open(str(path), password=password or "") as pdf:
         for i, page in enumerate(pdf.pages):
             w, h = float(page.width), float(page.height)
-            raw_words = page.extract_words(keep_blank_chars=False, use_text_flow=False, x_tolerance=1.5, y_tolerance=2)
+            raw_words = (
+                page.extract_words(keep_blank_chars=False, use_text_flow=False, x_tolerance=1.5, y_tolerance=2)
+                if w > 0 and h > 0  # a zero-area page has no coordinates to normalise words against
+                else []
+            )
             words = [
                 Word(
                     text=str(rw["text"]),

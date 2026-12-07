@@ -203,7 +203,8 @@ def _is_inv_no(v: str) -> bool:
 
 # ------------------------------------------------------------------------------------------ parties
 _BUYER_LABEL = re.compile(
-    r"(?i)\b(bill(?:ed)?\s*to|buyer(?:'s)?(?:\s*\(\s*bill(?:ed)?\s*to\s*\))?|sold\s*to|customer(?:\s+name)?|"
+    r"(?i)\b(bill(?:ed)?\s*to|buyer(?:'s)?(?!'?s?\s*(?:order|ref|p\.?\s?o\b|purchase))"
+    r"(?:\s*\(\s*bill(?:ed)?\s*to\s*\))?|sold\s*to|customer(?:\s+name)?|"
     r"details\s+of\s+(?:receiver|recipient|buyer)|recipient|invoice\s+to|m/s\.?)(?![A-Za-z])"
 )
 _SHIP_LABEL = re.compile(
@@ -219,11 +220,28 @@ _PHONE = re.compile(
     r"(?i)(?:ph(?:one)?|mob(?:ile)?|tel|contact)\.?\s*(?:no\.?)?\s*[:\-]?\s*(\+?91[\s-]?)?([6-9]\d{4}[\s-]?\d{5}|0\d{2,4}[\s-]?\d{6,8})"
 )
 _EMAIL = re.compile(r"[\w.+-]+@[\w-]+\.[\w.-]+")
+# a line that is plainly an address, so it cannot be the party's name
+_ADDRESS_START = re.compile(
+    r"(?i)^(?:no\.?\s*\d|\d|#\s*\d|plot|shop|flat|door|h\.?\s?no|house\s+no|survey|sy\.?\s?no|gala|office\s+no|"
+    r"unit\s+(?:no|\d)|building|bldg|ground\s+floor|\w+\s+floor\b)"
+)
+_ADDRESS_WORD = re.compile(
+    r"(?i)\b(road|rd\.|street|cross|nagar|marg|lane|sector|phase|estate|industrial\s+area|colony|"
+    r"layout|chowk|society|apartments?|complex|near|opp\.?|behind|taluka|tehsil)\b"
+)
 _COMPANY_SUFFIX = re.compile(
     r"(?i)\b(pvt\.?\s*ltd|private\s+limited|limited|ltd\.?|llp|enterprises?|traders?|industries|corporation|"
     r"agencies|& co\.?|and\s+co\.?|company|associates|solutions|services|exports?|impex|distributors?|"
     r"stores?|mart|pharma|textiles?|steels?|motors|foods|technologies)\b"
 )
+
+
+def _looks_like_address(s: str) -> bool:
+    if _PINCODE.search(s):
+        return True
+    if _COMPANY_SUFFIX.search(s):
+        return False  # "3M India Ltd", "24x7 Solutions": a name, even if it starts with a digit
+    return bool(_ADDRESS_START.match(s) or _ADDRESS_WORD.search(s))
 
 
 @dataclass
@@ -233,6 +251,7 @@ class Block:
     x0: float
     x1: float
     lines: list[tuple[int, Line]]
+    top: float = 1.0  # y of the label line: the block starts here even when the label has nothing beside it
 
 
 def _column_words(line: Line, x0: float, x1: float) -> tuple[list[Word], float]:
@@ -290,7 +309,7 @@ def _block_below(
         if collected and (_BUYER_LABEL.search(txt) or _SHIP_LABEL.search(txt)) and len(txt) < 40:
             break
         collected.append((lj, Line(words, nxt.page)))
-    return Block(kind, line.page, x0, x1, collected)
+    return Block(kind, line.page, x0, x1, collected, line.y0)
 
 
 def find_party_blocks(doc: Doc, stop_at: int | None = None) -> dict[str, Block]:
@@ -309,8 +328,10 @@ def find_party_blocks(doc: Doc, stop_at: int | None = None) -> dict[str, Block]:
             if kind == "seller" and m.group(0).lower() == "from" and line.y0 > 0.5:
                 continue
             bbox = line.span_bbox(m.start(), m.end())
-            rest = text[m.end() :].lstrip(" :-")
-            rest_cell = re.split(r"\s{3,}", rest)[0] if rest else ""
+            after = text[m.end() :]
+            rest = after.lstrip(" :-")
+            # "FROM      BILL TO": what follows a wide gap is the next cell, not this label's value
+            rest_cell = "" if re.match(r"\s{3,}", after) else (re.split(r"\s{3,}", rest)[0] if rest else "")
             blocks[kind] = _block_below(doc, li, bbox.x1, bbox.x0, kind, rest_cell, stop_at)
     return blocks
 
@@ -318,7 +339,8 @@ def find_party_blocks(doc: Doc, stop_at: int | None = None) -> dict[str, Block]:
 def _clean_name(s: str) -> str:
     s = re.sub(
         r"(?i)^(m/s\.?|messrs\.?|name\s*[:\-]?|bill(?:ed)?\s*to|ship(?:ped)?\s*to|buyer|consignee|"
-        r"sold\s*by|seller|supplier|customer\s+name|details\s+of\s+\w+)\s*[:\-]?\s*",
+        r"sold\s*by|seller|supplier|customer\s+name|details\s+of\s+\w+|from|billed\s*by|vendor)(?![A-Za-z])"
+        r"\s*[:\-]?\s*",
         "",
         s.strip(),
     )
@@ -337,10 +359,13 @@ def _fill_party(
         if not cleaned:
             continue
         if not name_set and not _ADDRESS_STOP.search(cleaned) and re.search(r"[A-Za-z]{2}", cleaned):
-            party.legal_name = _field(cleaned, doc.hit(ln, li, f"{rule}:name", text=cleaned))
-            name_set = True
-            boxes.append(ln.bbox)
-            continue
+            if _looks_like_address(cleaned):
+                name_set = True  # the block starts with its address: there is no name to read here
+            else:
+                party.legal_name = _field(cleaned, doc.hit(ln, li, f"{rule}:name", text=cleaned))
+                name_set = True
+                boxes.append(ln.bbox)
+                continue
         if not name_set:
             continue
         g = gstin.find_gstins(text)
@@ -421,7 +446,7 @@ def _seller_block_from_letterhead(doc: Doc, blocks: dict[str, Block]) -> list[tu
     first = doc.first_page_lines()
     if not first:
         return []
-    limit_y = min([b.lines[0][1].y0 for k, b in blocks.items() if b.lines and k != "seller"] + [0.42])
+    limit_y = min([b.top for k, b in blocks.items() if k != "seller" and b.page == first[0][1].page] + [0.42])
     out = []
     for li, ln in first:
         if ln.y0 >= limit_y:
@@ -434,7 +459,59 @@ def _seller_block_from_letterhead(doc: Doc, blocks: dict[str, Block]) -> list[tu
         ):
             continue
         out.append((li, ln))
+    return _letterhead_column(out)
+
+
+def _letterhead_column(lines: list[tuple[int, Line]]) -> list[tuple[int, Line]]:
+    """Keep the seller's own column of a letterhead that shares its lines with invoice details on the right.
+
+    When the name line has a second cell well to its right (a Tally-style header: name on the left, invoice number
+    and date on the right), only the words left of that cell belong to the seller, on every letterhead line.
+    """
+    name_line = next(
+        (ln for _, ln in lines if not _ADDRESS_STOP.search(ln.text) and re.search(r"[A-Za-z]{2}", ln.text)), None
+    )
+    if name_line is None:
+        return lines
+    segs = name_line.segments()
+    if len(segs) < 2 or segs[0][0].x0 > 0.4 or segs[1][0].x0 < segs[0][-1].x1 + 0.05:
+        return lines
+    x0, x1 = segs[0][0].x0 - 0.01, segs[1][0].x0 - 0.005
+    out: list[tuple[int, Line]] = []
+    for li, ln in lines:
+        words = [w for w in ln.words if x0 <= w.cx <= x1]
+        if words:
+            out.append((li, Line(words, ln.page)))
     return out
+
+
+def _name_from_letterhead(doc: Doc, exclude: set[str]) -> Field[str]:
+    """The seller's name printed in the letterhead (a coloured band, a centred heading) when the labelled seller
+    block holds only an address. Read from the page, never made up; uncertain unless the seller's GSTIN is printed
+    right below it."""
+    first = doc.first_page_lines()
+    for k, (li, ln) in enumerate(first):
+        if ln.y0 > 0.3:
+            break
+        for seg in ln.segments():
+            txt = " ".join(w.text for w in seg).strip()
+            if (
+                not _COMPANY_SUFFIX.search(txt)
+                or _ADDRESS_STOP.search(txt)
+                or _looks_like_address(txt)
+                or re.match(r"(?i)(for|from|to|bill|ship)\b", txt)
+                or txt.lower() in exclude
+            ):
+                continue
+            nxt = first[k + 1][1] if k + 1 < len(first) else None
+            sure = nxt is not None and bool(gstin.find_gstins(nxt.text)) and abs(nxt.x0 - seg[0].x0) < 0.02
+            seg_line = Line(list(seg), ln.page)
+            return _field(
+                txt,
+                doc.hit(seg_line, li, "seller:letterhead_name", text=txt),
+                status=None if sure else FieldStatus.UNCERTAIN,
+            )
+    return Field()
 
 
 # ------------------------------------------------------------------------------------------ totals
@@ -474,17 +551,42 @@ _TOTAL_RULES: list[tuple[str, re.Pattern[str]]] = [
     ("amount_paid", re.compile(r"(?i)\b(amount\s+(?:received|paid)|paid\s+amount)\b")),
     ("outstanding", re.compile(r"(?i)\b(balance\s+(?:due|payable|amount)|amount\s+due|outstanding)\b")),
 ]
+# A line that is only "Total" (or "Total Due", "Total (INR)") and an amount. Item tables print such a row with the
+# column sums before tax, so it is taken as the grand total only when other evidence on the page agrees.
+_BARE_TOTAL = re.compile(r"(?i)^\s*total(?:\s+due|\s*\(\s*(?:inr|rs\.?|₹)\s*\))?\s*[:\-]?\s*(?:rs\.?|inr|₹)?\s*[\d(-]")
+_ADDS_TO_TOTAL = ("freight", "packing", "other_charges", "cgst", "sgst", "utgst", "igst", "cess", "tcs", "round_off")
 _AMOUNT_WORDS = re.compile(
     r"(?i)(?:amount\s+(?:chargeable\s+)?in\s+words|in\s+words|rupees|inr)\s*[:\-]?\s*(.*\bonly\b)"
 )
 
 
+def _checked_bare_total(totals: Totals, cands: list[tuple[Decimal, Hit]]) -> Field[Decimal]:
+    """The last bare "Total" whose amount matches the amount in words or the sum of the parts read on the page."""
+    base = totals.taxable_amount.value if totals.taxable_amount.value is not None else totals.subtotal.value
+    expected = None
+    if base is not None:
+        expected = base - (totals.total_discount.value or Decimal(0)) if totals.taxable_amount.value is None else base
+        expected += sum((getattr(totals, n).value or Decimal(0) for n in _ADDS_TO_TOTAL), Decimal(0))
+    words = totals.amount_in_words_value.value
+    for val, hit in reversed(cands):
+        if (words is not None and val == words) or (expected is not None and abs(val - expected) <= Decimal(1)):
+            hit.rule = "total:bare_total_checked"
+            return _field(val, hit)
+    return Field()
+
+
 def extract_totals(doc: Doc, after_line: int) -> Totals:
     totals = Totals()
     start = max(0, after_line)
+    bare: list[tuple[Decimal, Hit]] = []
     for li in range(start, len(doc.lines)):
         line = doc.lines[li]
         text = line.text
+        if _BARE_TOTAL.match(text) and not re.search(r"(?i)in\s+words|qty|quantity", text):
+            found = list(numbers.find_amounts(text))
+            if found:
+                val, s, e = found[-1]
+                bare.append((abs(val), doc.hit(line, li, "total:bare_total", s, e, text[s:e])))
         for name, regex in _TOTAL_RULES:
             m = regex.search(text)
             if not m:
@@ -524,6 +626,8 @@ def extract_totals(doc: Doc, after_line: int) -> Totals:
             totals.amount_in_words = _field(words_text, hit)
             if parsed is not None:
                 totals.amount_in_words_value = _field(parsed, hit)
+    if totals.grand_total.value is None and bare:
+        totals.grand_total = _checked_bare_total(totals, bare)
     return totals
 
 
@@ -631,6 +735,9 @@ def extract_document(pages: list[PageText]) -> ExtractedInvoice:
         inv.buyer.shipping_address_lines = inv.consignee.address_lines
     seller_lines = blocks["seller"].lines if "seller" in blocks else _seller_block_from_letterhead(doc, blocks)
     _fill_party(doc, inv.supplier, seller_lines, [], "seller")
+    if inv.supplier.legal_name.value is None:
+        exclude = {str(p.legal_name.value).lower() for p in (inv.buyer, inv.consignee) if p.legal_name.value}
+        inv.supplier.legal_name = _name_from_letterhead(doc, exclude)
     _assign_unplaced_gstins(doc, inv, blocks, gst_hits)
 
     # line items and totals

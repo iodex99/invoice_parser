@@ -40,8 +40,9 @@ GSTIN_RE = re.compile(r"\b(\d{2}[A-Z]{5}\d{4}[A-Z][1-9A-Z]Z[0-9A-Z])\b")
 # For scanning text: OCR often glues a GSTIN to its label ("GSTIN/UIN07AAP..."), so only adjacent digits are
 # excluded; the fixed structure plus the checksum make accidental matches inside longer tokens negligible.
 GSTIN_SCAN_RE = re.compile(r"(?<!\d)(\d{2}[A-Z]{5}\d{4}[A-Z][1-9A-Z]Z[0-9A-Z])(?!\d)")
-# Looser pattern for candidates in OCR text (Z position may be misread, separators inserted)
-GSTIN_LOOSE_RE = re.compile(r"(?<![A-Z0-9])([0-9OIlS]{2}[A-Z0-9]{10}[0-9A-Z]{3})(?![A-Z0-9])")
+# Looser pattern for candidates in OCR text (letters misread in digit positions, Z position misread). It is
+# applied to upper-cased text, so a lower-case "l" read for "1" arrives as "L". Separators are not tolerated here.
+GSTIN_LOOSE_RE = re.compile(r"(?<![A-Z0-9])([0-9OILS]{2}[A-Z0-9]{10}[0-9A-Z]{3})(?![A-Z0-9])")
 PAN_RE = re.compile(r"\b([A-Z]{3}[ABCFGHJLPT][A-Z]\d{4}[A-Z])\b")
 
 
@@ -153,14 +154,20 @@ def state_code_for_name(name: str | None) -> str | None:
     n = re.sub(r"^\d{2}\s*[-:]?\s*", "", n)  # "27 - Maharashtra"
     if n in _STATE_ALIASES:
         return _STATE_ALIASES[n]
+    n = re.sub(r"\s*&\s*", " and ", n)  # "Jammu & Kashmir"
+    if n in _STATE_ALIASES:
+        return _STATE_ALIASES[n]
     for code, state in STATE_CODES.items():
         if state.lower() == n:
             return code
-    for code, state in STATE_CODES.items():
-        s = state.lower()
-        if s in n or (len(n) > 4 and n in s):
-            return code
-    return None
+    # A state name inside the text: the longest one wins ("Dadra and Nagar Haveli and Daman and Diu" also contains
+    # "Daman and Diu").
+    contained = [(len(state), code) for code, state in STATE_CODES.items() if state.lower() in n]
+    if contained:
+        return max(contained)[1]
+    # The text is part of a state name: only when exactly one state fits ("Pradesh" fits several: not guessed).
+    partial = [code for code, state in STATE_CODES.items() if len(n) > 4 and n in state.lower()]
+    return partial[0] if len(partial) == 1 else None
 
 
 def is_ut_without_legislature(state_code: str | None) -> bool:

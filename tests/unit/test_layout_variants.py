@@ -1,0 +1,92 @@
+"""Layouts beyond the three the engine was first tuned on: a ruled Tally-style bill, a designed invoice with a
+coloured band, and a services invoice with wrapped descriptions. Synthetic documents only."""
+
+from __future__ import annotations
+
+import json
+from dataclasses import asdict
+from decimal import Decimal
+from pathlib import Path
+from types import ModuleType
+
+import pytest
+from invoice_engine.extract import Doc, extract_document, extract_totals
+from invoice_engine.text import PageText, Word
+
+
+@pytest.fixture(scope="module")
+def layouts(tmp_path_factory: pytest.TempPathFactory, synth: ModuleType) -> Path:
+    out = tmp_path_factory.mktemp("layouts")
+    for spec in synth.build_corpus(12, seed=99, layouts=["tally_grid", "modern", "service"]):
+        pdf = out / f"{spec.slug}.pdf"
+        synth.render(spec, pdf)
+        (out / f"{spec.slug}.golden.json").write_text(json.dumps(asdict(synth.golden_for(spec, pdf.name))))
+    return out
+
+
+def test_other_layouts_extract_exactly(layouts: Path, synth_eval: ModuleType) -> None:
+    rep = synth_eval.evaluate(layouts)
+    assert rep["files"] == 12
+    assert rep["failures"] == [], rep["failures"]
+    assert rep["confidently_wrong"] == [] and rep["auto_ready_with_wrong_value"] == []
+
+
+def test_default_corpus_is_unchanged_by_the_new_layouts(synth: ModuleType) -> None:
+    """Benchmarks quote the default corpus: adding layouts must not change what it generates."""
+    specs = synth.build_corpus(9, seed=777)
+    assert [s.layout for s in specs] == ["classic", "split_tax", "compact"] * 3
+
+
+def _page(*rows: list[tuple[str, float]]) -> PageText:
+    """One page of PDF text: each row is a list of (text, x0) cells on its own line."""
+    words = []
+    for r, cells in enumerate(rows):
+        y = 0.05 + r * 0.02
+        for text, x in cells:
+            for k, part in enumerate(text.split()):
+                x0 = x + k * 0.05
+                words.append(Word(part, x0, y, x0 + 0.045, y + 0.012))
+    return PageText(index=0, width_pt=595, height_pt=842, words=words)
+
+
+def _totals(*rows: list[tuple[str, float]]) -> dict[str, Decimal | None]:
+    doc = Doc([_page(*rows)])
+    t = extract_totals(doc, 0)
+    return {"grand_total": t.grand_total.value, "taxable": t.taxable_amount.value}
+
+
+def test_a_bare_total_is_the_grand_total_only_when_the_page_agrees() -> None:
+    parts = [
+        [("Taxable Value", 0.6), ("1,000.00", 0.85)],
+        [("CGST", 0.6), ("90.00", 0.85)],
+        [("SGST", 0.6), ("90.00", 0.85)],
+    ]
+    # an item-table "Total" row before tax: does not add up, so it is not taken as the grand total
+    assert _totals(*parts, [("Total", 0.4), ("1,000.00", 0.85)])["grand_total"] is None
+    # the bill's total: equals taxable value plus taxes
+    assert _totals(*parts, [("Total", 0.4), ("Rs. 1,180.00", 0.8)])["grand_total"] == Decimal("1180.00")
+    # or equals the amount in words
+    words = [("Rupees One Thousand One Hundred Eighty Only", 0.05)]
+    assert _totals([("Total", 0.4), ("INR 1,180.00", 0.8)], words)["grand_total"] == Decimal("1180.00")
+
+
+def test_buyers_order_number_is_not_a_buyer_label() -> None:
+    page = _page(
+        [("Seller", 0.05), ("Buyer's Order No.", 0.55)],
+        [("Shree Ganesh Trading Co.", 0.05), ("PO-77", 0.55)],
+        [("Buyer (Bill to)", 0.05)],
+        [("Mehta Hardware Stores", 0.05)],
+    )
+    inv = extract_document([page])
+    assert inv.buyer.legal_name.value == "Mehta Hardware Stores"
+
+
+def test_an_address_is_never_taken_as_a_name() -> None:
+    page = _page(
+        [("Kaveri Electricals Pvt Ltd", 0.05)],
+        [("FROM", 0.05), ("BILL TO", 0.55)],
+        [("No. 44, 2nd Cross, Peenya", 0.05), ("Delta Retail LLP", 0.55)],
+    )
+    inv = extract_document([page])
+    assert inv.supplier.legal_name.value == "Kaveri Electricals Pvt Ltd"
+    assert inv.buyer.legal_name.value == "Delta Retail LLP"

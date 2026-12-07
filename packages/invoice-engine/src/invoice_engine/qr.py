@@ -56,6 +56,8 @@ def parse_einvoice_jws(token: str, public_key_pem: Path | None = None) -> EInvoi
         body = json.loads(_b64url(parts[1]))
     except (ValueError, json.JSONDecodeError):
         return None
+    if not isinstance(body, dict):  # any QR with three dot-separated parts reaches here, e.g. other JWTs
+        return None
     data = body.get("data")
     if isinstance(data, str):
         try:
@@ -70,24 +72,28 @@ def parse_einvoice_jws(token: str, public_key_pem: Path | None = None) -> EInvoi
     return EInvoiceQr(payload=data, signature_verified=verified, raw=token)
 
 
-def _verify_rs256(parts: list[str], pem: Path) -> bool:
+def _verify_rs256(parts: list[str], pem: Path) -> bool | None:
+    """True/False for a good/bad signature; None when the installed key file cannot be used (not checked)."""
     from cryptography.exceptions import InvalidSignature
     from cryptography.hazmat.primitives import hashes, serialization
     from cryptography.hazmat.primitives.asymmetric import padding, rsa
     from cryptography.x509 import load_pem_x509_certificate
 
-    raw = pem.read_bytes()
     key: Any
     try:
-        key = load_pem_x509_certificate(raw).public_key()
-    except ValueError:
-        key = serialization.load_pem_public_key(raw)
+        raw = pem.read_bytes()
+        try:
+            key = load_pem_x509_certificate(raw).public_key()
+        except ValueError:
+            key = serialization.load_pem_public_key(raw)
+    except (OSError, ValueError, TypeError):
+        return None  # a broken key file says nothing about the invoice's signature
     if not isinstance(key, rsa.RSAPublicKey):
-        return False
+        return None
     try:
         key.verify(_b64url(parts[2]), f"{parts[0]}.{parts[1]}".encode(), padding.PKCS1v15(), hashes.SHA256())
         return True
-    except InvalidSignature:
+    except (InvalidSignature, ValueError):  # ValueError: signature part is not base64
         return False
 
 

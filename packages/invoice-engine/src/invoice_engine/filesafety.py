@@ -12,6 +12,7 @@ import re
 from dataclasses import dataclass, field
 from enum import StrEnum
 from pathlib import Path
+from typing import Any
 
 from PIL import Image
 
@@ -70,8 +71,9 @@ class Inspection:
 
 
 def sniff(head: bytes) -> FileKind:
-    if head.startswith(b"%PDF-") or (b"%PDF-" in head[:1024]):
+    if head.startswith(b"%PDF-"):
         return FileKind.PDF
+    # A signature at offset 0 wins: an image whose metadata happens to hold "%PDF-" is still that image.
     if head.startswith(b"\xff\xd8\xff"):
         return FileKind.JPEG
     if head.startswith(b"\x89PNG\r\n\x1a\n"):
@@ -82,6 +84,8 @@ def sniff(head: bytes) -> FileKind:
         return FileKind.BMP
     if head[:4] == b"RIFF" and head[8:12] == b"WEBP":
         return FileKind.WEBP
+    if b"%PDF-" in head[:1024]:  # PDF readers accept a header after leading junk (e.g. mail gateways)
+        return FileKind.PDF
     return FileKind.UNKNOWN
 
 
@@ -107,12 +111,16 @@ def sha256_file(path: Path) -> str:
     return h.hexdigest()
 
 
+# PDF names may escape any character as #xx: /J#61vaScript is the same name as /JavaScript.
+_PDF_NAME_ESCAPE = re.compile(rb"#([0-9A-Fa-f]{2})")
+
+
 def _scan_pdf_markers(path: Path) -> list[str]:
     found: set[str] = set()
     with path.open("rb") as f:
         prev = b""
         for chunk in iter(lambda: f.read(4 * 1024 * 1024), b""):
-            window = prev + chunk
+            window = _PDF_NAME_ESCAPE.sub(lambda m: bytes([int(m.group(1), 16)]), prev + chunk)
             for pat, label in _PDF_ACTIVE.items():
                 if re.search(pat, window):
                     found.add(label)
@@ -139,11 +147,26 @@ def inspect_file(path: Path, *, limits: Limits | None = None, password: str | No
         )
     if kind == FileKind.PDF:
         return _inspect_pdf(path, digest, size, limits, password)
-    return _inspect_image(path, kind, digest, size, limits)
+    result = _inspect_image(path, kind, digest, size, limits)
+    if b"%PDF-" in head[:1024]:
+        result.warnings.append("the image also contains a PDF header (polyglot file); it is read as an image only")
+    return result
+
+
+def _has_area(pdf: Any, index: int) -> bool:
+    """False for a page whose MediaBox has zero width or height (pdfium substitutes a default size when rendering,
+    but the text layer has no coordinate space)."""
+    page = pdf[index]
+    try:
+        x0, y0, x1, y1 = page.get_mediabox()
+        return bool(abs(x1 - x0) > 0 and abs(y1 - y0) > 0)
+    finally:
+        page.close()
 
 
 def _inspect_pdf(path: Path, digest: str, size: int, limits: Limits, password: str | None) -> Inspection:
     import pypdfium2 as pdfium
+    import pypdfium2.raw as pdfium_c
 
     warnings = _scan_pdf_markers(path)
     try:
@@ -171,6 +194,14 @@ def _inspect_pdf(path: Path, digest: str, size: int, limits: Limits, password: s
         )
     try:
         pages = len(pdf)
+        # Structural checks through pdfium's document model: they also see objects inside compressed object
+        # streams, which the byte scan above cannot read.
+        if pdfium_c.FPDFDoc_GetJavaScriptActionCount(pdf.raw) > 0:
+            warnings = sorted({*warnings, "embedded JavaScript"})
+        if pdfium_c.FPDFDoc_GetAttachmentCount(pdf.raw) > 0:
+            warnings = sorted({*warnings, "embedded file attachment"})
+        encrypted = password is not None or pdfium_c.FPDF_GetSecurityHandlerRevision(pdf.raw) != -1
+        flat = [] if pages > limits.max_pages else [i + 1 for i in range(pages) if not _has_area(pdf, i)]
     finally:
         pdf.close()
     if pages == 0:
@@ -184,8 +215,18 @@ def _inspect_pdf(path: Path, digest: str, size: int, limits: Limits, password: s
             page_count=pages,
             detail=f"The PDF has {pages} pages; the configured limit is {limits.max_pages}.",
         )
+    if flat:
+        return Inspection(
+            FileKind.PDF,
+            SafetyStatus.CORRUPT,
+            digest,
+            size,
+            page_count=pages,
+            warnings=warnings,
+            detail=f"PDF page {flat[0]} has no area (zero width or height).",
+        )
     return Inspection(
-        FileKind.PDF, SafetyStatus.OK, digest, size, page_count=pages, encrypted=password is not None, warnings=warnings
+        FileKind.PDF, SafetyStatus.OK, digest, size, page_count=pages, encrypted=encrypted, warnings=warnings
     )
 
 
@@ -204,7 +245,27 @@ def _inspect_image(path: Path, kind: FileKind, digest: str, size: int, limits: L
                 )
             if frames > limits.max_pages:
                 return Inspection(kind, SafetyStatus.TOO_MANY_PAGES, digest, size, page_count=frames)
+            # Every page of a multi-page image declares its own size; seeking reads headers only.
+            total = 0
+            for i in range(1, frames):
+                im.seek(i)
+                fw, fh = im.size
+                total += fw * fh
+                if fw * fh > limits.max_image_pixels or w * h + total > limits.max_image_pixels * 4:
+                    return Inspection(
+                        kind,
+                        SafetyStatus.DECOMPRESSION_BOMB,
+                        digest,
+                        size,
+                        detail=f"Page {i + 1} of the image ({fw}x{fh}) exceeds the safe pixel budget.",
+                    )
+        with Image.open(path) as im:
             im.verify()  # structural check without full decode
+        if kind == FileKind.JPEG:
+            # verify() does not read JPEG scan data; a reduced-size draft decode does, and detects truncation cheaply
+            with Image.open(path) as im:
+                im.draft("L", (max(1, w // 8), max(1, h // 8)))
+                im.load()
     except Image.DecompressionBombError:
         return Inspection(kind, SafetyStatus.DECOMPRESSION_BOMB, digest, size, detail="Image exceeds pixel budget.")
     except Exception as exc:

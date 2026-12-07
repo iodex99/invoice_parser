@@ -3,8 +3,10 @@
 Usage:
     python tests/synthetic-invoices/evaluate.py DIR [--scans] [--json OUT] [--verbose]
 
-Runs every *.pdf (or *.scan.png with --scans) in DIR through invoice_engine.pipeline.process_file and compares
-key fields with DIR/<slug>.golden.json. Prints per-field accuracy; exits non-zero only on crashes.
+Runs every *.pdf (or every *.scan.<png|jpg|...> image with --scans) in DIR through
+invoice_engine.pipeline.process_file and compares key fields with DIR/<slug>.golden.json. Prints per-field accuracy,
+how many misses were a missing value (flagged for review) versus a wrong value, and the dangerous case: a wrong value
+marked OK, or a document routed auto-ready while holding a wrong value. Exits non-zero only on crashes.
 """
 
 from __future__ import annotations
@@ -20,7 +22,8 @@ from decimal import Decimal
 from pathlib import Path
 from typing import Any
 
-from invoice_engine.models import ExtractedInvoice
+from invoice_engine.confidence import score_document
+from invoice_engine.models import ExtractedInvoice, FieldStatus
 from invoice_engine.pipeline import PipelineOptions, process_file
 
 FIELDS = [
@@ -41,6 +44,38 @@ FIELDS = [
     "supplier_address",
     "buyer_address",
 ]
+
+
+# where each scored field lives, to read the status the engine gave it
+STATUS_PATH = {
+    "document_type": "document.document_type",
+    "invoice_number": "document.invoice_number",
+    "invoice_date": "document.invoice_date",
+    "supplier_gstin": "supplier.gstin",
+    "buyer_gstin": "buyer.gstin",
+    "supplier_name": "supplier.legal_name",
+    "buyer_name": "buyer.legal_name",
+    "taxable_amount": "totals.taxable_amount",
+    "cgst": "totals.cgst",
+    "sgst": "totals.sgst",
+    "igst": "totals.igst",
+    "grand_total": "totals.grand_total",
+    "original_invoice_number": "document.original_invoice_number",
+}
+
+
+def field_status(inv: ExtractedInvoice, name: str) -> str | None:
+    path = STATUS_PATH.get(name)
+    if path is None:
+        return None
+    obj: Any = inv
+    for part in path.split("."):
+        obj = getattr(obj, part)
+    return str(obj.status.value)
+
+
+def _empty(v: Any) -> bool:
+    return v is None or v == "" or v == [] or v == "None"
 
 
 def _dec(v: Any) -> Decimal | None:
@@ -90,10 +125,14 @@ def compare(name: str, expected: Any, actual: Any) -> bool:
 
 
 def evaluate(directory: Path, *, scans: bool = False, verbose: bool = False) -> dict[str, Any]:
-    pattern = "*.scan.png" if scans else "*.pdf"
-    files = sorted(directory.glob(pattern))
+    files = sorted(directory.glob("*.scan.*") if scans else directory.glob("*.pdf"))
     hits: Counter[str] = Counter()
     totals: Counter[str] = Counter()
+    missing: Counter[str] = Counter()
+    wrong: Counter[str] = Counter()
+    routes: Counter[str] = Counter()
+    confidently_wrong: list[dict[str, Any]] = []
+    silent: list[str] = []
     failures: list[dict[str, Any]] = []
     seconds: list[float] = []
     opts = PipelineOptions(today=date(2026, 3, 31))
@@ -105,12 +144,18 @@ def evaluate(directory: Path, *, scans: bool = False, verbose: bool = False) -> 
         seconds.append(time.perf_counter() - t0)
         if not res.invoices:
             failures.append({"file": f.name, "error": "no invoice extracted", "inspection": res.inspection.status})
+            routes["nothing read"] += 1
             for k in FIELDS:
                 totals[k] += 1
+                missing[k] += 1
             continue
         if len(res.invoices) != 1:
             failures.append({"file": f.name, "error": f"segmented into {len(res.invoices)} invoices"})
-        act = actual_values(res.invoices[0])
+        inv0 = res.invoices[0]
+        route = score_document(inv0).route.value
+        routes[route] += 1
+        doc_wrong = False
+        act = actual_values(inv0)
         for k in FIELDS:
             exp = golden.get(k)
             if (k == "original_invoice_number" and exp is None) or (k.endswith("_address") and exp is None):
@@ -118,8 +163,16 @@ def evaluate(directory: Path, *, scans: bool = False, verbose: bool = False) -> 
             totals[k] += 1
             if compare(k, exp, act[k]):
                 hits[k] += 1
+            elif _empty(act[k]) or (k in {"cgst", "sgst", "igst"} and act[k] is None):
+                missing[k] += 1
+                failures.append({"file": f.name, "field": k, "expected": exp, "actual": None})
             else:
-                failures.append({"file": f.name, "field": k, "expected": exp, "actual": str(act[k])})
+                wrong[k] += 1
+                doc_wrong = True
+                st = field_status(inv0, k)
+                if st in {FieldStatus.OK.value, None} and k not in {"item_count"} and not k.endswith("_address"):
+                    confidently_wrong.append({"file": f.name, "field": k, "expected": exp, "actual": str(act[k])})
+                failures.append({"file": f.name, "field": k, "expected": exp, "actual": str(act[k]), "status": st})
         # line items: each expected item must be found in order with the same description, quantity, rate, value
         got = res.invoices[0].items
         for idx, exp_item in enumerate(golden.get("items", [])):
@@ -134,6 +187,11 @@ def evaluate(directory: Path, *, scans: bool = False, verbose: bool = False) -> 
             if ok:
                 hits["line_items"] += 1
             else:
+                if g is None:
+                    missing["line_items"] += 1
+                else:
+                    wrong["line_items"] += 1
+                    doc_wrong = True
                 failures.append(
                     {
                         "file": f.name,
@@ -149,6 +207,8 @@ def evaluate(directory: Path, *, scans: bool = False, verbose: bool = False) -> 
                         },
                     }
                 )
+        if doc_wrong and route == "auto_ready":
+            silent.append(f.name)
         if verbose:
             errs = [i for i in res.invoices[0].issues if i.severity == "error"]
             print(f"{f.name}: {len(errs)} error issues: {[i.code for i in errs]}")
@@ -157,6 +217,12 @@ def evaluate(directory: Path, *, scans: bool = False, verbose: bool = False) -> 
         "mode": "scan" if scans else "digital",
         "field_accuracy": {k: round(hits[k] / totals[k], 4) for k in [*FIELDS, "line_items"] if totals[k]},
         "overall": round(sum(hits.values()) / max(1, sum(totals.values())), 4),
+        "missing": sum(missing.values()),
+        "wrong": sum(wrong.values()),
+        "wrong_by_field": dict(wrong),
+        "routes": dict(routes),
+        "confidently_wrong": confidently_wrong,
+        "auto_ready_with_wrong_value": silent,
         "mean_seconds_per_file": round(sum(seconds) / max(1, len(seconds)), 3),
         "failures": failures,
     }
@@ -174,6 +240,12 @@ def main() -> int:
     for k, v in rep["field_accuracy"].items():
         print(f"{k:28s} {v:7.2%}")
     print(f"{'OVERALL':28s} {rep['overall']:7.2%}   ({rep['files']} files, {rep['mean_seconds_per_file']} s/file)")
+    print(f"misses: {rep['missing']} missing (left for review), {rep['wrong']} wrong value")
+    print(f"routes: {rep['routes']}")
+    print(f"wrong value marked OK: {len(rep['confidently_wrong'])}")
+    print(
+        f"auto-ready with a wrong value: {len(rep['auto_ready_with_wrong_value'])} {rep['auto_ready_with_wrong_value']}"
+    )
     for fl in rep["failures"][:60]:
         print("  FAIL", fl)
     if a.json:

@@ -14,7 +14,7 @@ PAISA = Decimal("0.01")
 
 _CURRENCY = re.compile(r"(?i)(₹|rs\.?|inr|rupees?|`)\s*")
 _SPACES = re.compile(r"[\s   ]+")
-# A number token: optional sign/parenthesis, digits with optional , or space grouping, optional decimals.
+# A number token: optional sign/parenthesis, digits with optional comma grouping, optional decimals.
 NUMBER_TOKEN = re.compile(
     r"""
     (?<![\w.])                     # not glued to a word or another number
@@ -22,6 +22,7 @@ NUMBER_TOKEN = re.compile(
     (?P<sign>[-−–])?\s*
     (?:₹|Rs\.?|INR)?\s*
     (?P<num>\d{1,3}(?:,\d{2,3})+(?:\.\d+)?|\d+(?:\.\d+)?|\.\d+)
+    (?![.,]\d)                     # never a cut-off prefix of a longer number ("18" of "18.00%" or "18.05.2025")
     (?P<close>\))?
     (?:\s*(?P<drcr>Dr|Cr)\b)?
     (?!\w)
@@ -63,18 +64,21 @@ def parse_amount(text: str | None, *, allow_negative: bool = True) -> Decimal | 
         return None
     s = s.replace("−", "-").replace("–", "-").replace("/-", "").strip()
     s = re.sub(r"(?i)\bonly\b", "", s).strip()
-    negative = False
-    if s.startswith("(") and s.endswith(")"):
-        negative, s = True, s[1:-1].strip()
-    m_drcr = re.search(r"(?i)\s*\b(dr|cr)\.?$", s)
+    m_drcr = re.search(r"(?i)(?<![a-z])(dr|cr)\.?$", s)  # also when OCR glues it to the digits: "1,500.00Cr"
     if m_drcr:
         s = s[: m_drcr.start()].strip()
     s = _CURRENCY.sub("", s).strip()
+    negative = False
+    if s.startswith("(") and s.endswith(")"):
+        negative, s = True, s[1:-1].strip()
     if s.startswith("-"):
         negative, s = True, s[1:].strip()
     if s.endswith("-") and re.fullmatch(r"[\d,]+(\.\d+)?-", s):
         negative, s = True, s[:-1]
-    s = s.replace(" ", "")
+    s = re.sub(r"\s*([,.])\s*", r"\1", s)  # OCR spaces around separators: "1, 000.00"
+    # Spaces between digits are read only as digit-group separators ("1 234.00", "12 34 567.89"). The grouping check
+    # below then rejects runs that are really separate numbers ("5 10", "18 1,800.00") instead of merging them.
+    s = s.replace(" ", ",")
     if not re.fullmatch(r"\d{1,3}(,\d{2,3})+(\.\d+)?|\d+(\.\d+)?|\.\d+", s):
         return None
     if not _valid_grouping(s):
@@ -110,7 +114,7 @@ def find_amounts(text: str) -> list[tuple[Decimal, int, int]]:
 def parse_percent(text: str | None) -> Decimal | None:
     if not text:
         return None
-    m = re.search(r"(\d{1,2}(?:\.\d{1,3})?)\s*%", text)
+    m = re.search(r"(?<![\d.,])(\d{1,3}(?:\.\d{1,3})?)\s*%", text)  # the whole number: "118%" is not 18%
     if not m:
         m = re.fullmatch(r"\s*(\d{1,2}(?:\.\d{1,3})?)\s*", text)
     if not m:
@@ -155,8 +159,12 @@ def _words_to_int(words: list[str]) -> int | None:
             seen = True
         elif w in _SCALES:
             scale = _SCALES[w]
-            # e.g. "one crore twenty lakh": crore > lakh, so accumulate per scale
-            total += (current or 1) * scale
+            if total and total <= scale:
+                # a larger scale multiplies everything before it: "one thousand two hundred crore"
+                total = (total + current) * scale
+            else:
+                # e.g. "one crore twenty lakh": crore > lakh, so accumulate per scale
+                total += (current or 1) * scale
             current = 0
             seen = True
         elif w in {"and", "&"}:
@@ -170,9 +178,8 @@ def parse_amount_in_words(text: str | None) -> Decimal | None:
     """Parse "Rupees One Lakh Twenty Thousand Five Hundred and Fifty Paise Only" -> Decimal('120500.50')."""
     if not text:
         return None
-    s = text.lower()
-    s = re.sub(r"(amount|total)?\s*(chargeable)?\s*(in words)?\s*[:\-]?", " ", s, count=1)
-    s = re.sub(r"[^a-z&\s-]", " ", s).replace("-", " ")
+    s = re.sub(r"[^a-z&\s-]", " ", text.lower()).replace("-", " ")
+    s = re.sub(r"^\s*(?:(?:amount|total|chargeable|in\s+words)\s*)*", " ", s)  # "Amount Chargeable (in words):"
     s = re.sub(r"\b(indian|inr|rupees?|rs|only|the sum of|sum of)\b", " ", s)
     tokens = s.split()
     if not tokens:
@@ -197,6 +204,8 @@ def parse_amount_in_words(text: str | None) -> Decimal | None:
 
 def amount_to_words_indian(value: Decimal) -> str:
     """Render an amount in the Indian numbering system (used for test fixtures and display)."""
+    if value < 0:
+        raise ValueError(f"amount_to_words_indian does not render negative amounts: {value}")
     value = money(value)
     rupees = int(value)
     paise = int((value - rupees) * 100)
