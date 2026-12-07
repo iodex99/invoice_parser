@@ -1,0 +1,727 @@
+"""Batches, uploads, document review and decisions, and Tally export packages."""
+
+from __future__ import annotations
+
+import hashlib
+import io
+from datetime import date, timedelta
+from pathlib import Path
+from typing import Annotated, Any
+
+from fastapi import APIRouter, File, Query, UploadFile, status
+from fastapi.responses import FileResponse, Response
+from invoice_engine import __version__ as ENGINE_VERSION
+from invoice_engine.classify import VoucherCategory
+from pydantic import Field
+from sqlalchemy import func, select, update
+from sqlalchemy.orm.exc import StaleDataError
+from tally_templates.package import ExportItem, PackageVerificationError, build_export_package
+from tally_templates.vouchers import BuildIssue, LedgerMapping, build_voucher
+
+from . import audit
+from .db import Batch, Company, Document, Export, Job, new_id, utcnow
+from .deps import (
+    CanApprove,
+    CanExport,
+    CanReview,
+    CanUpload,
+    CanView,
+    DbDep,
+    StateDep,
+    api_error,
+    aware,
+)
+from .processing import (
+    EditError,
+    UploadRejected,
+    apply_edits,
+    effective_classification,
+    enqueue,
+    evaluate_document,
+    iter_exportable,
+    load_invoice,
+    revalidate,
+    safe_display_name,
+    store_upload,
+)
+from .routes_auth import Strict
+
+router = APIRouter(prefix="/api")
+
+LOCK_TTL = timedelta(minutes=15)
+EDITABLE = {"needs_review", "auto_ready", "blocked"}
+DECIDED = {"approved", "rejected", "duplicate", "excluded"}
+
+
+def _company(db: DbDep, company_id: str) -> Company:
+    c = db.get(Company, company_id)
+    if c is None or c.archived:
+        raise api_error(status.HTTP_404_NOT_FOUND, "not_found", "Company not found.")
+    return c
+
+
+def _batch(db: DbDep, batch_id: str) -> Batch:
+    b = db.get(Batch, batch_id)
+    if b is None:
+        raise api_error(status.HTTP_404_NOT_FOUND, "not_found", "Batch not found.")
+    return b
+
+
+def _doc(db: DbDep, doc_id: str) -> Document:
+    d = db.get(Document, doc_id)
+    if d is None:
+        raise api_error(status.HTTP_404_NOT_FOUND, "not_found", "Document not found.")
+    return d
+
+
+def _stale(d: Document) -> Any:
+    return api_error(
+        status.HTTP_409_CONFLICT,
+        "stale",
+        "This document changed since you opened it. Reload it.",
+        current_version=d.version,
+    )
+
+
+def _commit(db: DbDep, d: Document) -> None:
+    try:
+        db.commit()
+    except StaleDataError as e:
+        db.rollback()
+        db.refresh(d)
+        raise _stale(d) from e
+
+
+def _check_version(d: Document, version: int) -> None:
+    if d.version != version:
+        raise _stale(d)
+
+
+def _lock_holder(d: Document) -> str | None:
+    at = aware(d.locked_at)
+    if d.locked_by and at and utcnow() - at < LOCK_TTL:
+        return d.locked_by
+    return None
+
+
+def _check_lock(d: Document, user_id: str) -> None:
+    holder = _lock_holder(d)
+    if holder and holder != user_id:
+        raise api_error(status.HTTP_423_LOCKED, "locked", "Another user is reviewing this document.", locked_by=holder)
+
+
+def doc_summary(d: Document) -> dict[str, Any]:
+    cls = d.classification or {}
+    ext = d.extraction or {}
+    sup = (ext.get("supplier") or {}).get("legal_name") or {}
+    buy = (ext.get("buyer") or {}).get("legal_name") or {}
+    num = ((ext.get("document") or {}).get("invoice_number")) or {}
+    return {
+        "id": d.id,
+        "batch_id": d.batch_id,
+        "company_id": d.company_id,
+        "original_name": d.original_name,
+        "part_index": d.part_index,
+        "pages": [d.page_from, d.page_to],
+        "page_count": d.page_count,
+        "status": d.status,
+        "status_reason": d.status_reason,
+        "route": d.route,
+        "score": d.score,
+        "category": cls.get("category"),
+        "invoice_number": num.get("user_value") or num.get("value"),
+        "invoice_date": d.invoice_date,
+        "grand_total": d.grand_total,
+        "supplier": sup.get("user_value") or sup.get("value"),
+        "buyer": buy.get("user_value") or buy.get("value"),
+        "duplicates": len(d.duplicate_candidates or []),
+        "version": d.version,
+        "locked_by": _lock_holder(d),
+        "updated_at": d.updated_at.isoformat() if d.updated_at else None,
+    }
+
+
+def doc_detail(d: Document) -> dict[str, Any]:
+    return {
+        **doc_summary(d),
+        "extraction": d.extraction,
+        "classification": d.classification,
+        "duplicate_candidates": d.duplicate_candidates,
+        "duplicate_of": d.duplicate_of,
+        "file_kind": d.file_kind,
+        "sha256": d.sha256,
+        "engine_version": d.engine_version,
+        "processing_seconds": d.processing_seconds,
+        "reviewed_by": d.reviewed_by,
+        "reviewed_at": d.reviewed_at.isoformat() if d.reviewed_at else None,
+        "exported_in": d.exported_in,
+    }
+
+
+# ------------------------------------------------------------------------------------------ batches
+class BatchIn(Strict):
+    name: str = Field(min_length=1, max_length=256)
+
+
+@router.post("/companies/{company_id}/batches", status_code=201)
+def create_batch(company_id: str, body: BatchIn, p: CanUpload, db: DbDep) -> dict[str, Any]:
+    c = _company(db, company_id)
+    b = Batch(company_id=c.id, name=body.name.strip(), created_by=p.user.id)
+    db.add(b)
+    db.flush()
+    audit.record(db, "batch.created", user=p.user, entity="batch", entity_id=b.id, details={"company_id": c.id})
+    db.commit()
+    return batch_out(db, b)
+
+
+def batch_out(db: DbDep, b: Batch) -> dict[str, Any]:
+    counts = dict(
+        db.execute(
+            select(Document.status, func.count(Document.id)).where(Document.batch_id == b.id).group_by(Document.status)
+        ).all()
+    )
+    return {
+        "id": b.id,
+        "company_id": b.company_id,
+        "name": b.name,
+        "status": b.status,
+        "created_at": b.created_at.isoformat(),
+        "documents_by_status": counts,
+        "documents": sum(counts.values()),
+    }
+
+
+@router.get("/companies/{company_id}/batches")
+def list_batches(company_id: str, p: CanView, db: DbDep, limit: int = Query(50, ge=1, le=500)) -> list[dict[str, Any]]:
+    q = select(Batch).where(Batch.company_id == company_id).order_by(Batch.created_at.desc()).limit(limit)
+    return [batch_out(db, b) for b in db.execute(q).scalars()]
+
+
+@router.get("/batches/{batch_id}")
+def get_batch(batch_id: str, p: CanView, db: DbDep) -> dict[str, Any]:
+    return batch_out(db, _batch(db, batch_id))
+
+
+@router.post("/batches/{batch_id}/files", status_code=201)
+def upload_files(
+    batch_id: str, p: CanUpload, db: DbDep, state: StateDep, files: Annotated[list[UploadFile], File()]
+) -> dict[str, Any]:
+    b = _batch(db, batch_id)
+    if b.status in ("cancelled", "done"):
+        raise api_error(status.HTTP_409_CONFLICT, "batch_closed", "This batch is closed. Start a new batch.")
+    max_bytes = state.settings.max_upload_mb * 1024 * 1024
+    accepted, rejected = [], []
+    for f in files:
+        name = safe_display_name(f.filename or "")
+        try:
+            path, digest, size, kind = store_upload(state.settings, b.company_id, f.file, max_bytes)
+        except UploadRejected as e:
+            rejected.append({"name": name, "reason": str(e)})
+            continue
+        d = Document(
+            batch_id=b.id,
+            company_id=b.company_id,
+            original_name=name,
+            stored_path=str(path),
+            sha256=digest,
+            size_bytes=size,
+            file_kind=kind.value,
+        )
+        db.add(d)
+        db.flush()
+        enqueue(db, d)
+        accepted.append(d)
+    audit.record(
+        db,
+        "batch.files_added",
+        user=p.user,
+        entity="batch",
+        entity_id=b.id,
+        details={"accepted": len(accepted), "rejected": len(rejected)},
+    )
+    db.commit()
+    return {"accepted": [doc_summary(d) for d in accepted], "rejected": rejected}
+
+
+def _set_batch_status(db: DbDep, b: Batch, new: str, p: Any) -> dict[str, Any]:
+    allowed = {"paused": {"open"}, "open": {"paused"}, "cancelled": {"open", "paused"}}
+    if b.status not in allowed[new]:
+        raise api_error(status.HTTP_409_CONFLICT, "invalid_state", f"A {b.status} batch cannot be {new}.")
+    b.status = new
+    if new == "cancelled":
+        db.execute(update(Job).where(Job.batch_id == b.id, Job.state == "queued").values(state="cancelled"))
+        db.execute(
+            update(Document)
+            .where(Document.batch_id == b.id, Document.status == "queued")
+            .values(status="excluded", status_reason="Batch cancelled before processing.", version=Document.version + 1)
+        )
+    audit.record(
+        db,
+        f"batch.{ {'paused': 'paused', 'open': 'resumed', 'cancelled': 'cancelled'}[new] }",
+        user=p.user,
+        entity="batch",
+        entity_id=b.id,
+    )
+    db.commit()
+    return batch_out(db, b)
+
+
+@router.post("/batches/{batch_id}/pause")
+def pause_batch(batch_id: str, p: CanUpload, db: DbDep) -> dict[str, Any]:
+    return _set_batch_status(db, _batch(db, batch_id), "paused", p)
+
+
+@router.post("/batches/{batch_id}/resume")
+def resume_batch(batch_id: str, p: CanUpload, db: DbDep) -> dict[str, Any]:
+    return _set_batch_status(db, _batch(db, batch_id), "open", p)
+
+
+@router.post("/batches/{batch_id}/cancel")
+def cancel_batch(batch_id: str, p: CanUpload, db: DbDep) -> dict[str, Any]:
+    return _set_batch_status(db, _batch(db, batch_id), "cancelled", p)
+
+
+# ------------------------------------------------------------------------------------------ documents
+@router.get("/documents")
+def list_documents(
+    p: CanView,
+    db: DbDep,
+    company_id: str | None = None,
+    batch_id: str | None = None,
+    status_: Annotated[list[str] | None, Query(alias="status")] = None,
+    limit: int = Query(100, ge=1, le=1000),
+    offset: int = Query(0, ge=0),
+) -> dict[str, Any]:
+    q = select(Document)
+    if company_id:
+        q = q.where(Document.company_id == company_id)
+    if batch_id:
+        q = q.where(Document.batch_id == batch_id)
+    if status_:
+        q = q.where(Document.status.in_(status_))
+    total = db.execute(select(func.count()).select_from(q.subquery())).scalar()
+    rows = db.execute(q.order_by(Document.created_at, Document.part_index).limit(limit).offset(offset)).scalars()
+    return {"total": total, "items": [doc_summary(d) for d in rows]}
+
+
+@router.get("/documents/{doc_id}")
+def get_document(doc_id: str, p: CanView, db: DbDep) -> dict[str, Any]:
+    return doc_detail(_doc(db, doc_id))
+
+
+@router.get("/documents/{doc_id}/file")
+def get_file(doc_id: str, p: CanView, db: DbDep, state: StateDep) -> FileResponse:
+    d = _doc(db, doc_id)
+    path = Path(d.stored_path).resolve()
+    if not path.is_relative_to(state.settings.documents_dir.resolve()) or not path.exists():
+        raise api_error(status.HTTP_404_NOT_FOUND, "not_found", "The stored file is missing.")
+    media = {
+        "pdf": "application/pdf",
+        "png": "image/png",
+        "jpeg": "image/jpeg",
+        "tiff": "image/tiff",
+        "bmp": "image/bmp",
+        "webp": "image/webp",
+    }.get(d.file_kind or "", "application/octet-stream")
+    return FileResponse(path, media_type=media, headers={"Content-Disposition": "inline"})
+
+
+@router.get("/documents/{doc_id}/pages/{page}")
+def get_page_image(
+    doc_id: str, page: int, p: CanView, db: DbDep, state: StateDep, dpi: int = Query(110, ge=50, le=200)
+) -> Response:
+    """A page rendered to PNG for the review screen (cached on disk by file hash, page and resolution)."""
+    from invoice_engine.imaging import load_image
+    from invoice_engine.pdftext import render_page
+
+    d = _doc(db, doc_id)
+    if d.page_count is not None and not 0 <= page < d.page_count:
+        raise api_error(status.HTTP_404_NOT_FOUND, "not_found", "No such page.")
+    cache = state.settings.cache_dir / "pages" / d.sha256[:2] / f"{d.sha256}-{page}-{dpi}.png"
+    if cache.exists():
+        return Response(cache.read_bytes(), media_type="image/png")
+    password = state.box.open(d.password_enc) if d.password_enc else None
+    try:
+        if d.file_kind == "pdf":
+            img = render_page(Path(d.stored_path), page, dpi=dpi, password=password)
+        else:
+            frames = load_image(d.stored_path)
+            img = frames[page]
+            scale = min(1.0, 1600 / max(img.size))
+            if scale < 1:
+                img = img.resize((round(img.width * scale), round(img.height * scale)))
+    except (IndexError, OSError, ValueError) as e:
+        raise api_error(status.HTTP_404_NOT_FOUND, "not_found", "The page could not be rendered.") from e
+    buf = io.BytesIO()
+    img.convert("RGB").save(buf, format="PNG", optimize=True)
+    data = buf.getvalue()
+    cache.parent.mkdir(parents=True, exist_ok=True)
+    cache.write_bytes(data)
+    return Response(data, media_type="image/png")
+
+
+@router.post("/documents/{doc_id}/lock")
+def lock_document(doc_id: str, p: CanReview, db: DbDep) -> dict[str, Any]:
+    """Take (or refresh) the advisory review lock so two people do not review the same invoice at once."""
+    d = _doc(db, doc_id)
+    _check_lock(d, p.user.id)
+    # the lock is not a content change: do not bump the version
+    db.execute(
+        update(Document)
+        .where(Document.id == d.id)
+        .values(locked_by=p.user.id, locked_at=utcnow())
+        .execution_options(synchronize_session=False)
+    )
+    db.commit()
+    db.refresh(d)
+    return doc_summary(d)
+
+
+@router.delete("/documents/{doc_id}/lock", status_code=204)
+def unlock_document(doc_id: str, p: CanReview, db: DbDep) -> None:
+    d = _doc(db, doc_id)
+    if d.locked_by == p.user.id:
+        db.execute(
+            update(Document)
+            .where(Document.id == d.id)
+            .values(locked_by=None, locked_at=None)
+            .execution_options(synchronize_session=False)
+        )
+        db.commit()
+
+
+class EditIn(Strict):
+    version: int
+    changes: dict[str, Any] = Field(default_factory=dict, max_length=200)
+    category: VoucherCategory | None = None
+
+
+@router.patch("/documents/{doc_id}")
+def edit_document(doc_id: str, body: EditIn, p: CanReview, db: DbDep) -> dict[str, Any]:
+    """Save reviewer corrections. Original extracted values and their evidence are kept beside the corrections."""
+    d = _doc(db, doc_id)
+    _check_version(d, body.version)
+    _check_lock(d, p.user.id)
+    if d.status not in EDITABLE:
+        raise api_error(status.HTTP_409_CONFLICT, "not_editable", f"A document that is {d.status} cannot be edited.")
+    inv = load_invoice(d)
+    try:
+        touched = apply_edits(inv, body.changes)
+    except EditError as e:
+        raise api_error(422, "invalid_edit", str(e)) from e
+    revalidate(inv)
+    cls = dict(d.classification or {})
+    if body.category is not None:
+        cls["override_category"] = body.category.value
+        d.classification = cls
+    evaluate_document(db, d, inv, _company(db, d.company_id))
+    if body.category is not None and not (d.classification or {}).get("override_category"):
+        raise api_error(
+            422,
+            "company_not_found",
+            "Correct the party GSTIN or name so the company is found before choosing the voucher type.",
+        )
+    audit.record(
+        db,
+        "document.edited",
+        user=p.user,
+        entity="document",
+        entity_id=d.id,
+        details={"fields": touched, "category": body.category.value if body.category else None},
+    )
+    _commit(db, d)
+    return doc_detail(d)
+
+
+class DecisionIn(Strict):
+    version: int
+    reason: str | None = Field(default=None, max_length=500)
+
+
+def _errors(d: Document) -> list[dict[str, Any]]:
+    return [i for i in (d.extraction or {}).get("issues", []) if i.get("severity") == "error"]
+
+
+@router.post("/documents/{doc_id}/approve")
+def approve(doc_id: str, body: DecisionIn, p: CanApprove, db: DbDep) -> dict[str, Any]:
+    d = _doc(db, doc_id)
+    _check_version(d, body.version)
+    _check_lock(d, p.user.id)
+    if d.status not in EDITABLE:
+        raise api_error(status.HTTP_409_CONFLICT, "invalid_state", f"A document that is {d.status} cannot be approved.")
+    errs = _errors(d)
+    if errs:
+        raise api_error(
+            status.HTTP_409_CONFLICT,
+            "has_errors",
+            "Fix the errors before approving.",
+            errors=[e.get("message") for e in errs],
+        )
+    if not (d.classification or {}).get("category"):
+        raise api_error(status.HTTP_409_CONFLICT, "no_category", "Choose the voucher type before approving.")
+    d.status, d.status_reason = "approved", None
+    d.reviewed_by, d.reviewed_at = p.user.id, utcnow()
+    d.locked_by = d.locked_at = None
+    audit.record(
+        db,
+        "document.approved",
+        user=p.user,
+        entity="document",
+        entity_id=d.id,
+        details={"route": d.route, "score": d.score},
+    )
+    _commit(db, d)
+    return doc_summary(d)
+
+
+class BulkApproveIn(Strict):
+    document_ids: list[str] = Field(min_length=1, max_length=2000)
+
+
+@router.post("/documents/bulk-approve")
+def bulk_approve(body: BulkApproveIn, p: CanApprove, db: DbDep) -> dict[str, Any]:
+    """Approve documents the engine marked auto-ready (every critical field strong, no warnings). Anything else
+    is skipped and must be reviewed one by one."""
+    approved, skipped = [], []
+    for doc_id in body.document_ids:
+        d = db.get(Document, doc_id)
+        if d is None or d.status != "auto_ready" or _errors(d) or _lock_holder(d) not in (None, p.user.id):
+            skipped.append(doc_id)
+            continue
+        d.status, d.reviewed_by, d.reviewed_at = "approved", p.user.id, utcnow()
+        approved.append(doc_id)
+    audit.record(
+        db,
+        "document.bulk_approved",
+        user=p.user,
+        entity="document",
+        details={"approved": len(approved), "skipped": len(skipped), "ids": approved[:500]},
+    )
+    try:
+        db.commit()
+    except StaleDataError as e:
+        db.rollback()
+        raise api_error(status.HTTP_409_CONFLICT, "stale", "Some documents changed meanwhile. Try again.") from e
+    return {"approved": approved, "skipped": skipped}
+
+
+def _decide(db: DbDep, p: Any, d: Document, new_status: str, reason: str | None, action: str) -> dict[str, Any]:
+    _check_lock(d, p.user.id)
+    if d.status not in EDITABLE:
+        raise api_error(status.HTTP_409_CONFLICT, "invalid_state", f"A document that is {d.status} cannot be changed.")
+    d.status, d.status_reason = new_status, reason
+    d.reviewed_by, d.reviewed_at = p.user.id, utcnow()
+    d.locked_by = d.locked_at = None
+    audit.record(db, action, user=p.user, entity="document", entity_id=d.id, details={"reason": reason})
+    _commit(db, d)
+    return doc_summary(d)
+
+
+@router.post("/documents/{doc_id}/reject")
+def reject(doc_id: str, body: DecisionIn, p: CanReview, db: DbDep) -> dict[str, Any]:
+    d = _doc(db, doc_id)
+    _check_version(d, body.version)
+    return _decide(db, p, d, "rejected", body.reason or "Rejected by reviewer.", "document.rejected")
+
+
+@router.post("/documents/{doc_id}/exclude")
+def exclude(doc_id: str, body: DecisionIn, p: CanReview, db: DbDep) -> dict[str, Any]:
+    """Not an accounting voucher (quotation, statement, cancelled invoice ...): keep it, never export it."""
+    d = _doc(db, doc_id)
+    _check_version(d, body.version)
+    return _decide(db, p, d, "excluded", body.reason or "Not an accounting voucher.", "document.excluded")
+
+
+class DuplicateIn(Strict):
+    version: int
+    duplicate_of: str = Field(max_length=32)
+
+
+@router.post("/documents/{doc_id}/mark-duplicate")
+def mark_duplicate(doc_id: str, body: DuplicateIn, p: CanReview, db: DbDep) -> dict[str, Any]:
+    d = _doc(db, doc_id)
+    _check_version(d, body.version)
+    other = _doc(db, body.duplicate_of)
+    if other.company_id != d.company_id or other.id == d.id:
+        raise api_error(422, "invalid_duplicate", "Pick another document of this company.")
+    d.duplicate_of = other.id
+    return _decide(db, p, d, "duplicate", f"Duplicate of {other.original_name}", "document.marked_duplicate")
+
+
+@router.post("/documents/{doc_id}/reopen")
+def reopen(doc_id: str, body: DecisionIn, p: CanApprove, db: DbDep) -> dict[str, Any]:
+    """Undo approve / reject / duplicate / exclude. Exported documents stay exported (they are in Tally files)."""
+    d = _doc(db, doc_id)
+    _check_version(d, body.version)
+    if d.status not in DECIDED:
+        raise api_error(status.HTTP_409_CONFLICT, "invalid_state", f"A document that is {d.status} cannot be reopened.")
+    d.status, d.duplicate_of, d.reviewed_by, d.reviewed_at = "needs_review", None, None, None
+    if d.extraction:
+        evaluate_document(db, d, load_invoice(d), _company(db, d.company_id))
+    audit.record(
+        db, "document.reopened", user=p.user, entity="document", entity_id=d.id, details={"reason": body.reason}
+    )
+    _commit(db, d)
+    return doc_summary(d)
+
+
+class RetryIn(Strict):
+    version: int
+    password: str | None = Field(default=None, max_length=256)
+
+
+@router.post("/documents/{doc_id}/retry")
+def retry(doc_id: str, body: RetryIn, p: CanUpload, db: DbDep, state: StateDep) -> dict[str, Any]:
+    """Process again: after a failure, or with the open password of a protected PDF."""
+    d = _doc(db, doc_id)
+    _check_version(d, body.version)
+    if d.status not in {"failed", "password_required", "unsupported"} or d.part_index:
+        raise api_error(status.HTTP_409_CONFLICT, "invalid_state", "Only failed or locked files can be retried.")
+    if body.password:
+        d.password_enc = state.box.seal(body.password)
+    d.status, d.status_reason = "queued", None
+    enqueue(db, d, priority=50)
+    audit.record(
+        db,
+        "document.retried",
+        user=p.user,
+        entity="document",
+        entity_id=d.id,
+        details={"with_password": bool(body.password)},
+    )
+    _commit(db, d)
+    return doc_summary(d)
+
+
+# ------------------------------------------------------------------------------------------ exports
+class ExportIn(Strict):
+    date_from: date | None = None
+    date_to: date | None = None
+    document_ids: list[str] | None = Field(default=None, max_length=20000)
+
+
+def export_out(e: Export) -> dict[str, Any]:
+    return {
+        "id": e.id,
+        "company_id": e.company_id,
+        "created_at": e.created_at.isoformat(),
+        "exported": e.exported_count,
+        "excluded": e.excluded_count,
+        "sha256": e.sha256,
+        "summary": e.summary,
+    }
+
+
+@router.post("/companies/{company_id}/exports", status_code=201)
+def create_export(company_id: str, body: ExportIn, p: CanExport, db: DbDep, state: StateDep) -> dict[str, Any]:
+    """Build a verified Tally import package from approved documents. Each workbook is re-read and checked against
+    the template rules before the package is released; nothing is marked exported if verification fails."""
+    c = _company(db, company_id)
+    docs = list(iter_exportable(db, c.id, date_from=body.date_from, date_to=body.date_to))
+    if body.document_ids is not None:
+        wanted = set(body.document_ids)
+        docs = [d for d in docs if d.id in wanted]
+    if not docs:
+        raise api_error(status.HTTP_409_CONFLICT, "nothing_to_export", "There are no approved documents to export.")
+    mapping = LedgerMapping.model_validate(c.ledger_mapping or {})
+    items: list[ExportItem] = []
+    by_ref: dict[str, Document] = {}
+    gstin = c.gstins[0] if c.gstins else None
+    for d in docs:
+        inv = load_invoice(d)
+        cls = effective_classification(inv, c, (d.classification or {}).get("override_category"))
+        ref = f"{d.id[:8]}"
+        by_ref[ref] = d
+        r = build_voucher(inv, cls, mapping, company_state_code=c.state_code, source_ref=ref)
+        issues = list(r.issues)
+        if r.voucher is None and not issues:
+            issues.append(BuildIssue("not_built", "The voucher could not be built."))
+        items.append(ExportItem(ref, d.original_name, gstin, r.voucher, issues))
+    export_id = new_id()
+    out = state.settings.exports_dir / c.id / f"{export_id}.zip"
+    out.parent.mkdir(parents=True, exist_ok=True)
+    try:
+        summary = build_export_package(items, out, company_name=c.name, generator_version=ENGINE_VERSION)
+    except PackageVerificationError as e:
+        audit.record(
+            db,
+            "export.verification_failed",
+            user=p.user,
+            entity="company",
+            entity_id=c.id,
+            details={"error": str(e)[:500]},
+        )
+        db.commit()
+        raise api_error(
+            status.HTTP_500_INTERNAL_SERVER_ERROR,
+            "verification_failed",
+            "The export failed its own checks and was not released. Nothing was marked exported.",
+        ) from e
+    exported_refs = {i.source_ref for i in items if i.exportable}
+    digest = hashlib.sha256(out.read_bytes()).hexdigest()
+    exp = Export(
+        id=export_id,
+        company_id=c.id,
+        created_by=p.user.id,
+        path=str(out),
+        sha256=digest,
+        exported_count=summary.exported,
+        excluded_count=summary.excluded,
+        summary={
+            "workbooks": [{"name": w.name, "vouchers": w.vouchers, "rows": w.rows} for w in summary.workbooks],
+            "warnings": summary.warnings[:200],
+            "masters": summary.masters,
+            "excluded": [
+                {
+                    "document_id": by_ref[i.source_ref].id,
+                    "name": i.source_name,
+                    "reasons": [x.message for x in i.issues],
+                }
+                for i in items
+                if not i.exportable
+            ],
+            "tally_import_verified": False,
+        },
+    )
+    db.add(exp)
+    for ref in exported_refs:
+        d = by_ref[ref]
+        d.status, d.exported_in = "exported", export_id
+    audit.record(
+        db,
+        "export.created",
+        user=p.user,
+        entity="export",
+        entity_id=export_id,
+        details={"company_id": c.id, "exported": summary.exported, "excluded": summary.excluded, "sha256": digest},
+    )
+    try:
+        db.commit()
+    except StaleDataError as e:
+        db.rollback()
+        out.unlink(missing_ok=True)
+        raise api_error(status.HTTP_409_CONFLICT, "stale", "Documents changed during export. Try again.") from e
+    return export_out(exp)
+
+
+@router.get("/companies/{company_id}/exports")
+def list_exports(company_id: str, p: CanView, db: DbDep) -> list[dict[str, Any]]:
+    q = select(Export).where(Export.company_id == company_id).order_by(Export.created_at.desc()).limit(200)
+    return [export_out(e) for e in db.execute(q).scalars()]
+
+
+@router.get("/exports/{export_id}/download")
+def download_export(export_id: str, p: CanExport, db: DbDep, state: StateDep) -> FileResponse:
+    e = db.get(Export, export_id)
+    if e is None:
+        raise api_error(status.HTTP_404_NOT_FOUND, "not_found", "Export not found.")
+    path = Path(e.path).resolve()
+    if not path.is_relative_to(state.settings.exports_dir.resolve()) or not path.exists():
+        raise api_error(status.HTTP_404_NOT_FOUND, "not_found", "The export file is missing.")
+    if hashlib.sha256(path.read_bytes()).hexdigest() != e.sha256:
+        raise api_error(status.HTTP_409_CONFLICT, "tampered", "The export file was changed after it was created.")
+    audit.record(db, "export.downloaded", user=p.user, entity="export", entity_id=e.id)
+    db.commit()
+    c = db.get(Company, e.company_id)
+    safe = "".join(ch if ch.isalnum() else "_" for ch in (c.name if c else "export"))[:60]
+    return FileResponse(path, media_type="application/zip", filename=f"Tally_{safe}_{e.created_at:%Y%m%d_%H%M}.zip")

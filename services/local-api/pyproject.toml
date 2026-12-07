@@ -20,7 +20,8 @@ dependencies = [
 ]
 
 [project.scripts]
-invoice-parser-api = "local_api.main:run"
+invoice-parser-api = "local_api.app:run"
+invoice-parser-backup = "local_api.backup:main"
 
 [build-system]
 requires = ["hatchling"]

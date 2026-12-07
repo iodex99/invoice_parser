@@ -1,0 +1,84 @@
+"""Service configuration. Values come from environment variables (IP_*) set by the installer's service wrapper."""
+
+from __future__ import annotations
+
+import os
+from functools import cache
+from pathlib import Path
+
+from pydantic import BaseModel, Field
+
+
+def _default_data_dir() -> Path:
+    base = os.environ.get("PROGRAMDATA") or str(Path.home())
+    return Path(base) / "InvoiceParser" / "data"
+
+
+class Settings(BaseModel):
+    data_dir: Path = Field(default_factory=_default_data_dir)
+    database_url: str | None = None  # default: SQLite file in data_dir (development / single PC)
+    host: str = "127.0.0.1"  # never 0.0.0.0: the API serves only this machine (RDP users share it)
+    port: int = 8765
+    session_idle_minutes: int = 30
+    session_absolute_hours: int = 12
+    lockout_attempts: int = 5
+    lockout_minutes: int = 15
+    max_upload_mb: int = 200
+    worker_poll_seconds: float = 1.0
+    job_max_attempts: int = 3
+    workers: int = 1  # OCR is CPU-bound; raise on servers with many cores
+    run_worker: bool = True
+    # Host headers accepted (defence against DNS rebinding from a browser on the same machine)
+    allowed_hosts: list[str] = Field(default_factory=lambda: ["127.0.0.1", "localhost"])
+    auto_backup_hours: int = 24  # 0 disables automatic backups
+    auto_backup_keep: int = 14
+    license_server_url: str | None = None  # the only outbound endpoint; see docs/NETWORK_ENDPOINTS.md
+
+    @property
+    def db_url(self) -> str:
+        return self.database_url or f"sqlite:///{(self.data_dir / 'invoice_parser.db').as_posix()}"
+
+    @property
+    def documents_dir(self) -> Path:
+        return self.data_dir / "documents"
+
+    @property
+    def exports_dir(self) -> Path:
+        return self.data_dir / "exports"
+
+    @property
+    def keys_dir(self) -> Path:
+        return self.data_dir / "keys"
+
+    @property
+    def cache_dir(self) -> Path:
+        return self.data_dir / "cache"
+
+    @property
+    def backups_dir(self) -> Path:
+        return self.data_dir / "backups"
+
+    def ensure_dirs(self) -> None:
+        for d in (self.data_dir, self.documents_dir, self.exports_dir, self.keys_dir, self.backups_dir):
+            d.mkdir(parents=True, exist_ok=True)
+
+
+def settings_from_env() -> Settings:
+    env = os.environ
+    kwargs: dict[str, object] = {}
+    if env.get("IP_DATA_DIR"):
+        kwargs["data_dir"] = Path(env["IP_DATA_DIR"])
+    if env.get("IP_DATABASE_URL"):
+        kwargs["database_url"] = env["IP_DATABASE_URL"]
+    if env.get("IP_PORT"):
+        kwargs["port"] = int(env["IP_PORT"])
+    if env.get("IP_WORKERS"):
+        kwargs["workers"] = max(1, int(env["IP_WORKERS"]))
+    if env.get("IP_LICENSE_SERVER_URL"):
+        kwargs["license_server_url"] = env["IP_LICENSE_SERVER_URL"]
+    return Settings(**kwargs)  # type: ignore[arg-type]
+
+
+@cache
+def get_settings() -> Settings:
+    return settings_from_env()

@@ -1,0 +1,382 @@
+"""End-to-end tests of the firm-local API: setup, sign-in, roles, upload -> extraction -> review -> export."""
+
+from __future__ import annotations
+
+import io
+import json
+import zipfile
+from collections.abc import Iterator
+from pathlib import Path
+from types import ModuleType
+from typing import Any
+
+import pyotp
+import pytest
+from fastapi.testclient import TestClient
+
+pytest.importorskip("local_api")
+
+from local_api.app import create_app
+from local_api.config import Settings
+from local_api.processing import run_worker_once
+
+ADMIN_PW = "Correct-Horse-42"
+
+
+@pytest.fixture
+def settings(tmp_path: Path) -> Settings:
+    return Settings(data_dir=tmp_path / "data", run_worker=False, allowed_hosts=["testserver", "127.0.0.1"])
+
+
+@pytest.fixture
+def client(settings: Settings) -> Iterator[TestClient]:
+    app = create_app(settings)
+    with TestClient(app) as c:
+        c.app_state = app.state.ip  # type: ignore[attr-defined]
+        yield c
+
+
+def auth(token: str) -> dict[str, str]:
+    return {"Authorization": f"Bearer {token}"}
+
+
+def setup_admin(c: TestClient) -> str:
+    r = c.post("/api/setup", json={"username": "admin", "display_name": "Firm Admin", "password": ADMIN_PW})
+    assert r.status_code == 201, r.text
+    return r.json()["token"]
+
+
+def drain(c: TestClient) -> int:
+    st = c.app_state  # type: ignore[attr-defined]
+    n = 0
+    with st.sessionmaker() as db:
+        while run_worker_once(db, st.settings, None, st.box):
+            n += 1
+    return n
+
+
+# ------------------------------------------------------------------------------------------ auth
+def test_first_run_setup_and_login(client: TestClient) -> None:
+    assert client.get("/api/health").json()["setup_required"] is True
+    r = client.post("/api/setup", json={"username": "admin", "display_name": "A", "password": "short"})
+    assert r.status_code == 422 and r.json()["detail"]["code"] == "weak_password"
+    token = setup_admin(client)
+    assert client.get("/api/health").json()["setup_required"] is False
+    # setup is one-time
+    r = client.post("/api/setup", json={"username": "other", "display_name": "B", "password": ADMIN_PW})
+    assert r.status_code == 409
+    me = client.get("/api/auth/me", headers=auth(token)).json()
+    assert me["role"] == "firm_admin" and "manage_users" in me["permissions"]
+    # unknown fields are rejected, and the password is not echoed back in the error
+    r = client.post("/api/auth/login", json={"username": "admin", "password": "Secret-Value-123", "extra": 1})
+    assert r.status_code == 422 and "Secret-Value-123" not in r.text
+    assert client.get("/api/auth/me").status_code == 401
+    r = client.post("/api/auth/logout", headers=auth(token))
+    assert r.status_code == 204
+    assert client.get("/api/auth/me", headers=auth(token)).status_code == 401
+
+
+def test_lockout_after_failed_attempts(client: TestClient) -> None:
+    setup_admin(client)
+    for _ in range(5):
+        r = client.post("/api/auth/login", json={"username": "admin", "password": "wrong-password-x"})
+        assert r.status_code == 401
+    r = client.post("/api/auth/login", json={"username": "admin", "password": ADMIN_PW})
+    assert r.status_code == 423 and r.json()["detail"]["code"] == "account_locked"
+    # unknown users get the same generic answer as a wrong password
+    r = client.post("/api/auth/login", json={"username": "nobody", "password": "whatever-123"})
+    assert r.status_code == 401 and r.json()["detail"]["code"] == "invalid_credentials"
+
+
+def test_roles_and_forced_password_change(client: TestClient) -> None:
+    admin = setup_admin(client)
+    r = client.post(
+        "/api/users",
+        headers=auth(admin),
+        json={"username": "ravi", "display_name": "Ravi", "role": "user", "password": "Temp-Pass-991"},
+    )
+    assert r.status_code == 201
+    uid = r.json()["id"]
+    tok = client.post("/api/auth/login", json={"username": "ravi", "password": "Temp-Pass-991"}).json()["token"]
+    r = client.get("/api/companies", headers=auth(tok))
+    assert r.status_code == 403 and r.json()["detail"]["code"] == "password_change_required"
+    r = client.post(
+        "/api/auth/change-password",
+        headers=auth(tok),
+        json={"current_password": "Temp-Pass-991", "new_password": "Kite-Run-Pass-7"},
+    )
+    assert r.status_code == 204
+    assert client.get("/api/companies", headers=auth(tok)).status_code == 200
+    # a standard user cannot manage users, approve or export
+    assert client.get("/api/users", headers=auth(tok)).status_code == 403
+    assert client.post("/api/companies", headers=auth(tok), json={"name": "X"}).status_code == 403
+    # the last Firm Admin cannot be demoted or deactivated
+    admin_id = client.get("/api/auth/me", headers=auth(admin)).json()["id"]
+    r = client.patch(f"/api/users/{admin_id}", headers=auth(admin), json={"role": "reviewer"})
+    assert r.status_code == 409 and r.json()["detail"]["code"] == "last_admin"
+    # deactivating a user ends their sessions
+    assert client.patch(f"/api/users/{uid}", headers=auth(admin), json={"active": False}).status_code == 200
+    assert client.get("/api/auth/me", headers=auth(tok)).status_code == 401
+
+
+def test_totp_and_recovery_codes(client: TestClient) -> None:
+    admin = setup_admin(client)
+    secret = client.post("/api/auth/totp/setup", headers=auth(admin)).json()["secret"]
+    assert client.post("/api/auth/totp/enable", headers=auth(admin), json={"code": "000000"}).status_code == 422
+    codes = client.post("/api/auth/totp/enable", headers=auth(admin), json={"code": pyotp.TOTP(secret).now()}).json()[
+        "recovery_codes"
+    ]
+    assert len(codes) == 10
+    r = client.post("/api/auth/login", json={"username": "admin", "password": ADMIN_PW}).json()
+    assert r["mfa_required"] is True and "token" not in r
+    # the pending MFA token is not a session
+    assert client.get("/api/auth/me", headers=auth(r["mfa_token"])).status_code == 401
+    ok = client.post("/api/auth/mfa", json={"mfa_token": r["mfa_token"], "code": pyotp.TOTP(secret).now()})
+    assert ok.status_code == 200 and ok.json()["user"]["totp_enabled"]
+    # a recovery code works exactly once
+    for expected in (200, 401):
+        m = client.post("/api/auth/login", json={"username": "admin", "password": ADMIN_PW}).json()["mfa_token"]
+        assert client.post("/api/auth/mfa", json={"mfa_token": m, "code": codes[0]}).status_code == expected
+
+
+def test_rejects_foreign_host_header(client: TestClient) -> None:
+    r = client.get("/api/health", headers={"Host": "evil.example.com"})
+    assert r.status_code == 400
+
+
+# ------------------------------------------------------------------------------------------ documents
+def _company(client: TestClient, token: str, synth: ModuleType) -> dict[str, Any]:
+    seller = synth.SELLERS[0]
+    r = client.post("/api/companies", headers=auth(token), json={"name": seller.name, "gstins": [seller.gstin]})
+    assert r.status_code == 201, r.text
+    return r.json()
+
+
+def _invoices(synth: ModuleType, tmp: Path, n: int) -> list[Path]:
+    seller = synth.SELLERS[0]
+    specs = [
+        s
+        for s in synth.build_corpus(30, 4242)
+        if s.seller is seller and s.title == "TAX INVOICE" and not s.extra_pages_of_items
+    ][:n]
+    out = []
+    for s in specs:
+        p = tmp / f"{s.slug}.pdf"
+        synth.render(s, p)
+        out.append(p)
+    return out
+
+
+def test_company_validation(client: TestClient) -> None:
+    admin = setup_admin(client)
+    r = client.post("/api/companies", headers=auth(admin), json={"name": "Bad", "gstins": ["27AAKFS4821M1Z0"]})
+    assert r.status_code == 422 and r.json()["detail"]["code"] == "invalid_gstin"
+    r = client.post("/api/companies", headers=auth(admin), json={"name": "Ok", "ledger_mapping": {"nope": 1}})
+    assert r.status_code == 422
+
+
+def test_upload_review_approve_export(client: TestClient, synth: ModuleType, tmp_path: Path) -> None:
+    admin = setup_admin(client)
+    company = _company(client, admin, synth)
+    pdfs = _invoices(synth, tmp_path, 3)
+    batch = client.post(f"/api/companies/{company['id']}/batches", headers=auth(admin), json={"name": "April"}).json()
+    files = [("files", (p.name, p.read_bytes(), "application/pdf")) for p in pdfs]
+    files.append(("files", ("notes.pdf", b"just some text, not a pdf", "application/pdf")))  # type from content
+    files.append(("files", ("dup.pdf", pdfs[0].read_bytes(), "application/pdf")))  # same file again
+    r = client.post(f"/api/batches/{batch['id']}/files", headers=auth(admin), files=files)
+    assert r.status_code == 201, r.text
+    up = r.json()
+    assert len(up["accepted"]) == 4 and [x["name"] for x in up["rejected"]] == ["notes.pdf"]
+
+    assert drain(client) == 4
+    docs = client.get("/api/documents", headers=auth(admin), params={"batch_id": batch["id"]}).json()["items"]
+    assert len(docs) == 4
+    assert all(d["category"] == "sales" for d in docs), [(d["status"], d["status_reason"]) for d in docs]
+    dup = next(d for d in docs if d["original_name"] == "dup.pdf")
+    assert dup["status"] == "needs_review" and dup["duplicates"] >= 1
+    assert "duplicate" in (dup["status_reason"] or "").lower()
+
+    # the review screen gets a rendered page image
+    img = client.get(f"/api/documents/{docs[0]['id']}/pages/0", headers=auth(admin))
+    assert img.status_code == 200 and img.content[:8] == b"\x89PNG\r\n\x1a\n"
+
+    # optimistic concurrency: an edit against an old version is refused
+    d0 = client.get(f"/api/documents/{docs[0]['id']}", headers=auth(admin)).json()
+    r = client.patch(
+        f"/api/documents/{d0['id']}",
+        headers=auth(admin),
+        json={"version": d0["version"] - 1, "changes": {"document.po_number": "PO-1"}},
+    )
+    assert r.status_code == 409 and r.json()["detail"]["code"] == "stale"
+    r = client.patch(
+        f"/api/documents/{d0['id']}",
+        headers=auth(admin),
+        json={"version": d0["version"], "changes": {"document.po_number": "PO-77"}},
+    )
+    assert r.status_code == 200, r.text
+    edited = r.json()
+    assert edited["extraction"]["document"]["po_number"]["user_value"] == "PO-77"
+    assert edited["version"] > d0["version"]
+    r = client.patch(
+        f"/api/documents/{d0['id']}",
+        headers=auth(admin),
+        json={"version": edited["version"], "changes": {"__class__.x": 1}},
+    )
+    assert r.status_code == 422
+
+    # the duplicate is marked as such; the others are approved and exported
+    r = client.post(
+        f"/api/documents/{dup['id']}/mark-duplicate",
+        headers=auth(admin),
+        json={"version": dup["version"], "duplicate_of": docs[0]["id"]},
+    )
+    assert r.status_code == 200 and r.json()["status"] == "duplicate"
+    for d in docs:
+        if d["id"] == dup["id"]:
+            continue
+        cur = client.get(f"/api/documents/{d['id']}", headers=auth(admin)).json()
+        r = client.post(f"/api/documents/{d['id']}/approve", headers=auth(admin), json={"version": cur["version"]})
+        assert r.status_code == 200, r.text
+    r = client.post(f"/api/companies/{company['id']}/exports", headers=auth(admin), json={})
+    assert r.status_code == 201, r.text
+    exp = r.json()
+    assert exp["exported"] + exp["excluded"] == 3
+    z = client.get(f"/api/exports/{exp['id']}/download", headers=auth(admin))
+    assert z.status_code == 200
+    with zipfile.ZipFile(io.BytesIO(z.content)) as zf:
+        manifest = json.loads(zf.read("manifest.json"))
+        assert manifest["tally_import_verified"] is False
+        assert any(n.endswith(".xlsx") for n in zf.namelist())
+    exported = client.get("/api/documents", headers=auth(admin), params={"status": "exported"}).json()
+    assert exported["total"] == exp["exported"]
+    # nothing left to export
+    assert client.post(f"/api/companies/{company['id']}/exports", headers=auth(admin), json={}).status_code == 409
+
+    # every step was audited and the chain is intact
+    assert client.get("/api/audit/verify", headers=auth(admin)).json()["intact"] is True
+    actions = {a["action"] for a in client.get("/api/audit", headers=auth(admin)).json()}
+    assert {"document.edited", "document.approved", "export.created", "document.marked_duplicate"} <= actions
+    dash = client.get("/api/dashboard", headers=auth(admin), params={"company_id": company["id"]}).json()
+    assert dash["documents_by_status"].get("duplicate") == 1
+
+
+def test_batch_pause_and_cancel(client: TestClient, synth: ModuleType, tmp_path: Path) -> None:
+    admin = setup_admin(client)
+    company = _company(client, admin, synth)
+    pdf = _invoices(synth, tmp_path, 1)[0]
+    batch = client.post(f"/api/companies/{company['id']}/batches", headers=auth(admin), json={"name": "B"}).json()
+    client.post(
+        f"/api/batches/{batch['id']}/files",
+        headers=auth(admin),
+        files=[("files", (pdf.name, pdf.read_bytes(), "application/pdf"))],
+    )
+    assert client.post(f"/api/batches/{batch['id']}/pause", headers=auth(admin)).status_code == 200
+    assert drain(client) == 0  # paused batches are not processed
+    r = client.post(f"/api/batches/{batch['id']}/cancel", headers=auth(admin))
+    assert r.status_code == 200 and r.json()["documents_by_status"] == {"excluded": 1}
+    assert drain(client) == 0
+
+
+def test_audit_tamper_detected(client: TestClient) -> None:
+    from local_api.db import AuditLog
+
+    admin = setup_admin(client)
+    client.post("/api/companies", headers=auth(admin), json={"name": "Acme"})
+    st = client.app_state  # type: ignore[attr-defined]
+    with st.sessionmaker() as db:
+        row = db.query(AuditLog).order_by(AuditLog.id).first()
+        row.details = {"tampered": True}
+        db.commit()
+    assert client.get("/api/audit/verify", headers=auth(admin)).json()["intact"] is False
+
+
+def test_migrations_match_models(tmp_path: Path) -> None:
+    """The Alembic history must produce exactly the schema the models describe (no forgotten migration)."""
+    from alembic.autogenerate import compare_metadata
+    from alembic.migration import MigrationContext
+    from local_api.db import Base, make_engine
+    from local_api.migrate import current, upgrade
+
+    eng = make_engine(f"sqlite:///{(tmp_path / 'm.db').as_posix()}")
+    upgrade(eng)
+    assert current(eng) is not None
+    with eng.connect() as conn:
+        diff = compare_metadata(MigrationContext.configure(conn), Base.metadata)
+    eng.dispose()
+    assert diff == []
+
+
+def test_backup_and_restore_roundtrip(client: TestClient, synth: ModuleType, tmp_path: Path) -> None:
+    from local_api.backup import BackupError, restore_backup, verify_backup
+    from local_api.migrate import known_revisions
+
+    admin = setup_admin(client)
+    company = _company(client, admin, synth)
+    pdf = _invoices(synth, tmp_path, 1)[0]
+    batch = client.post(f"/api/companies/{company['id']}/batches", headers=auth(admin), json={"name": "B"}).json()
+    client.post(
+        f"/api/batches/{batch['id']}/files",
+        headers=auth(admin),
+        files=[("files", (pdf.name, pdf.read_bytes(), "application/pdf"))],
+    )
+    r = client.post("/api/backups", headers=auth(admin))
+    assert r.status_code == 201, r.text
+    listed = client.get("/api/backups", headers=auth(admin)).json()["backups"]
+    assert [b["name"] for b in listed] == [r.json()["name"]]
+    st = client.app_state  # type: ignore[attr-defined]
+    archive = st.settings.backups_dir / r.json()["name"]
+    manifest = verify_backup(archive)
+    assert "database.dump" in manifest["files"] and any(k.startswith("documents/") for k in manifest["files"])
+    assert any(k.startswith("keys/") for k in manifest["files"])
+
+    # a damaged archive is refused before anything is touched
+    bad = tmp_path / "bad.zip"
+    data = bytearray(archive.read_bytes())
+    data[len(data) // 3] ^= 0xFF
+    bad.write_bytes(bytes(data))
+    with pytest.raises(BackupError):
+        verify_backup(bad)
+
+    # restore into a fresh location (as after a disk failure)
+    from local_api.config import Settings
+
+    target = Settings(data_dir=tmp_path / "restored" / "data", run_worker=False)
+    aside = restore_backup(archive, target, known_revisions=known_revisions())
+    assert not aside.exists()  # nothing was there before
+    app2 = create_app(Settings(data_dir=target.data_dir, run_worker=False, allowed_hosts=["testserver"]))
+    with TestClient(app2) as c2:
+        tok = c2.post("/api/auth/login", json={"username": "admin", "password": ADMIN_PW}).json()["token"]
+        docs = c2.get("/api/documents", headers=auth(tok)).json()["items"]
+        assert len(docs) == 1
+        assert c2.get(f"/api/documents/{docs[0]['id']}/file", headers=auth(tok)).content == pdf.read_bytes()
+        assert c2.get("/api/audit/verify", headers=auth(tok)).json()["intact"] is True
+
+
+def test_background_worker_processes_uploads(synth: ModuleType, tmp_path: Path) -> None:
+    import time
+
+    s = Settings(
+        data_dir=tmp_path / "data",
+        run_worker=True,
+        worker_poll_seconds=0.2,
+        auto_backup_hours=0,
+        allowed_hosts=["testserver"],
+    )
+    with TestClient(create_app(s)) as c:
+        admin = setup_admin(c)
+        company = _company(c, admin, synth)
+        pdf = _invoices(synth, tmp_path, 1)[0]
+        batch = c.post(f"/api/companies/{company['id']}/batches", headers=auth(admin), json={"name": "W"}).json()
+        c.post(
+            f"/api/batches/{batch['id']}/files",
+            headers=auth(admin),
+            files=[("files", (pdf.name, pdf.read_bytes(), "application/pdf"))],
+        )
+        deadline = time.monotonic() + 120
+        while time.monotonic() < deadline:
+            docs = c.get("/api/documents", headers=auth(admin)).json()["items"]
+            if docs and docs[0]["status"] not in ("queued", "processing"):
+                break
+            time.sleep(0.3)
+        assert docs[0]["status"] in ("auto_ready", "needs_review"), docs[0]
+        assert c.get("/api/dashboard", headers=auth(admin)).json()["queue"]["queued"] == 0

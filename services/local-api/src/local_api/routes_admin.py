@@ -1,0 +1,442 @@
+"""Users, companies, the audit trail, the dashboard and the privacy statement."""
+
+from __future__ import annotations
+
+from typing import Any
+
+from fastapi import APIRouter, Query, status
+from invoice_engine import gstin as gstin_mod
+from invoice_engine.classify import VoucherCategory
+from pydantic import Field, ValidationError
+from sqlalchemy import func, select, update
+from sqlalchemy.orm.exc import StaleDataError
+from tally_templates.vouchers import LedgerMapping
+
+from . import audit
+from .backup import BackupError, BackupInfo, create_backup, list_backups
+from .db import AuditLog, Batch, Company, Document, Job, Session, User
+from .deps import (
+    CanBackup,
+    CanManageCompanies,
+    CanManageUsers,
+    CanView,
+    CanViewAudit,
+    DbDep,
+    StateDep,
+    api_error,
+)
+from .routes_auth import USERNAME_PATTERN, Strict, _check_password, user_out
+from .security import Role, hash_password
+
+router = APIRouter(prefix="/api")
+
+
+# ------------------------------------------------------------------------------------------ users
+class UserIn(Strict):
+    username: str = Field(pattern=USERNAME_PATTERN)
+    display_name: str = Field(min_length=1, max_length=128)
+    role: Role
+    password: str = Field(max_length=256)
+
+
+class UserPatch(Strict):
+    display_name: str | None = Field(default=None, min_length=1, max_length=128)
+    role: Role | None = None
+    active: bool | None = None
+
+
+class ResetIn(Strict):
+    new_password: str = Field(max_length=256)
+
+
+def _active_admins(db: DbDep, excluding: str | None = None) -> int:
+    q = select(func.count(User.id)).where(User.role == Role.FIRM_ADMIN.value, User.active.is_(True))
+    if excluding:
+        q = q.where(User.id != excluding)
+    return int(db.execute(q).scalar() or 0)
+
+
+@router.get("/users")
+def list_users(p: CanManageUsers, db: DbDep) -> list[dict[str, Any]]:
+    return [user_out(u) for u in db.execute(select(User).order_by(User.username)).scalars()]
+
+
+@router.post("/users", status_code=201)
+def create_user(body: UserIn, p: CanManageUsers, db: DbDep) -> dict[str, Any]:
+    if db.execute(select(User.id).where(User.username == body.username)).scalar():
+        raise api_error(status.HTTP_409_CONFLICT, "username_taken", "That username is already in use.")
+    _check_password(body.password, body.username)
+    u = User(
+        username=body.username,
+        display_name=body.display_name,
+        role=body.role.value,
+        password_hash=hash_password(body.password),
+        must_change_password=True,
+    )
+    db.add(u)
+    db.flush()
+    audit.record(
+        db, "user.created", user=p.user, entity="user", entity_id=u.id, details={"username": u.username, "role": u.role}
+    )
+    db.commit()
+    return user_out(u)
+
+
+def _get_user(db: DbDep, user_id: str) -> User:
+    u = db.get(User, user_id)
+    if u is None:
+        raise api_error(status.HTTP_404_NOT_FOUND, "not_found", "User not found.")
+    return u
+
+
+@router.patch("/users/{user_id}")
+def update_user(user_id: str, body: UserPatch, p: CanManageUsers, db: DbDep) -> dict[str, Any]:
+    u = _get_user(db, user_id)
+    changes = body.model_dump(exclude_none=True)
+    demoting = (body.role and body.role != Role.FIRM_ADMIN) or body.active is False
+    if u.role == Role.FIRM_ADMIN.value and demoting and _active_admins(db, excluding=u.id) == 0:
+        raise api_error(status.HTTP_409_CONFLICT, "last_admin", "At least one active Firm Admin must remain.")
+    if "display_name" in changes:
+        u.display_name = changes["display_name"]
+    if body.role:
+        u.role = body.role.value
+    if body.active is not None:
+        u.active = body.active
+        if not body.active:
+            db.execute(update(Session).where(Session.user_id == u.id).values(revoked=True))
+    audit.record(
+        db,
+        "user.updated",
+        user=p.user,
+        entity="user",
+        entity_id=u.id,
+        details={k: (v.value if isinstance(v, Role) else v) for k, v in changes.items()},
+    )
+    db.commit()
+    return user_out(u)
+
+
+@router.post("/users/{user_id}/reset-password", status_code=204)
+def reset_password(user_id: str, body: ResetIn, p: CanManageUsers, db: DbDep) -> None:
+    """Set a temporary password; the user must change it at next sign-in. Also unlocks the account."""
+    u = _get_user(db, user_id)
+    _check_password(body.new_password, u.username)
+    u.password_hash = hash_password(body.new_password)
+    u.must_change_password = True
+    u.failed_attempts, u.locked_until = 0, None
+    db.execute(update(Session).where(Session.user_id == u.id).values(revoked=True))
+    audit.record(db, "user.password_reset", user=p.user, entity="user", entity_id=u.id)
+    db.commit()
+
+
+@router.post("/users/{user_id}/reset-totp", status_code=204)
+def reset_totp(user_id: str, p: CanManageUsers, db: DbDep) -> None:
+    """For a user who lost their authenticator and recovery codes."""
+    u = _get_user(db, user_id)
+    u.totp_enabled, u.totp_secret_enc, u.recovery_codes = False, None, []
+    audit.record(db, "user.totp_reset", user=p.user, entity="user", entity_id=u.id)
+    db.commit()
+
+
+# ------------------------------------------------------------------------------------------ companies
+class CompanySettings(Strict):
+    received_credit_note_as: VoucherCategory = VoucherCategory.DEBIT_NOTE
+
+
+class CompanyIn(Strict):
+    name: str = Field(min_length=1, max_length=256)
+    gstins: list[str] = Field(default_factory=list, max_length=50)
+    aliases: list[str] = Field(default_factory=list, max_length=50)
+    pans: list[str] = Field(default_factory=list, max_length=20)
+    state_code: str | None = Field(default=None, pattern=r"^\d{2}$")
+    ledger_mapping: dict[str, Any] | None = None
+    settings: CompanySettings | None = None
+
+
+class CompanyPatch(Strict):
+    version: int
+    name: str | None = Field(default=None, min_length=1, max_length=256)
+    gstins: list[str] | None = Field(default=None, max_length=50)
+    aliases: list[str] | None = Field(default=None, max_length=50)
+    pans: list[str] | None = Field(default=None, max_length=20)
+    state_code: str | None = Field(default=None, pattern=r"^\d{2}$")
+    ledger_mapping: dict[str, Any] | None = None
+    settings: CompanySettings | None = None
+    archived: bool | None = None
+
+
+def company_out(c: Company) -> dict[str, Any]:
+    return {
+        "id": c.id,
+        "name": c.name,
+        "gstins": c.gstins,
+        "aliases": c.aliases,
+        "pans": c.pans,
+        "state_code": c.state_code,
+        "ledger_mapping": LedgerMapping.model_validate(c.ledger_mapping).model_dump(),
+        "settings": CompanySettings.model_validate(c.settings or {}).model_dump(mode="json"),
+        "archived": c.archived,
+        "version": c.version,
+    }
+
+
+def _clean_gstins(raw: list[str]) -> list[str]:
+    out: list[str] = []
+    for g in raw:
+        g = g.strip().upper().replace(" ", "")
+        chk = gstin_mod.validate(g)
+        if not chk.valid:
+            raise api_error(
+                422,
+                "invalid_gstin",
+                f"{g} is not a valid GSTIN ({chk.reason or 'checksum failed'}).",
+            )
+        if g not in out:
+            out.append(g)
+    return out
+
+
+def _clean_pans(raw: list[str]) -> list[str]:
+    import re
+
+    out = []
+    for p in raw:
+        p = p.strip().upper()
+        if not re.fullmatch(r"[A-Z]{5}\d{4}[A-Z]", p):
+            raise api_error(422, "invalid_pan", f"{p} is not a valid PAN.")
+        if p not in out:
+            out.append(p)
+    return out
+
+
+def _mapping(raw: dict[str, Any]) -> dict[str, Any]:
+    unknown = sorted(set(raw) - set(LedgerMapping.model_fields))
+    if unknown:  # a mistyped setting must not be silently ignored
+        raise api_error(422, "invalid_ledger_mapping", f"Unknown ledger settings: {', '.join(unknown)}.")
+    try:
+        out: dict[str, Any] = LedgerMapping.model_validate(raw).model_dump(mode="json")
+        return out
+    except ValidationError as e:
+        raise api_error(422, "invalid_ledger_mapping", str(e)) from e
+
+
+def _get_company(db: DbDep, company_id: str) -> Company:
+    c = db.get(Company, company_id)
+    if c is None:
+        raise api_error(status.HTTP_404_NOT_FOUND, "not_found", "Company not found.")
+    return c
+
+
+@router.get("/companies")
+def list_companies(p: CanView, db: DbDep, include_archived: bool = False) -> list[dict[str, Any]]:
+    q = select(Company).order_by(Company.name)
+    if not include_archived:
+        q = q.where(Company.archived.is_(False))
+    return [company_out(c) for c in db.execute(q).scalars()]
+
+
+@router.post("/companies", status_code=201)
+def create_company(body: CompanyIn, p: CanManageCompanies, db: DbDep) -> dict[str, Any]:
+    gstins = _clean_gstins(body.gstins)
+    state = body.state_code or (gstins[0][:2] if gstins else None)
+    c = Company(
+        name=body.name.strip(),
+        gstins=gstins,
+        aliases=[a.strip() for a in body.aliases if a.strip()],
+        pans=_clean_pans(body.pans),
+        state_code=state,
+        ledger_mapping=_mapping(body.ledger_mapping or {}),
+        settings=(body.settings or CompanySettings()).model_dump(mode="json"),
+    )
+    db.add(c)
+    db.flush()
+    audit.record(db, "company.created", user=p.user, entity="company", entity_id=c.id, details={"name": c.name})
+    db.commit()
+    return company_out(c)
+
+
+@router.get("/companies/{company_id}")
+def get_company(company_id: str, p: CanView, db: DbDep) -> dict[str, Any]:
+    return company_out(_get_company(db, company_id))
+
+
+@router.patch("/companies/{company_id}")
+def update_company(company_id: str, body: CompanyPatch, p: CanManageCompanies, db: DbDep) -> dict[str, Any]:
+    c = _get_company(db, company_id)
+    if c.version != body.version:
+        raise api_error(
+            status.HTTP_409_CONFLICT,
+            "stale",
+            "Someone else changed this company. Reload it.",
+            current_version=c.version,
+        )
+    changed: list[str] = []
+    if body.name is not None:
+        c.name = body.name.strip()
+        changed.append("name")
+    if body.gstins is not None:
+        c.gstins = _clean_gstins(body.gstins)
+        changed.append("gstins")
+    if body.aliases is not None:
+        c.aliases = [a.strip() for a in body.aliases if a.strip()]
+        changed.append("aliases")
+    if body.pans is not None:
+        c.pans = _clean_pans(body.pans)
+        changed.append("pans")
+    if body.state_code is not None:
+        c.state_code = body.state_code
+        changed.append("state_code")
+    if body.ledger_mapping is not None:
+        c.ledger_mapping = _mapping(body.ledger_mapping)
+        changed.append("ledger_mapping")
+    if body.settings is not None:
+        c.settings = body.settings.model_dump(mode="json")
+        changed.append("settings")
+    if body.archived is not None:
+        c.archived = body.archived
+        changed.append("archived")
+    audit.record(db, "company.updated", user=p.user, entity="company", entity_id=c.id, details={"fields": changed})
+    try:
+        db.commit()
+    except StaleDataError as e:
+        db.rollback()
+        raise api_error(status.HTTP_409_CONFLICT, "stale", "Someone else changed this company. Reload it.") from e
+    return company_out(c)
+
+
+# ------------------------------------------------------------------------------------------ audit
+@router.get("/audit")
+def list_audit(
+    p: CanViewAudit,
+    db: DbDep,
+    limit: int = Query(100, ge=1, le=1000),
+    before_id: int | None = None,
+    action: str | None = None,
+    entity_id: str | None = None,
+) -> list[dict[str, Any]]:
+    q = select(AuditLog).order_by(AuditLog.id.desc()).limit(limit)
+    if before_id:
+        q = q.where(AuditLog.id < before_id)
+    if action:
+        q = q.where(AuditLog.action.startswith(action))
+    if entity_id:
+        q = q.where(AuditLog.entity_id == entity_id)
+    return [
+        {
+            "id": r.id,
+            "ts": r.ts.isoformat() + "Z",
+            "user": r.username,
+            "action": r.action,
+            "entity": r.entity,
+            "entity_id": r.entity_id,
+            "details": r.details,
+        }
+        for r in db.execute(q).scalars()
+    ]
+
+
+@router.get("/audit/verify")
+def verify_audit(p: CanViewAudit, db: DbDep) -> dict[str, Any]:
+    ok, broken = audit.verify_chain(db)
+    return {"intact": ok, "first_broken_id": broken}
+
+
+# ------------------------------------------------------------------------------------------ dashboard
+@router.get("/dashboard")
+def dashboard(p: CanView, db: DbDep, company_id: str | None = None) -> dict[str, Any]:
+    q = select(Document.status, func.count(Document.id)).group_by(Document.status)
+    if company_id:
+        q = q.where(Document.company_id == company_id)
+    by_status = dict(db.execute(q).all())
+    jobs = dict(db.execute(select(Job.state, func.count(Job.id)).group_by(Job.state)).all())
+    bq = select(Batch).order_by(Batch.created_at.desc()).limit(10)
+    if company_id:
+        bq = bq.where(Batch.company_id == company_id)
+    avg = db.execute(select(func.avg(Document.processing_seconds)).where(Document.processing_seconds.is_not(None)))
+    return {
+        "documents_by_status": by_status,
+        "queue": {"queued": jobs.get("queued", 0), "running": jobs.get("running", 0), "failed": jobs.get("failed", 0)},
+        "average_processing_seconds": round(float(avg.scalar() or 0), 2),
+        "recent_batches": [
+            {
+                "id": b.id,
+                "name": b.name,
+                "status": b.status,
+                "company_id": b.company_id,
+                "created_at": b.created_at.isoformat(),
+            }
+            for b in db.execute(bq).scalars()
+        ],
+    }
+
+
+# ------------------------------------------------------------------------------------------ backups
+def _backup_out(b: BackupInfo) -> dict[str, Any]:
+    return {
+        "name": b.path.name,
+        "created_at": b.created_at,
+        "size_bytes": b.size_bytes,
+        "files": b.files,
+        "schema_revision": b.schema_revision,
+    }
+
+
+@router.get("/backups")
+def get_backups(p: CanBackup, state: StateDep) -> dict[str, Any]:
+    s = state.settings
+    return {
+        "folder": str(s.backups_dir),
+        "automatic_every_hours": s.auto_backup_hours,
+        "keep_automatic": s.auto_backup_keep,
+        "backups": [_backup_out(b) for b in list_backups(s)],
+    }
+
+
+@router.post("/backups", status_code=201)
+def make_backup(p: CanBackup, db: DbDep, state: StateDep) -> dict[str, Any]:
+    try:
+        info = create_backup(state.settings)
+    except BackupError as e:
+        raise api_error(500, "backup_failed", str(e)) from e
+    audit.record(db, "backup.created", user=p.user, details={"name": info.path.name, "files": info.files})
+    db.commit()
+    return _backup_out(info)
+
+
+# ------------------------------------------------------------------------------------------ privacy
+@router.get("/privacy")
+def privacy(p: CanView, state: StateDep) -> dict[str, Any]:
+    """Facts for the in-app Privacy & Security centre. Kept in step with docs/NETWORK_ENDPOINTS.md."""
+    s = state.settings
+    return {
+        "processing": "All document reading (OCR, extraction, validation, export) runs on this server. "
+        "No document, image, text, client name, GSTIN, amount or ledger is sent anywhere.",
+        "data_location": str(s.data_dir),
+        "database": "PostgreSQL" if s.db_url.startswith("postgresql") else "SQLite",
+        "api_bind_address": f"{s.host}:{s.port}",
+        "outbound_endpoints": [
+            {
+                "purpose": "Licence activation and renewal check",
+                "url": s.license_server_url,
+                "sends": ["licence key", "installation id (random)", "app version", "seat count in use"],
+                "never_sends": [
+                    "documents",
+                    "extracted data",
+                    "client or company names",
+                    "GSTINs",
+                    "user names",
+                    "file names",
+                    "IP of users",
+                    "usage analytics",
+                ],
+            },
+            {
+                "purpose": "Update check (signed release manifest)",
+                "url": s.license_server_url,
+                "sends": ["app version", "update channel"],
+                "never_sends": ["anything else"],
+            },
+        ],
+        "telemetry": "None. There is no analytics, crash upload or remote access.",
+        "ai_services": "None. No cloud AI or OCR service is used.",
+    }
