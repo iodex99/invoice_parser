@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { matchScore, rankItems } from './commands';
+import { matchScore, rankItems, resultsFor } from './commands';
 
 const items = [
   { label: 'Dashboard' },
@@ -28,5 +28,16 @@ describe('command matching', () => {
     expect(rankItems('', items)).toEqual(items);
     expect(rankItems('ex', items).map((i) => i.label)).toEqual(['Tally exports']);
     expect(rankItems('b', items).map((i) => i.label)).toEqual(['Backups', 'Batches & upload', 'Dashboard']);
+  });
+});
+
+describe('document results belong to the query they answer', () => {
+  it('shows results only for the query that is typed now', () => {
+    const answer = { q: 'inv-12', items: ['a', 'b'] };
+    expect(resultsFor(answer, 'inv-12')).toEqual(['a', 'b']);
+    expect(resultsFor(answer, '  inv-12 ')).toEqual(['a', 'b']);
+    // typed on while the older search was still showing: its rows must not be opened with Enter
+    expect(resultsFor(answer, 'inv-123')).toEqual([]);
+    expect(resultsFor(null, 'inv-12')).toEqual([]);
   });
 });

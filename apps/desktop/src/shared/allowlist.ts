@@ -206,3 +206,26 @@ export function stripSecrets<T>(data: T): T {
   }
   return out as T;
 }
+
+/**
+ * Requests the renderer may make (main process `webRequest` filter): its own files, data: and blob: URLs, devtools,
+ * and in development the electron-vite dev server. Nothing else, so no document data can leave through the page.
+ * A file: URL with a host is a network share (SMB) on Windows and is refused; malformed URLs are refused, never
+ * thrown (an exception would leave the request hanging instead of cancelled).
+ */
+export function isAllowedRendererRequest(url: string, devUrl: string | null): boolean {
+  if (url.startsWith('data:') || url.startsWith('blob:') || url.startsWith('devtools://')) return true;
+  let u: URL;
+  let path: string;
+  try {
+    u = new URL(url);
+    path = decodeURIComponent(u.pathname);
+  } catch {
+    return false;
+  }
+  if (devUrl) {
+    const dev = new URL(devUrl);
+    return (u.protocol === 'http:' || u.protocol === 'ws:') && u.host === dev.host;
+  }
+  return u.protocol === 'file:' && u.host === '' && path.includes('/renderer/');
+}

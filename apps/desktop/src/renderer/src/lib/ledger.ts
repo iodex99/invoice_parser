@@ -140,7 +140,7 @@ export function parsePairs(
     if (!k || !v) return { ok: false, error: `Line ${i + 1}: both sides of “=” are needed.` };
     if (upperKeys) k = k.toUpperCase();
     if (k === '__proto__' || k === 'constructor' || k === 'prototype') return { ok: false, error: `Line ${i + 1}: not allowed.` };
-    if (k in out) return { ok: false, error: `Line ${i + 1}: “${k}” is listed twice.` };
+    if (Object.hasOwn(out, k)) return { ok: false, error: `Line ${i + 1}: “${k}” is listed twice.` };
     out[k] = v;
   }
   return { ok: true, value: out };

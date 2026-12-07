@@ -31,3 +31,12 @@ describe('audit entries for people', () => {
     );
   });
 });
+
+describe('unknown keys', () => {
+  it('does not pick up Object.prototype members as labels', () => {
+    expect(actionLabel('constructor')).toBe('Constructor');
+    expect(actionLabel('toString')).toBe('ToString');
+    expect(describeDetails({ constructor: 'x', toString: 1 })).toBe('constructor: x · toString: 1');
+    expect(describeDetails({ fields: ['constructor', 'items.0.valueOf'] })).toBe('Changed: Constructor, Line 1 valueOf');
+  });
+});

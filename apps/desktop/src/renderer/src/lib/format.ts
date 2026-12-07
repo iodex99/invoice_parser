@@ -23,18 +23,25 @@ export function groupIndian(digits: string): string {
 /** Normalise "12,34,567.80", "₹ 1,000", "Rs. 500/-" to a plain decimal string ("1234567.80"); null if not a number. */
 export function parseIndianNumber(input: string | number | null | undefined): string | null {
   if (input === null || input === undefined) return null;
-  if (typeof input === 'number') return Number.isFinite(input) ? String(input) : null;
+  if (typeof input === 'number') return Number.isFinite(input) ? plainNumber(input) : null;
   let s = input.trim();
   if (!s) return null;
-  s = s.replace(/^(₹|rs\.?|inr)\s*/i, '').replace(/\/-$/, '').replace(/[,\s]/g, '').replace(/[−–]/g, '-');
+  // a sign may come before the currency ("-₹500.00" is how formatINR prints a negative amount)
+  s = s.replace(/[−–]/g, '-').replace(/^(-?)\s*(₹|rs\.?|inr)\s*/i, '$1').replace(/\/-$/, '').replace(/[,\s]/g, '');
   const m = DECIMAL.exec(s);
   if (!m || (!m[2] && !m[3])) return null;
   return s.startsWith('.') ? `0${s}` : s.replace(/^-\./, '-0.');
 }
 
+/** A number as plain decimal digits: String(1e21) is "1e+21", which is not a decimal string. */
+function plainNumber(n: number): string {
+  const s = String(n);
+  return /e/i.test(s) ? n.toLocaleString('en-US', { useGrouping: false, maximumFractionDigits: 20 }) : s;
+}
+
 /** Round a decimal string half away from zero to `decimals` places and group the integer part. */
 export function formatIndian(value: string | number | null | undefined, decimals = 2): string {
-  if (value === null || value === undefined || value === '') return '';
+  if (value === null || value === undefined || (typeof value === 'string' && !value.trim())) return '';
   const norm = parseIndianNumber(value);
   if (norm === null) return String(value);
   const m = DECIMAL.exec(norm);
@@ -75,7 +82,7 @@ function pad2(n: number): string {
 export function formatDate(iso: string | null | undefined): string {
   if (!iso) return '—';
   const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(iso);
-  if (m) return `${m[3]}-${m[2]}-${m[1]}`;
+  if (m) return parseUserDate(iso) ? `${m[3]}-${m[2]}-${m[1]}` : iso; // "2024-02-30" is shown as it came, not as a date
   const d = parseTimestamp(iso);
   if (!d) return iso;
   return `${pad2(d.getDate())}-${pad2(d.getMonth() + 1)}-${d.getFullYear()}`;

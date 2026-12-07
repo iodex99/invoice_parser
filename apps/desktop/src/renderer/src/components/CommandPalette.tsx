@@ -2,7 +2,7 @@
 import type { DocumentList, DocumentSummary } from '@invoice-parser/shared-types';
 import { useEffect, useId, useMemo, useRef, useState, type KeyboardEvent, type ReactNode } from 'react';
 import { get } from '../api';
-import { rankItems } from '../lib/commands';
+import { rankItems, resultsFor, type SearchAnswer } from '../lib/commands';
 import { formatDate, formatINR } from '../lib/format';
 import { DocStatusBadge } from './ui';
 import { Icon, type IconName } from './Icon';
@@ -21,12 +21,12 @@ export interface Command {
 type Row = { kind: 'cmd'; cmd: Command } | { kind: 'doc'; doc: DocumentSummary };
 
 function useDocSearch(query: string, companyId: string | null): { docs: DocumentSummary[]; searching: boolean } {
-  const [docs, setDocs] = useState<DocumentSummary[]>([]);
+  const [answer, setAnswer] = useState<SearchAnswer<DocumentSummary> | null>(null);
   const [searching, setSearching] = useState(false);
   useEffect(() => {
     const q = query.trim();
     if (q.length < 2) {
-      setDocs([]);
+      setAnswer(null);
       setSearching(false);
       return;
     }
@@ -36,8 +36,8 @@ function useDocSearch(query: string, companyId: string | null): { docs: Document
       const params: Record<string, string> = { q, limit: '6', sort: 'created', order: 'desc' };
       if (companyId) params.company_id = companyId;
       get<DocumentList>('/api/documents', params)
-        .then((r) => live && setDocs(r.items))
-        .catch(() => live && setDocs([]))
+        .then((r) => live && setAnswer({ q, items: r.items }))
+        .catch(() => live && setAnswer({ q, items: [] }))
         .finally(() => live && setSearching(false));
     }, 180);
     return () => {
@@ -45,6 +45,8 @@ function useDocSearch(query: string, companyId: string | null): { docs: Document
       window.clearTimeout(t);
     };
   }, [query, companyId]);
+  // results of the previous query stay in state until the new answer arrives; they are not shown (or opened)
+  const docs = useMemo(() => resultsFor(answer, query), [answer, query]);
   return { docs, searching };
 }
 
@@ -90,6 +92,7 @@ export function CommandPalette({
   };
 
   const onKey = (e: KeyboardEvent): void => {
+    if (e.nativeEvent.isComposing) return; // Enter that ends an IME composition is not "open"
     if (e.key === 'ArrowDown') {
       e.preventDefault();
       setActive((a) => (rows.length ? (a + 1) % rows.length : 0));

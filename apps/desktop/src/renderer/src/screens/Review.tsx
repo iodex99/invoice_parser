@@ -23,6 +23,7 @@ import {
   PromptDialog,
 } from '../components/ui';
 import { useInterval } from '../hooks';
+import { createGate } from '../lib/gate';
 import {
   attentionPaths,
   displayValue,
@@ -123,7 +124,7 @@ function FieldInput(p: EditorProps): ReactNode {
     title: p.error ?? undefined,
   };
   const onKeyDown = (e: KeyboardEvent<HTMLElement>): void => {
-    if (e.key === 'Enter' && (kind !== 'lines' || e.ctrlKey)) {
+    if (e.key === 'Enter' && !e.nativeEvent.isComposing && (kind !== 'lines' || e.ctrlKey)) {
       e.preventDefault();
       p.onAccept(p.path, e.currentTarget);
     }
@@ -238,6 +239,9 @@ export function ReviewScreen({ docId, queue }: { docId: string; queue: string[] 
   const timer = useRef<number | null>(null);
   const lockRef = useRef(lock);
   lockRef.current = lock;
+  const [decisionGate] = useState(createGate);
+  /** The latest flush, for the unmount cleanup (which belongs to the first render). */
+  const flushRef = useRef<() => Promise<boolean>>(() => Promise.resolve(true));
 
   const inv = doc?.extraction ?? null;
   const issueMap = useMemo(() => issuesByPath(inv?.issues), [inv]);
@@ -293,8 +297,13 @@ export function ReviewScreen({ docId, queue }: { docId: string; queue: string[] 
     })();
     return () => {
       live = false;
-      if (timer.current) window.clearTimeout(timer.current);
-      if (lockRef.current.k === 'mine') void del(`/api/documents/${docId}/lock`).catch(() => undefined);
+      // leaving by the sidebar, Ctrl+K or a decision elsewhere: an autosave still waiting for its timer is sent
+      // now (it used to be dropped), and the lock is released only after it, so the save is not refused
+      const pending = timer.current !== null;
+      const save = pending ? flushRef.current() : Promise.resolve(true);
+      if (lockRef.current.k === 'mine') {
+        void save.catch(() => false).finally(() => void del(`/api/documents/${docId}/lock`).catch(() => undefined));
+      }
     };
   }, [docId]); // load once per document; the screen is keyed by docId
 
@@ -371,6 +380,7 @@ export function ReviewScreen({ docId, queue }: { docId: string; queue: string[] 
     chain.current = chain.current.then(doSave, doSave);
     return chain.current;
   }, [doSave]);
+  flushRef.current = flush;
 
   const schedule = useCallback(() => {
     setSaveState('pending');
@@ -468,6 +478,15 @@ export function ReviewScreen({ docId, queue }: { docId: string; queue: string[] 
     extra: Record<string, unknown> = {},
   ): Promise<void> => {
     if (!doc) return;
+    // one decision at a time: A pressed twice (or A while a dialog's decision runs) must not post twice
+    await decisionGate.run(() => runDecision(doc, action, extra));
+  };
+
+  const runDecision = async (
+    doc: DocumentDetail,
+    action: 'approve' | 'reject' | 'exclude' | 'mark-duplicate' | 'reopen' | 'retry',
+    extra: Record<string, unknown>,
+  ): Promise<void> => {
     setActing(action);
     setActionError(null);
     try {
@@ -506,20 +525,23 @@ export function ReviewScreen({ docId, queue }: { docId: string; queue: string[] 
       return;
     }
     setActionError(null);
-    try {
-      const version = docRef.current?.version ?? doc.version;
-      await del(`/api/documents/${doc.id}`, { version, reason });
-      setDialog(null);
-      afterDecision('Document deleted.');
-    } catch (e) {
-      if (e instanceof ApiError && e.code === 'stale') setConflict(errorMessage(e));
-      setActionError(errorMessage(e));
-      setDialog(null);
-    }
+    await decisionGate.run(async () => {
+      try {
+        const version = docRef.current?.version ?? doc.version;
+        await del(`/api/documents/${doc.id}`, { version, reason });
+        setDialog(null);
+        afterDecision('Document deleted.');
+      } catch (e) {
+        if (e instanceof ApiError && e.code === 'stale') setConflict(errorMessage(e));
+        setActionError(errorMessage(e));
+        setDialog(null);
+      }
+    });
   };
 
   const reloadAfterConflict = async (): Promise<void> => {
     if (timer.current) window.clearTimeout(timer.current);
+    timer.current = null; // nothing is pending any more (the unmount cleanup checks this)
     draftsRef.current = {};
     categoryRef.current = null;
     setDrafts({});

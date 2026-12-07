@@ -238,3 +238,28 @@ describe('removed lines', () => {
     expect(evidenceBoxes(withRemoved, 0).some((b) => b.path === 'items.0.quantity')).toBe(true);
   });
 });
+
+describe('edit text keeps the extracted value exactly', () => {
+  it.each([
+    ['12.345', '12.345'],
+    ['1234567.8912', '1234567.8912'],
+    ['-0.125', '-0.125'],
+    ['1500', '1500.00'],
+    ['1234567.5', '1234567.50'],
+  ])('amount %s survives Enter-to-confirm unchanged', (value, sent) => {
+    const text = toEditText(value, 'amount');
+    expect(fromEditText(text, 'amount')).toEqual({ ok: true, value: sent });
+  });
+  it('still groups the Indian way', () => {
+    expect(toEditText('1234567.125', 'amount')).toBe('12,34,567.125');
+    expect(toEditText('1234567.5', 'amount')).toBe('12,34,567.50');
+  });
+  it('does not cut a long text in the middle of a character', () => {
+    const text = `${'a'.repeat(499)}😀tail`;
+    const r = fromEditText(text, 'text');
+    expect(r.ok).toBe(true);
+    const v = (r as { value: string }).value;
+    expect(v).toBe('a'.repeat(499));
+    expect(/[\uD800-\uDBFF](?![\uDC00-\uDFFF])/.test(v)).toBe(false);
+  });
+});

@@ -44,9 +44,9 @@ export class ApiClient {
     return this.token !== null;
   }
 
-  private headers(auth: boolean, extra?: Record<string, string>): Record<string, string> {
+  private headers(token: string | null, extra?: Record<string, string>): Record<string, string> {
     const h: Record<string, string> = { 'X-Client-Name': this.clientName, Accept: 'application/json', ...extra };
-    if (auth && this.token) h.Authorization = `Bearer ${this.token}`;
+    if (token) h.Authorization = `Bearer ${token}`;
     return h;
   }
 
@@ -65,11 +65,13 @@ export class ApiClient {
   ): Promise<{ ok: true; res: Response } | { ok: false; status: number; error: ApiErrorDetail }> {
     const auth = opts.auth ?? true;
     const hasJson = opts.body !== undefined && opts.rawBody === undefined;
+    // the session this request belongs to: a late 401 for an older session must not end a newer one
+    const sentToken = auth ? this.token : null;
     let res: Response;
     try {
       res = await fetch(this.url(path, opts.query), {
         method,
-        headers: this.headers(auth, hasJson ? { 'Content-Type': 'application/json' } : undefined),
+        headers: this.headers(sentToken, hasJson ? { 'Content-Type': 'application/json' } : undefined),
         body: opts.rawBody ?? (hasJson ? JSON.stringify(opts.body) : undefined),
         redirect: 'error',
         signal: AbortSignal.timeout(opts.timeoutMs ?? 30_000),
@@ -93,7 +95,7 @@ export class ApiClient {
       /* not JSON */
     }
     const error = errorDetail(res.status, payload);
-    if (res.status === 401 && auth && this.token) {
+    if (res.status === 401 && sentToken !== null && this.token === sentToken) {
       this.token = null;
       this.onExpired(error.code);
     }

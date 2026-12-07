@@ -1,6 +1,7 @@
 import type { DocumentStatus, FieldStatus, Method } from '@invoice-parser/shared-types';
 import { useEffect, useId, useRef, useState, type ButtonHTMLAttributes, type ReactNode } from 'react';
 import { METHOD_LABEL, STATUS_LABEL } from '../lib/fields';
+import { createGate } from '../lib/gate';
 
 type Variant = 'primary' | 'secondary' | 'danger' | 'ghost';
 
@@ -194,14 +195,16 @@ export function PromptDialog({
 }): ReactNode {
   const [text, setText] = useState(initial);
   const [busy, setBusy] = useState(false);
+  // Enter in the field submits the form (it has no submit button) even while the confirm button shows busy
+  const [gate] = useState(createGate);
   const id = useId();
   const submit = async (): Promise<void> => {
     if (requireText && !text.trim()) return;
     setBusy(true);
     try {
-      await onSubmit(text.trim());
+      await gate.run(async () => onSubmit(text.trim()));
     } finally {
-      setBusy(false);
+      setBusy(gate.busy);
     }
   };
   return (

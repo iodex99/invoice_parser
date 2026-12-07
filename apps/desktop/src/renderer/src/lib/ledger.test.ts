@@ -44,3 +44,10 @@ describe('ledger mapping form', () => {
     expect(keys.size).toBe(29);
   });
 });
+
+describe('pair lists with keys that are Object.prototype members', () => {
+  it('accepts them once and still finds real duplicates', () => {
+    expect(parsePairs('toString = Misc\nvalueOf = Other')).toEqual({ ok: true, value: { toString: 'Misc', valueOf: 'Other' } });
+    expect(parsePairs('hasOwnProperty = A\nhasOwnProperty = B')).toMatchObject({ ok: false, error: expect.stringContaining('Line 2') });
+  });
+});

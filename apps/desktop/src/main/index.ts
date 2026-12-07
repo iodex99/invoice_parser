@@ -5,6 +5,7 @@
 import { join, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { app, BrowserWindow, dialog, Menu, nativeTheme, session } from 'electron';
+import { isAllowedRendererRequest } from '../shared/allowlist';
 import { ApiBaseError, resolveApiBase } from '../shared/api-base';
 import { CH } from '../shared/ipc';
 import { ApiClient } from './api-client';
@@ -83,15 +84,7 @@ function hardenSession(): void {
   ses.setDisplayMediaRequestHandler((_req, callback) => callback({}));
   // The renderer makes no network requests: only its own files (or the dev server), data: and blob: URLs load.
   ses.webRequest.onBeforeRequest((details, callback) => {
-    const u = details.url;
-    const allowed =
-      u.startsWith('data:') ||
-      u.startsWith('blob:') ||
-      u.startsWith('devtools://') ||
-      (devUrl
-        ? u === devUrl || u.startsWith(`${devUrl}/`) || u.startsWith(devUrl.replace('http:', 'ws:'))
-        : u.startsWith('file://') && decodeURIComponent(new URL(u).pathname).includes('/renderer/'));
-    callback({ cancel: !allowed });
+    callback({ cancel: !isAllowedRendererRequest(details.url, devUrl) });
   });
 }
 

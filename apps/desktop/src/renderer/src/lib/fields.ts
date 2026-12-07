@@ -124,8 +124,11 @@ export function toEditText(value: unknown, kind: FieldKind): string {
   switch (kind) {
     case 'date':
       return typeof value === 'string' ? formatDate(value) : String(value);
-    case 'amount':
-      return formatIndian(value as string | number, 2);
+    case 'amount': {
+      // every decimal the value has (at least 2): confirming "12.345" with Enter must not save "12.35"
+      const decimals = parseIndianNumber(value as string | number)?.split('.')[1]?.length ?? 0;
+      return formatIndian(value as string | number, Math.max(2, decimals));
+    }
     case 'bool':
       return value === true || value === 'true' ? 'true' : 'false';
     case 'lines':
@@ -178,8 +181,10 @@ export function fromEditText(text: string, kind: FieldKind): Parsed {
       return (DOCUMENT_TYPES as readonly string[]).includes(s)
         ? { ok: true, value: s }
         : { ok: false, error: 'Choose a document type.' };
-    default:
-      return { ok: true, value: s.slice(0, 500) };
+    default: {
+      const t = s.slice(0, 500);
+      return { ok: true, value: /[\uD800-\uDBFF]$/.test(t) ? t.slice(0, -1) : t }; // never half a character
+    }
   }
 }
 

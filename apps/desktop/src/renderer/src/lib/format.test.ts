@@ -108,3 +108,38 @@ describe('misc formats', () => {
     expect(formatConfidence(null)).toBe('');
   });
 });
+
+describe('edge cases', () => {
+  it('reads back the negative amounts formatINR prints', () => {
+    expect(parseIndianNumber(formatINR('-500'))).toBe('-500.00');
+    expect(parseIndianNumber('-₹ 1,00,000')).toBe('-100000');
+    expect(parseIndianNumber('−Rs. 42/-')).toBe('-42');
+  });
+  it.each(['1e5', '--5', '-', '- ', '+-5', '₹', 'Rs.', '0x10', 'Infinity', 'NaN', '₹-₹5', '5-', '१२३', '１２３'])(
+    'still rejects %j',
+    (input) => expect(parseIndianNumber(input)).toBeNull(),
+  );
+  it('shows a dash, not blank text, for whitespace-only amounts', () => {
+    expect(formatINR('   ')).toBe('—');
+    expect(formatIndian(' \t ')).toBe('');
+  });
+  it('formats numbers that JavaScript prints in exponent form', () => {
+    expect(formatINR(1e21)).toBe('₹1,00,00,00,00,00,00,00,00,00,000.00');
+    expect(formatIndian(1e-7, 2)).toBe('0.00');
+    expect(formatCount(1e21)).toBe('1,00,00,00,00,00,00,00,00,00,000');
+  });
+  it('formats zero, negatives and amounts above 99 crore', () => {
+    expect(formatINR('0')).toBe('₹0.00');
+    expect(formatINR(0)).toBe('₹0.00');
+    expect(formatINR('-0.004')).toBe('₹0.00');
+    expect(formatINR('1234567890123.456')).toBe('₹12,34,56,78,90,123.46');
+    expect(formatINR('abc')).toBe('abc');
+    expect(formatINR(undefined)).toBe('—');
+  });
+  it('does not present an impossible ISO date as a real one', () => {
+    expect(formatDate('2024-02-30')).toBe('2024-02-30');
+    expect(formatDate('2023-02-29')).toBe('2023-02-29');
+    expect(formatDate('2024-02-29')).toBe('29-02-2024');
+    expect(formatDate('not a date')).toBe('not a date');
+  });
+});

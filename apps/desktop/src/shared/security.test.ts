@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import {
+  isAllowedRendererRequest,
   isAllowedRoute,
   isJsonValue,
   IpcValidationError,
@@ -164,5 +165,37 @@ describe('export file names', () => {
     const long = filenameFromDisposition(`attachment; filename="${'a'.repeat(300)}.zip"`, 'x.zip');
     expect(long.length).toBeLessThanOrEqual(120);
     expect(long.endsWith('.zip')).toBe(true);
+  });
+});
+
+describe('renderer request filter', () => {
+  const page = 'file:///C:/Program%20Files/Invoice%20Parser/resources/app.asar/dist/renderer/index.html';
+  it.each([
+    page,
+    'file:///C:/Program%20Files/Invoice%20Parser/resources/app.asar/dist/renderer/assets/index-abc.js',
+    'data:image/png;base64,AAAA',
+    'blob:file:///6f1c',
+    'devtools://devtools/bundled/inspector.html',
+  ])('allows %s', (u) => expect(isAllowedRendererRequest(u, null)).toBe(true));
+  it.each([
+    'http://127.0.0.1:8765/api/health',
+    'https://example.com/x.png',
+    'ws://127.0.0.1:8765',
+    // a file URL with a host is a network share (SMB) on Windows: never from the renderer
+    'file://attacker.example/share/renderer/x.png',
+    'file://192.168.1.10/renderer/index.html',
+    'file:///C:/Users/a/secret.pdf',
+    // malformed escapes must fail closed, not throw inside the request handler
+    'file:///C:/x/renderer/%E0%A4%A.png',
+    'not a url',
+  ])('blocks %s', (u) => expect(isAllowedRendererRequest(u, null)).toBe(false));
+  it('in development allows only the dev server origin', () => {
+    const dev = 'http://localhost:5173';
+    expect(isAllowedRendererRequest('http://localhost:5173/src/main.tsx', dev)).toBe(true);
+    expect(isAllowedRendererRequest('ws://localhost:5173/', dev)).toBe(true);
+    expect(isAllowedRendererRequest('ws://localhost:5173', dev)).toBe(true);
+    expect(isAllowedRendererRequest('http://localhost:51730/x', dev)).toBe(false);
+    expect(isAllowedRendererRequest('ws://localhost:51730/', dev)).toBe(false);
+    expect(isAllowedRendererRequest(page, dev)).toBe(false);
   });
 });

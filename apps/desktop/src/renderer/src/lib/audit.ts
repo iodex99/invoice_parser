@@ -57,8 +57,14 @@ export const ACTION_GROUPS: { prefix: string; label: string }[] = [
   { prefix: 'learning.', label: 'Learned corrections' },
 ];
 
+/** Own entries only: a key like "constructor" must not find an Object.prototype member. */
+function own(map: Record<string, string>, key: string): string | undefined {
+  return Object.hasOwn(map, key) ? map[key] : undefined;
+}
+
 export function actionLabel(action: string): string {
-  if (ACTION_LABEL[action]) return ACTION_LABEL[action];
+  const known = own(ACTION_LABEL, action);
+  if (known) return known;
   const s = action.replace(/[._]/g, ' ').trim();
   return s.charAt(0).toUpperCase() + s.slice(1);
 }
@@ -90,9 +96,10 @@ const HIDDEN = new Set(['ids', 'sha256', 'company_id', 'document_id', 'batch_id'
 const FIELD_LABEL: Record<string, string> = { gstins: 'GSTINs', pans: 'PANs', state_code: 'State code' };
 
 function humanizeField(v: string): string {
-  if (FIELD_LABEL[v]) return FIELD_LABEL[v];
+  const known = own(FIELD_LABEL, v);
+  if (known) return known;
   const line = /^items\.(\d+)\.(.+)$/.exec(v); // list position -> the line number the review screen shows
-  if (line) return `Line ${Number(line[1]) + 1} ${ITEM_LABEL[line[2]!] ?? line[2]!.replace(/_/g, ' ')}`;
+  if (line) return `Line ${Number(line[1]) + 1} ${own(ITEM_LABEL, line[2]!) ?? line[2]!.replace(/_/g, ' ')}`;
   const s = v.replace(/^(document|supplier|buyer|consignee|totals)\./, '$1 ').replace(/[._]/g, ' ');
   return s.charAt(0).toUpperCase() + s.slice(1);
 }
@@ -111,6 +118,6 @@ export function describeDetails(details: Record<string, unknown> | null): string
   if (!details) return '';
   return Object.entries(details)
     .filter(([k, v]) => !HIDDEN.has(k) && v !== null && v !== undefined && v !== '' && !(Array.isArray(v) && v.length === 0))
-    .map(([k, v]) => `${KEY_LABEL[k] ?? k.replace(/_/g, ' ')}: ${show(k, v)}`)
+    .map(([k, v]) => `${own(KEY_LABEL, k) ?? k.replace(/_/g, ' ')}: ${show(k, v)}`)
     .join(' · ');
 }

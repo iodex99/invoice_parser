@@ -34,6 +34,17 @@ function lettersInOrder(q: string, label: string): boolean {
   return false;
 }
 
+/** A search answer, kept with the query it answers. */
+export interface SearchAnswer<T> {
+  q: string;
+  items: T[];
+}
+
+/** The answer's items if it answers what is typed now; an older answer still on screen must not be opened. */
+export function resultsFor<T>(answer: SearchAnswer<T> | null, query: string): T[] {
+  return answer && answer.q === query.trim() ? answer.items : [];
+}
+
 /** Items that match, best first; ties keep their original order. With no query, everything in order. */
 export function rankItems<T extends Matchable>(query: string, items: T[]): T[] {
   if (!query.trim()) return items;
