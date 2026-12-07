@@ -79,6 +79,25 @@ def test_sideways_scans_are_turned_upright(corpus: Path, synth_eval: ModuleType,
         assert rep["field_accuracy"][key] == 1.0, rep["failures"]
 
 
+@pytest.mark.slow
+@pytest.mark.ocr
+def test_upside_down_scans_are_turned_upright(corpus: Path, synth_eval: ModuleType, tmp_path: Path) -> None:
+    """The OCR's per-line classifier would read each line of an upside-down page the right way round while the
+    layout stays inverted (title at the bottom, table rows right to left): the page itself must be turned."""
+    import shutil
+
+    import cv2
+
+    img = cv2.imread(str(corpus / "syn_001.scan.png"), cv2.IMREAD_GRAYSCALE)
+    cv2.imwrite(str(tmp_path / "syn_001.scan.png"), cv2.rotate(img, cv2.ROTATE_180))
+    shutil.copy(corpus / "syn_001.golden.json", tmp_path / "syn_001.golden.json")
+    rep = synth_eval.evaluate(tmp_path, scans=True)
+    assert rep["files"] == 1
+    assert rep["overall"] >= 0.95, rep["failures"]
+    for key in ("supplier_gstin", "buyer_gstin", "grand_total"):
+        assert rep["field_accuracy"][key] == 1.0, rep["failures"]
+
+
 def test_corpus_exports_to_verified_tally_package(corpus: Path, synth: ModuleType, tmp_path: Path) -> None:
     from datetime import date
 

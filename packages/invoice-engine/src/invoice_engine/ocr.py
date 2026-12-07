@@ -199,7 +199,7 @@ class RapidOcrEngine:
         crop = rgb[y0:y1, x0:x1]
         if crop.size == 0:
             return 0.0, [], 0.0, 0.0
-        res, _ = self._get("ch")(crop, return_word_box=True, text_score=0.0)
+        res, _ = self._get("ch")(crop, return_word_box=True, text_score=0.0, use_cls=False)
         items = list(res or [])
         if not items:
             return 0.0, [], 0.0, 0.0
@@ -208,16 +208,30 @@ class RapidOcrEngine:
         return score, items, float(x0), float(y0)
 
     def recognize(self, gray: np.ndarray) -> list[Word]:
+        return self.recognize_ex(gray, reread=True)[0]
+
+    def recognize_ex(self, gray: np.ndarray, *, reread: bool | None = True) -> tuple[list[Word], bool]:
+        """Read a page. Returns (words, rereads_skipped).
+
+        ``reread=None`` decides per page: when most lines read poorly the page is probably turned, and re-reading
+        every line with the fallback recogniser would only slow down the orientation search, so it is skipped."""
         h, w = gray.shape[:2]
         rgb = np.stack([gray] * 3, axis=-1) if gray.ndim == 2 else gray
         if not self.has_en:
-            result, _ = self._get("ch")(rgb, return_word_box=True)
-            return [wd for item in result or [] for wd in self._item_words(item, w, h, 0.62)]
-        result, _ = self._get("en")(rgb, return_word_box=True, text_score=0.0)
+            result, _ = self._get("ch")(rgb, return_word_box=True, use_cls=False)
+            return [wd for item in result or [] for wd in self._item_words(item, w, h, 0.62)], False
+        # use_cls=False: RapidOCR's line classifier would turn each line of an upside-down page the right way
+        # round, so the page reads confidently while its layout stays inverted (title at the bottom, every table
+        # row right to left). Without it such a page reads poorly and run_ocr turns the whole page instead.
+        result, _ = self._get("en")(rgb, return_word_box=True, text_score=0.0, use_cls=False)
+        items = list(result or [])
+        if reread is None:
+            low = sum(1 for item in items if float(item[2]) < FALLBACK_BELOW)
+            reread = not (len(items) >= 10 and low > 0.5 * len(items))
         words: list[Word] = []
-        for item in result or []:
+        for item in items:
             score = float(item[2])
-            if score < FALLBACK_BELOW:
+            if reread and score < FALLBACK_BELOW:
                 alt_score, alt_items, dx, dy = self._reread(rgb, item[0])
                 if alt_items and alt_score > score:
                     if alt_score >= DROP_BELOW:
@@ -228,7 +242,7 @@ class RapidOcrEngine:
                 continue
             # explicit spaces from the English model; only split on clearly separate cells within one box
             words.extend(self._item_words(item, w, h, 1.5))
-        return words
+        return words, not reread
 
 
 class TesseractEngine:
@@ -293,9 +307,17 @@ def _sideways_share(words: list[Word], width: int, height: int) -> float:
     return tall / len(multi)
 
 
+def _recognize(engine: OcrEngine, gray: np.ndarray, *, probe: bool) -> tuple[list[Word], bool]:
+    """``probe``: the reading may skip slow per-line re-reads when the page looks turned (see recognize_ex)."""
+    ex = getattr(engine, "recognize_ex", None)
+    if ex is not None:
+        return ex(gray, reread=None if probe else True)  # type: ignore[no-any-return]
+    return engine.recognize(gray), False
+
+
 def run_ocr(gray: np.ndarray, engine: OcrEngine | None = None, *, detect_orientation: bool = True) -> OcrResult:
     engine = engine or default_engine()
-    words = engine.recognize(gray)
+    words, skipped = _recognize(engine, gray, probe=detect_orientation)
     res = OcrResult(words, _mean(words), engine.name, 0)
     if not detect_orientation:
         return res
@@ -305,22 +327,38 @@ def run_ocr(gray: np.ndarray, engine: OcrEngine | None = None, *, detect_orienta
         best: OcrResult | None = None
         for deg in (90, 270):
             rot = rotate_quadrant(gray, deg)
-            cand_words = engine.recognize(rot)
+            cand_words, _ = _recognize(engine, rot, probe=True)
             cand = OcrResult(cand_words, _mean(cand_words), engine.name, deg)
             rh, rw = rot.shape[:2]
             if _sideways_share(cand_words, rw, rh) < 0.4 and (best is None or cand.score > best.score):
                 best = cand
-        return best or res
-    # Otherwise retry other quadrants only when the page reads poorly (upside-down scans, odd photos).
+        if best is not None:
+            return best  # the caller turns the page upright and reads it again in full
+        return _full(engine, gray, res) if skipped else res
     if res.mean_conf >= 0.80 and len(words) >= 15:
         return res
+    # Otherwise retry other quadrants only when the page reads poorly (upside-down scans, odd photos).
     best = res
-    for deg in (90, 270, 180):
-        cand_words = engine.recognize(rotate_quadrant(gray, deg))
+    for deg in (180, 90, 270):  # upside down is the usual case
+        rot = rotate_quadrant(gray, deg)
+        cand_words, _ = _recognize(engine, rot, probe=True)
+        rh, rw = rot.shape[:2]
+        if _sideways_share(cand_words, rw, rh) >= 0.4:
+            continue  # turned the wrong way: its text now runs up or down the page
         cand = OcrResult(cand_words, _mean(cand_words), engine.name, deg)
         if cand.score > best.score * 1.25:
             best = cand
+            if cand.mean_conf >= 0.80 and len(cand_words) >= 15:
+                break
+    if best is res and skipped:
+        return _full(engine, gray, res)  # upright after all, just hard to read
     return best
+
+
+def _full(engine: OcrEngine, gray: np.ndarray, res: OcrResult) -> OcrResult:
+    """The full reading, with per-line re-reads, of a page whose probe reading skipped them."""
+    words, _ = _recognize(engine, gray, probe=False)
+    return OcrResult(words, _mean(words), engine.name, res.rotation)
 
 
 def _mean(words: list[Word]) -> float:

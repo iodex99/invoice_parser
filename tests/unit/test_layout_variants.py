@@ -90,3 +90,42 @@ def test_an_address_is_never_taken_as_a_name() -> None:
     inv = extract_document([page])
     assert inv.supplier.legal_name.value == "Kaveri Electricals Pvt Ltd"
     assert inv.buyer.legal_name.value == "Delta Retail LLP"
+
+
+@pytest.mark.parametrize("label", ["Buyer Bill to)", "Buyer(Bill to", "Buyer (Bill to)", "Buyer [Bill to]"])
+def test_a_label_with_a_bracket_lost_by_ocr_is_not_a_name(label: str) -> None:
+    page = _page(
+        [("Seller", 0.05)],
+        [("Shree Ganesh Trading Co.", 0.05)],
+        [(label, 0.05)],
+        [("Mehta Hardware Stores", 0.05)],
+    )
+    inv = extract_document([page])
+    assert inv.buyer.legal_name.value == "Mehta Hardware Stores"
+
+
+@pytest.mark.parametrize("title", ["TAXINVOICE", "TAX INVOICE", "(ORIGINAL FOR RECIPIENT)"])
+def test_a_document_title_is_never_the_supplier_name(title: str) -> None:
+    page = _page(
+        [(title, 0.4)],
+        [("Seller", 0.05)],
+        [(title, 0.05)],
+        [("Original Foods Pvt Ltd", 0.05)],
+        [("Buyer", 0.05)],
+        [("Mehta Hardware Stores", 0.05)],
+    )
+    inv = extract_document([page])
+    assert inv.supplier.legal_name.value == "Original Foods Pvt Ltd"
+
+
+def test_an_ocr_slash_read_as_a_letter_marks_the_invoice_number_uncertain() -> None:
+    from invoice_engine.extract import _flag_slash_misread
+    from invoice_engine.models import Field, FieldStatus, Method
+
+    seen = Field.found("KAVI25-26/0108", "KAVI25-26/0108", Method.OCR, confidence=0.98, status=FieldStatus.OK)
+    _flag_slash_misread(seen)
+    assert seen.value == "KAVI25-26/0108" and seen.status == FieldStatus.UNCERTAIN
+    for value, method in (("KAV/25-26/0108", Method.OCR), ("KAVI25-26/0108", Method.PDF_TEXT)):
+        f = Field.found(value, value, method, confidence=0.98, status=FieldStatus.OK)
+        _flag_slash_misread(f)
+        assert f.status == FieldStatus.OK

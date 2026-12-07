@@ -197,6 +197,18 @@ def find_labelled_value(
     return None
 
 
+# OCR often reads the "/" before a financial year as a letter: "KAV/25-26/0108" -> "KAVI25-26/0108".
+_SLASH_MISREAD = re.compile(r"[A-Za-z][Il|](?:20)?\d{2}-\d{2}(?!\d)")
+
+
+def _flag_slash_misread(f: Field[str]) -> None:
+    """Mark, never change, an OCR'd number where a letter sits in the usual place of a "/"."""
+    ev = f.evidence
+    if f.value and ev and ev.method == Method.OCR and f.status == FieldStatus.OK and _SLASH_MISREAD.search(f.value):
+        f.status = FieldStatus.UNCERTAIN
+        f.messages.append("OCR may have read a '/' as a letter here; check it against the page.")
+
+
 def _is_inv_no(v: str) -> bool:
     return bool(re.search(r"\d", v)) and not _NOT_INV_NO.match(v) and len(v) <= 40 and not gstin.GSTIN_RE.fullmatch(v)
 
@@ -204,7 +216,7 @@ def _is_inv_no(v: str) -> bool:
 # ------------------------------------------------------------------------------------------ parties
 _BUYER_LABEL = re.compile(
     r"(?i)\b(bill(?:ed)?\s*to|buyer(?:'s)?(?!'?s?\s*(?:order|ref|p\.?\s?o\b|purchase))"
-    r"(?:\s*\(\s*bill(?:ed)?\s*to\s*\))?|sold\s*to|customer(?:\s+name)?|"
+    r"(?:\s*[(\[]?\s*bill(?:ed)?\s*to\s*[)\]]?)?|sold\s*to|customer(?:\s+name)?|"
     r"details\s+of\s+(?:receiver|recipient|buyer)|recipient|invoice\s+to|m/s\.?)(?![A-Za-z])"
 )
 _SHIP_LABEL = re.compile(
@@ -337,14 +349,19 @@ def find_party_blocks(doc: Doc, stop_at: int | None = None) -> dict[str, Block]:
 
 
 def _clean_name(s: str) -> str:
-    s = re.sub(
-        r"(?i)^(m/s\.?|messrs\.?|name\s*[:\-]?|bill(?:ed)?\s*to|ship(?:ped)?\s*to|buyer|consignee|"
-        r"sold\s*by|seller|supplier|customer\s+name|details\s+of\s+\w+|from|billed\s*by|vendor)(?![A-Za-z])"
-        r"\s*[:\-]?\s*",
-        "",
-        s.strip(),
-    )
+    s = s.strip()
+    for _ in range(3):  # stacked labels: "Buyer (Bill to)"
+        prev, s = s, _LABEL_PREFIX.sub("", s)
+        if s == prev:
+            break
     return re.sub(r"\s{2,}", " ", s).strip(" ,:-")
+
+
+_LABEL_PREFIX = re.compile(
+    r"(?i)^[(\[]?\s*(m/s\.?|messrs\.?|name\s*[:\-]?|bill(?:ed)?\s*to|ship(?:ped)?\s*to|buyer|consignee|"
+    r"sold\s*by|seller|supplier|customer\s+name|details\s+of\s+\w+|from|billed\s*by|vendor)(?![A-Za-z])"
+    r"\s*[)\]]?\s*[:\-]?\s*"  # also a label fragment left in brackets: "(Ship to)", "Bill to)"
+)
 
 
 def _fill_party(
@@ -357,6 +374,8 @@ def _fill_party(
         text = ln.text
         cleaned = _clean_name(text)
         if not cleaned:
+            continue
+        if _DOC_TITLE.fullmatch(cleaned):
             continue
         if not name_set and not _ADDRESS_STOP.search(cleaned) and re.search(r"[A-Za-z]{2}", cleaned):
             if _looks_like_address(cleaned):
@@ -441,6 +460,15 @@ def _all_gstins(doc: Doc) -> list[tuple[str, Hit, bool]]:
     return out
 
 
+# A document title or copy marking, also as OCR glues it ("TAXINVOICE"): never a party's name or address.
+_DOC_TITLE = re.compile(
+    r"(?i)\W*(?:(?:tax|retail|commercial|gst|proforma|pro-forma)?\s*invoice|bill\s*of\s*supply|"
+    r"credit\s*note|debit\s*note|e-?invoice|cash\s*memo|"
+    r"(?:original|duplicate|triplicate)(?:\s*copy)?(?:\s*(?:for|of)\s*(?:the\s*)?(?:recipient|buyer|transporter|"
+    r"supplier|seller|consignee)|\s*copy)?)\W*"
+)
+
+
 def _seller_block_from_letterhead(doc: Doc, blocks: dict[str, Block]) -> list[tuple[int, Line]]:
     """When there is no explicit seller label, the letterhead (top of page 1, above buyer/title) is the seller."""
     first = doc.first_page_lines()
@@ -452,11 +480,7 @@ def _seller_block_from_letterhead(doc: Doc, blocks: dict[str, Block]) -> list[tu
         if ln.y0 >= limit_y:
             break
         txt = ln.text.strip()
-        if re.fullmatch(
-            r"(?i)(tax\s+invoice|invoice|bill\s+of\s+supply|credit\s+note|debit\s+note|original.*|duplicate.*|"
-            r"triplicate.*|e-?invoice)",
-            txt,
-        ):
+        if _DOC_TITLE.fullmatch(txt):
             continue
         out.append((li, ln))
     return _letterhead_column(out)
@@ -700,6 +724,8 @@ def extract_document(pages: list[PageText]) -> ExtractedInvoice:
     info.ack_date = _date_field(doc, "ack_date")
     info.reference_number = _str_field(doc, "reference_number", _INV_NO_TOKEN, _is_inv_no)
     info.original_invoice_number = _str_field(doc, "original_invoice_number", _INV_NO_TOKEN, _is_inv_no)
+    for f in (info.invoice_number, info.original_invoice_number):
+        _flag_slash_misread(f)
     pos = find_labelled_value(doc, "place_of_supply", re.compile(r"([A-Za-z0-9][A-Za-z0-9 &()\-]{1,40})"))
     if pos:
         pos_text = re.split(r"\s{3,}", pos.text)[0].strip(" :-")
