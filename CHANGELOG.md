@@ -39,6 +39,14 @@ All notable changes. Versions follow semantic versioning. Dates are IST.
   stored file once unused) or an export package, with a reason; this works even when the licence has lapsed.
   Optional `IP_RETENTION_DAYS` deletes finished documents and export packages after the set period. Deletions
   are audited without contents.
+- **Desktop client (Electron + React):** the full review workflow over a token-isolated, allowlisted IPC bridge
+  to the local API; loopback only, `connect-src 'none'`, sandboxed renderer, Electron fuses, no telemetry or
+  auto-update.
+- **Control plane (Next.js + Prisma):** licence activation/refresh and signed release manifests; Razorpay test
+  mode with signature-verified, idempotent webhooks; admin portal with TOTP; GST invoices. Refuses to start
+  with a live Razorpay key unless explicitly authorised.
+- **Billing engine:** integer-paise pricing, IST periods, seat and plan proration, GST split.
+- **Cross-language licence vectors:** tokens signed by the control plane are verified by the firm-side agent.
 - **Standalone OCR worker service** for network isolation.
 - **Windows packaging:** PyInstaller bundle; WinSW services under virtual accounts with ACLs and firewall rules;
   NSIS installer with upgrade, backup and rollback.
@@ -54,4 +62,11 @@ All notable changes. Versions follow semantic versioning. Dates are IST.
 - Import of generated files into TallyPrime has not been verified. This is a manual release step.
 - Backups are not encrypted by the app. Store them on encrypted media.
 - Learned rules cover party fields and item HSN/unit only. Ledger and voucher-type mappings stay per company.
+- The control plane has not been run against a real PostgreSQL database or a Razorpay test account. Its
+  Prisma repositories, admin UI and checkout page are unit-tested with fakes only. No Prisma migration is
+  committed yet.
+- Control plane: refresh does not enforce `min_supported_version`; a plan change that nets to a credit is shown
+  but not applied; a seat increase after an early renewal is prorated for the current period only.
+- Desktop: native upload and save dialogs have not been exercised in an automated run; no QR code for TOTP
+  setup (secret shown as text); line items can be edited but not added or removed.
 - Production licence signing key, code-signing certificate and EULA text must come from Off Manual.

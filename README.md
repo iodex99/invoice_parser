@@ -15,4 +15,20 @@ Status: under active development. See `docs/` for architecture, the Tally templa
 | `apps/desktop` | Electron desktop client |
 | `apps/superadmin` | Off Manual control plane (licensing, billing, releases) |
 | `packages/billing-engine` | Proration and billing calculations (integer paise) |
+| `packages/shared-types` | TypeScript types for the local API, shared by the desktop client |
+| `installer/windows` | PyInstaller bundle, Windows services, NSIS installer, upgrade/rollback scripts |
 | `docs/` | Architecture, template audit, privacy, threat model, deployment |
+
+## Getting started (development)
+
+```bash
+uv sync --all-packages && uv run python scripts/fetch_models.py
+uv run pytest -m "not slow"
+pnpm install && pnpm -r run typecheck && pnpm -r run test
+IP_DATA_DIR=./var IP_LICENSE_AGENT_INPROCESS=1 uv run python -m local_api.app   # API on 127.0.0.1:8765
+pnpm --filter ./apps/desktop dev                                                 # desktop client
+```
+
+Contributors and coding agents: read `CLAUDE.md` and `docs/ARCHITECTURE.md` first. Release steps and the items only
+Off Manual can provide (signing keys, code-signing certificate, EULA, licence server) are in
+`docs/RELEASE_CHECKLIST.md`.
