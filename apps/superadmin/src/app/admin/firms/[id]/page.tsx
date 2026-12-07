@@ -7,7 +7,7 @@ import { quotePlanChange, quoteRenewal, quoteSeatChange, type Quote } from "@/li
 import { getAppConfig } from "@/lib/config";
 import { prisma } from "@/lib/db";
 import { bpPlain, inr, ist, rupeesPlain } from "@/lib/format";
-import { dbDateToIst } from "@/lib/ist";
+import { dbDateDisplay } from "@/lib/ist";
 import {
   createNotification,
   revokeLicenseKey,
@@ -166,7 +166,7 @@ export default async function FirmPage({ params, searchParams }: { params: Promi
                 Status: <span className={`badge ${sub.status === "active" ? "ok" : "bad"}`}>{sub.status}</span>
               </div>
               <div>
-                Paid term: {dbDateToIst(sub.currentPeriodStart)} to {dbDateToIst(sub.currentPeriodEnd)} (exclusive, IST)
+                Paid term: {dbDateDisplay(sub.currentPeriodStart)} to {dbDateDisplay(sub.currentPeriodEnd)} (exclusive, IST)
               </div>
               {sub.pendingSeats !== null ? <div className="notice">Seats drop to {sub.pendingSeats} at the next renewal.</div> : null}
               {canBill ? (
@@ -453,7 +453,7 @@ export default async function FirmPage({ params, searchParams }: { params: Promi
                   <td>
                     <Link href={`/admin/invoices/${inv.id}`}>{inv.number}</Link>
                   </td>
-                  <td>{dbDateToIst(inv.issueDate)}</td>
+                  <td>{dbDateDisplay(inv.issueDate)}</td>
                   <td className="num">{inr(inv.taxablePaise)}</td>
                   <td className="num">{inr(inv.totalPaise)}</td>
                 </tr>

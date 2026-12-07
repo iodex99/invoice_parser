@@ -4,7 +4,7 @@ import { requireAdmin } from "@/lib/auth/session";
 import { getAppConfig } from "@/lib/config";
 import { prisma } from "@/lib/db";
 import { inr } from "@/lib/format";
-import { dbDateToIst } from "@/lib/ist";
+import { dbDateDisplay } from "@/lib/ist";
 
 export default async function InvoicePage({ params }: { params: Promise<{ id: string }> }) {
   await requireAdmin("payments:read");
@@ -33,7 +33,7 @@ export default async function InvoicePage({ params }: { params: Promise<{ id: st
           </div>
         </div>
         <div>
-          <div>Date: {dbDateToIst(inv.issueDate)}</div>
+          <div>Date: {dbDateDisplay(inv.issueDate)}</div>
           <div>FY: {inv.fy}</div>
           <div>Razorpay payment: {inv.payment?.razorpayPaymentId ?? "-"}</div>
         </div>

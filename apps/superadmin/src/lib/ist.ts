@@ -6,6 +6,17 @@ export function dbDateToIst(d: Date): IstDate {
   return d.toISOString().slice(0, 10);
 }
 
+/** A @db.Date column for display in India: DD-MM-YYYY. */
+export function dbDateDisplay(d: Date): string {
+  return istDateDisplay(dbDateToIst(d));
+}
+
+/** An IST date (YYYY-MM-DD) for display: DD-MM-YYYY. */
+export function istDateDisplay(date: IstDate): string {
+  const [y, m, dd] = date.split("-");
+  return `${dd}-${m}-${y}`;
+}
+
 export function istToDbDate(date: IstDate): Date {
   parseIstDate(date);
   return new Date(`${date}T00:00:00.000Z`);

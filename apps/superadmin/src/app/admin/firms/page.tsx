@@ -3,7 +3,7 @@ import { GST_STATE_CODES } from "@invoice-parser/billing-engine";
 import { requireAdmin } from "@/lib/auth/session";
 import { can } from "@/lib/auth/roles";
 import { prisma } from "@/lib/db";
-import { dbDateToIst } from "@/lib/ist";
+import { dbDateDisplay } from "@/lib/ist";
 import { createFirm } from "../actions";
 
 export default async function FirmsPage({ searchParams }: { searchParams: Promise<{ q?: string }> }) {
@@ -53,7 +53,7 @@ export default async function FirmsPage({ searchParams }: { searchParams: Promis
               </td>
               <td>{f.subscription ? `${f.subscription.plan.name} (${f.subscription.interval})` : "-"}</td>
               <td className="num">{f.subscription?.seats ?? "-"}</td>
-              <td>{f.subscription ? dbDateToIst(f.subscription.currentPeriodEnd) : "-"}</td>
+              <td>{f.subscription ? dbDateDisplay(f.subscription.currentPeriodEnd) : "-"}</td>
             </tr>
           ))}
         </tbody>

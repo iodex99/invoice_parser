@@ -2,7 +2,7 @@ import Link from "next/link";
 import { requireAdmin } from "@/lib/auth/session";
 import { prisma } from "@/lib/db";
 import { inr } from "@/lib/format";
-import { dbDateToIst } from "@/lib/ist";
+import { dbDateDisplay } from "@/lib/ist";
 
 export default async function InvoicesPage() {
   await requireAdmin("payments:read");
@@ -29,7 +29,7 @@ export default async function InvoicesPage() {
               <td>
                 <Link href={`/admin/invoices/${i.id}`}>{i.number}</Link>
               </td>
-              <td>{dbDateToIst(i.issueDate)}</td>
+              <td>{dbDateDisplay(i.issueDate)}</td>
               <td>{i.customerName}</td>
               <td className="num">{inr(i.taxablePaise)}</td>
               <td className="num">{inr(i.cgstPaise)}</td>
