@@ -78,7 +78,8 @@ if (-not $SkipDesktop) {
 Step "SBOMs (CycloneDX)"
 uv run cyclonedx-py environment --of JSON -o (Join-Path $Build "sbom-python.cdx.json") .venv; Check "python SBOM"
 if (-not $SkipDesktop) {
-  pnpm dlx @cyclonedx/cyclonedx-npm@2 --output-file (Join-Path $Build "sbom-node.cdx.json") --omit dev --ignore-npm-errors
+  # desktop runtime dependencies + Electron; fails rather than writing an empty SBOM
+  node (Join-Path $Root "scripts\sbom-desktop.mjs") (Join-Path $Build "sbom-node.cdx.json"); Check "desktop SBOM"
 }
 
 function Sign-File($path) {

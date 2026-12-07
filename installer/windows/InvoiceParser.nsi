@@ -61,7 +61,7 @@ Var Upgrade
 
 Function .onInit
   ${IfNot} ${RunningX64}
-    MessageBox MB_ICONSTOP "Invoice Parser needs 64-bit Windows."
+    MessageBox MB_ICONSTOP "Invoice Parser needs 64-bit Windows." /SD IDOK
     Abort
   ${EndIf}
   SetRegView 64
@@ -91,7 +91,7 @@ Function PS
   nsExec::ExecToLog 'powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -File "$INSTDIR\scripts\$0" $1'
   Pop $R9
   ${If} $R9 != "0"
-    MessageBox MB_ICONSTOP "Step $0 failed (exit code $R9). See the installation log. Your data was not changed."
+    MessageBox MB_ICONSTOP "Step $0 failed (exit code $R9). See the installation log. Your data was not changed." /SD IDOK
     Abort
   ${EndIf}
 FunctionEnd
