@@ -249,69 +249,71 @@ export function QueueScreen({ initial }: { initial: Extract<Route, { name: 'queu
         </Empty>
       ) : null}
       {items.length > 0 ? (
-        <table className="table table-click">
-          <thead>
-            <tr>
-              <th aria-label="Select" />
-              <th>File</th>
-              <th>Invoice no.</th>
-              <th>Date</th>
-              <th>Supplier</th>
-              <th>Buyer</th>
-              <th className="right">Total</th>
-              <th>Type</th>
-              <th>Status</th>
-              <th>Reason</th>
-            </tr>
-          </thead>
-          <tbody>
-            {items.map((d) => (
-              <tr key={d.id} onDoubleClick={() => open(d.id)}>
-                <td>
-                  {d.status === 'auto_ready' && canBulk ? (
-                    <input
-                      type="checkbox"
-                      aria-label={`Select ${d.original_name}`}
-                      checked={selected.has(d.id)}
-                      onChange={() => toggle(d.id)}
-                    />
-                  ) : null}
-                </td>
-                <td>
-                  <button type="button" className="link" onClick={() => open(d.id)}>
-                    {d.original_name}
-                  </button>
-                  {d.part_index ? <span className="muted small"> (part {d.part_index + 1})</span> : null}
-                  {d.locked_by ? (
-                    <span className="badge" title="Someone else has this document open for review">
-                      In review
-                    </span>
-                  ) : null}
-                </td>
-                <td className="mono">{d.invoice_number ?? '—'}</td>
-                <td>{formatDate(d.invoice_date)}</td>
-                <td className="ellipsis">{d.supplier ?? '—'}</td>
-                <td className="ellipsis">{d.buyer ?? '—'}</td>
-                <td className="right num">{formatINR(d.grand_total)}</td>
-                <td className="cap">{d.category?.replace('_', ' ') ?? '—'}</td>
-                <td>
-                  <DocStatusBadge status={d.status} />
-                  {d.duplicates ? (
-                    <span
-                      className="badge badge-warn"
-                      title={`Looks like ${d.duplicates === 1 ? 'another document' : `${d.duplicates} other documents`} (the same file, the same supplier and invoice number, or a page that looks the same). Open it to compare.`}
-                    >
-                      Possible duplicate
-                    </span>
-                  ) : null}
-                </td>
-                <td className="small ellipsis" title={d.status_reason ?? ''}>
-                  {d.status_reason ?? ''}
-                </td>
+        <div className="table-wrap">
+          <table className="table table-click">
+            <thead>
+              <tr>
+                <th aria-label="Select" />
+                <th>File</th>
+                <th>Invoice no.</th>
+                <th>Date</th>
+                <th>Supplier</th>
+                <th>Buyer</th>
+                <th className="right">Total</th>
+                <th>Type</th>
+                <th>Status</th>
+                <th>Reason</th>
               </tr>
-            ))}
-          </tbody>
-        </table>
+            </thead>
+            <tbody>
+              {items.map((d) => (
+                <tr key={d.id} onDoubleClick={() => open(d.id)}>
+                  <td>
+                    {d.status === 'auto_ready' && canBulk ? (
+                      <input
+                        type="checkbox"
+                        aria-label={`Select ${d.original_name}`}
+                        checked={selected.has(d.id)}
+                        onChange={() => toggle(d.id)}
+                      />
+                    ) : null}
+                  </td>
+                  <td>
+                    <button type="button" className="link" onClick={() => open(d.id)}>
+                      {d.original_name}
+                    </button>
+                    {d.part_index ? <span className="muted small"> (part {d.part_index + 1})</span> : null}
+                    {d.locked_by ? (
+                      <span className="badge" title="Someone else has this document open for review">
+                        In review
+                      </span>
+                    ) : null}
+                  </td>
+                  <td className="mono nowrap">{d.invoice_number ?? '—'}</td>
+                  <td className="nowrap num">{formatDate(d.invoice_date)}</td>
+                  <td className="ellipsis">{d.supplier ?? '—'}</td>
+                  <td className="ellipsis">{d.buyer ?? '—'}</td>
+                  <td className="right num nowrap">{formatINR(d.grand_total)}</td>
+                  <td className="cap">{d.category?.replace('_', ' ') ?? '—'}</td>
+                  <td>
+                    <DocStatusBadge status={d.status} />
+                    {d.duplicates ? (
+                      <span
+                        className="badge badge-warn"
+                        title={`Looks like ${d.duplicates === 1 ? 'another document' : `${d.duplicates} other documents`} (the same file, the same supplier and invoice number, or a page that looks the same). Open it to compare.`}
+                      >
+                        Possible duplicate
+                      </span>
+                    ) : null}
+                  </td>
+                  <td className="small ellipsis" title={d.status_reason ?? ''}>
+                    {d.status_reason ?? ''}
+                  </td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
       ) : null}
       {total > PAGE ? (
         <div className="row gap pager">

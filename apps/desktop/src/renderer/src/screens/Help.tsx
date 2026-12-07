@@ -76,6 +76,7 @@ const TERMS: [string, string][] = [
 ];
 
 const KEYS: [string, string][] = [
+  ['Ctrl + K', 'Search invoices, go to any screen or run an action'],
   ['N', 'Next field that needs a look'],
   ['Enter', 'Accept the field (confirms an uncertain value)'],
   ['A', 'Approve'],

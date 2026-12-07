@@ -50,6 +50,11 @@ The **Dashboard** shows a getting-started checklist. Work through it top to bott
 5. **Import into TallyPrime yourself.** Create the listed masters first, import, then check Tally's import log
    and the voucher count. **The app cannot see Tally, so this step is not verified automatically.**
 
+**Getting around.** Press **Ctrl + K** anywhere to search invoices (by number, party, GSTIN or amount), go to
+any screen or run a common action; the search runs on this server only. The sidebar shows how many documents
+wait in each place and can be collapsed to icons (the arrow at its foot). Light or dark: the account menu
+(your initials, top right) → *Appearance*, or *System* to follow Windows.
+
 ## What the labels mean
 
 | Document status | Meaning |

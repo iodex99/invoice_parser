@@ -74,6 +74,15 @@ All notable changes. Versions follow semantic versioning. Dates are IST.
 - **Network audit tests** (static and dynamic) and a no-telemetry dependency test.
 - **Documentation:** architecture, ADRs, privacy architecture, data flow, threat model, network endpoints,
   security whitepaper, deployment and release checklists.
+- **Redesigned desktop interface:**
+  - a new design system with light and dark themes (follows Windows, or set it under the account menu);
+  - a collapsible icon sidebar with live counts, a company switcher and an account menu;
+  - a command palette (Ctrl + K) that jumps to any screen, runs common actions and searches invoices by number,
+    party, GSTIN or amount, on this server only;
+  - a dashboard with a "next up" card, figures that open the matching queue, a stage bar showing where every
+    document stands, processing status and recent batches;
+  - a split sign-in screen, clearer badges, tables, review panels, dialogs and notifications. System fonts only;
+    nothing is loaded from the network.
 
 ### Fixed
 - Evidence highlights on scanned pages now line up with the original page (they were in the coordinates of the

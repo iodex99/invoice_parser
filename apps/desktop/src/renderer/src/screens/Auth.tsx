@@ -1,6 +1,7 @@
 import type { Health, User } from '@invoice-parser/shared-types';
 import { useState, type FormEvent, type ReactNode } from 'react';
 import { errorMessage, post, unwrap } from '../api';
+import { BrandMark, Icon } from '../components/Icon';
 import { Button, ErrorBox, Notice, TextField } from '../components/ui';
 import { useSession } from '../state/session';
 
@@ -9,8 +10,102 @@ const PASSWORD_HINT = 'At least 10 characters, not containing the username.';
 function Brand(): ReactNode {
   return (
     <div className="brand">
-      <div className="brand-name">Invoice Parser</div>
-      <div className="brand-by">by Off Manual</div>
+      <BrandMark size={40} />
+      <div>
+        <div className="brand-name">Invoice Parser</div>
+        <div className="brand-by">by Off Manual</div>
+      </div>
+    </div>
+  );
+}
+
+/** Decorative: a page being read, with a value found and checked. */
+function ReadingPreview(): ReactNode {
+  return (
+    <div className="auth-preview" aria-hidden>
+      <div className="ap-sheet">
+        <div className="ap-title">TAX INVOICE</div>
+        <div className="ap-row">
+          <span className="ap-bar w40" />
+          <span className="ap-bar w25 ap-found" />
+        </div>
+        <div className="ap-row">
+          <span className="ap-bar w30" />
+          <span className="ap-bar w20" />
+        </div>
+        <div className="ap-table">
+          {[62, 48, 70, 40].map((w, i) => (
+            <div key={i} className="ap-line">
+              <span className="ap-bar" style={{ width: `${w}%` }} />
+              <span className="ap-bar ap-amt" />
+            </div>
+          ))}
+        </div>
+        <div className="ap-total">
+          <span className="ap-bar w30" />
+          <span className="ap-bar w20 ap-found ap-found-2" />
+        </div>
+        <div className="ap-scan" />
+      </div>
+      <div className="ap-chip ap-chip-1">
+        <Icon name="check" size={14} strokeWidth={2.5} /> GSTIN valid · check digit OK
+      </div>
+      <div className="ap-chip ap-chip-2">
+        <Icon name="sparkle" size={14} /> Grand total matches the lines
+      </div>
+    </div>
+  );
+}
+
+export function AuthLayout({ children }: { children: ReactNode }): ReactNode {
+  return (
+    <div className="auth">
+      <aside className="auth-art">
+        <div className="auth-glow" aria-hidden />
+        <div className="auth-art-inner">
+          <Brand />
+          <h2 className="auth-headline">
+            Invoices in.
+            <br />
+            <span className="grad-text">Tally out.</span>
+          </h2>
+          <p className="auth-lede">
+            Reads purchase and sales invoices (PDFs, scans and phone photos) on your firm&rsquo;s own server and
+            prepares TallyPrime import files.
+          </p>
+          <ul className="auth-points">
+            <li>
+              <span className="ap-ico">
+                <Icon name="server" size={18} />
+              </span>
+              <div>
+                <strong>Stays on this server</strong>
+                <span>Invoices are read and stored here. Only the licence check goes out.</span>
+              </div>
+            </li>
+            <li>
+              <span className="ap-ico">
+                <Icon name="scan" size={18} />
+              </span>
+              <div>
+                <strong>Every value shows its source</strong>
+                <span>Click a field to see where on the page it was read.</span>
+              </div>
+            </li>
+            <li>
+              <span className="ap-ico">
+                <Icon name="shieldCheck" size={18} />
+              </span>
+              <div>
+                <strong>Flagged, never guessed</strong>
+                <span>GST arithmetic and the Tally template rules are checked before anything is exported.</span>
+              </div>
+            </li>
+          </ul>
+        </div>
+        <ReadingPreview />
+      </aside>
+      <main className="auth-main">{children}</main>
     </div>
   );
 }
@@ -41,9 +136,9 @@ export function SetupScreen({ onDone }: { onDone: (u: User) => void }): ReactNod
   };
 
   return (
-    <div className="center-screen">
-      <form className="card auth-card" onSubmit={(e) => void submit(e)} aria-labelledby="setup-title">
-        <Brand />
+    <AuthLayout>
+      <form className="auth-card" onSubmit={(e) => void submit(e)} aria-labelledby="setup-title">
+        <div className="auth-eyebrow">Welcome</div>
         <h1 id="setup-title">First-time setup</h1>
         <p className="muted">Create the Firm Admin account. This person manages users, companies and the licence.</p>
         <TextField label="Username" value={username} onChange={setUsername} required autoFocus maxLength={64}
@@ -54,11 +149,11 @@ export function SetupScreen({ onDone }: { onDone: (u: User) => void }): ReactNod
         <TextField label="Confirm password" type="password" value={confirm} onChange={setConfirm} required
           maxLength={256} autoComplete="new-password" />
         <ErrorBox message={error} />
-        <Button type="submit" variant="primary" busy={busy}>
+        <Button type="submit" variant="primary" busy={busy} className="btn-lg btn-block">
           Create Firm Admin
         </Button>
       </form>
-    </div>
+    </AuthLayout>
   );
 }
 
@@ -115,11 +210,12 @@ export function LoginScreen({
 
   const lic = health?.license;
   return (
-    <div className="center-screen">
+    <AuthLayout>
       {step === 'password' ? (
-        <form className="card auth-card" onSubmit={(e) => void submitPassword(e)} aria-labelledby="login-title">
-          <Brand />
+        <form className="auth-card" onSubmit={(e) => void submitPassword(e)} aria-labelledby="login-title">
+          <div className="auth-eyebrow">Welcome back</div>
           <h1 id="login-title">Sign in</h1>
+          <p className="muted">Use the sign-in your Firm Admin gave you.</p>
           {notice ? <Notice>{notice}</Notice> : null}
           {lic?.read_only ? (
             <Notice kind="warning">
@@ -132,14 +228,18 @@ export function LoginScreen({
           <TextField label="Password" type="password" value={password} onChange={setPassword} required
             maxLength={256} autoComplete="current-password" />
           <ErrorBox message={error} />
-          <Button type="submit" variant="primary" busy={busy}>
-            Sign in
+          <Button type="submit" variant="primary" busy={busy} className="btn-lg btn-block">
+            Sign in <Icon name="arrowRight" size={16} />
           </Button>
-          {health ? <div className="muted small">Server version {health.version}</div> : null}
+          {health ? (
+            <div className="auth-meta">
+              <span className="live-dot" aria-hidden /> Connected to the server · version {health.version}
+            </div>
+          ) : null}
         </form>
       ) : (
-        <form className="card auth-card" onSubmit={(e) => void submitCode(e)} aria-labelledby="mfa-title">
-          <Brand />
+        <form className="auth-card" onSubmit={(e) => void submitCode(e)} aria-labelledby="mfa-title">
+          <div className="auth-eyebrow">One more step</div>
           <h1 id="mfa-title">Two-step sign-in</h1>
           <p className="muted">
             {useRecovery
@@ -156,7 +256,7 @@ export function LoginScreen({
             autoComplete="one-time-code"
           />
           <ErrorBox message={error} />
-          <Button type="submit" variant="primary" busy={busy}>
+          <Button type="submit" variant="primary" busy={busy} className="btn-lg btn-block">
             Verify
           </Button>
           <div className="row gap">
@@ -177,7 +277,7 @@ export function LoginScreen({
           </div>
         </form>
       )}
-    </div>
+    </AuthLayout>
   );
 }
 
@@ -235,15 +335,15 @@ export function ChangePasswordForm({ forced, onDone }: { forced?: boolean; onDon
 export function ForcedPasswordChange(): ReactNode {
   const { signOut } = useSession();
   return (
-    <div className="center-screen">
-      <div className="card auth-card">
-        <Brand />
+    <AuthLayout>
+      <div className="auth-card">
+        <div className="auth-eyebrow">Security</div>
         <h1>Choose a new password</h1>
         <ChangePasswordForm forced />
         <Button variant="ghost" small onClick={() => void signOut()}>
           Sign out
         </Button>
       </div>
-    </div>
+    </AuthLayout>
   );
 }

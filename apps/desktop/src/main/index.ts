@@ -4,7 +4,7 @@
  */
 import { join, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
-import { app, BrowserWindow, dialog, Menu, session } from 'electron';
+import { app, BrowserWindow, dialog, Menu, nativeTheme, session } from 'electron';
 import { ApiBaseError, resolveApiBase } from '../shared/api-base';
 import { CH } from '../shared/ipc';
 import { ApiClient } from './api-client';
@@ -103,7 +103,8 @@ function createWindow(): void {
     minHeight: 680,
     show: false,
     title: 'Invoice Parser',
-    backgroundColor: '#f6f7f9',
+    // matches the page background of the theme the window opens in, so there is no flash before it paints
+    backgroundColor: nativeTheme.shouldUseDarkColors ? '#0a0c17' : '#f4f5fb',
     autoHideMenuBar: true,
     webPreferences: {
       preload: join(__dirname, '../preload/index.js'),
