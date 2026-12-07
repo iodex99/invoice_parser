@@ -1,0 +1,232 @@
+{
+  "$comment": "Hand-maintained template registry. Structural facts (headers, sheets, field catalog, sha256) come from catalog.generated.json produced by scripts/audit_templates.py. This file records the mapping rules derived from the audit. See docs/TALLY_TEMPLATE_ANALYSIS.md and docs/TALLY_FIELD_MAPPING.md.",
+  "registry_version": "1.0.0",
+  "templates": [
+    {
+      "id": "accounting_vouchers",
+      "file": "AccountingVouchers.xlsx",
+      "template_version": "sha256:dbe92a46d649b84e1893d90414e196cf37a78580834814fd50fcfe45b3ff643c",
+      "data_sheet": "Accounting Voucher",
+      "readme_sheet": "Accounting Voucher (Read Me)",
+      "header_row": 1,
+      "data_start_row": 2,
+      "tally_import_type": "Transactions > Vouchers (Accounting Vouchers)",
+      "purpose": "Sales, Purchase, Credit Note, Debit Note, Journal, Payment, Receipt and Contra vouchers in TallyPrime voucher entry form. Voucher type is chosen per voucher through the 'Voucher Type Name' column.",
+      "export_supported": true,
+      "verification_status": "structurally_validated",
+      "verification_note": "Row layout matches TallyPrime's official sample files with data (Sales Voucher with GST/e-Way/e-Invoice, with bill allocations, with cost centre allocation). End-to-end import into a running TallyPrime has NOT been performed in this development environment.",
+      "voucher_start_rule": "A new voucher starts on a row where 'Voucher Date' (and 'Voucher Type Name') are non-empty. Continuation rows leave all voucher-level columns empty.",
+      "amount_convention": "Amounts are always positive numbers; direction is given by 'Ledger Amount Dr/Cr' ('Dr' or 'Cr').",
+      "item_attachment_rule": "In 'Item Invoice' mode, stock item rows attach to the nearest preceding accounting-ledger row (the sales/purchase ledger). The first item of a ledger shares that ledger's row; further items are item-only rows.",
+      "base_columns_exact": [
+        "Voucher Date",
+        "Voucher Type Name",
+        "Voucher Number",
+        "Buyer/Supplier - Address",
+        "Buyer/Supplier - Pincode",
+        "Ledger Name",
+        "Ledger Amount",
+        "Ledger Amount Dr/Cr",
+        "Item Name",
+        "Billed Quantity",
+        "Item Rate",
+        "Item Rate per",
+        "Item Amount",
+        "Change Mode "
+      ],
+      "mandatory_columns": ["Voucher Date", "Voucher Type Name", "Ledger Name", "Ledger Amount"],
+      "appendable_columns": [
+        "Reference No.",
+        "Reference Date",
+        "Voucher Narration",
+        "GST Registration",
+        "Buyer/Supplier - Bill to/from",
+        "Buyer/Supplier - Mailing Name",
+        "Buyer/Supplier - Country",
+        "Buyer/Supplier - State",
+        "Buyer/Supplier - GST Registration Type",
+        "Buyer/Supplier - GSTIN/UIN",
+        "Buyer/Supplier - Place of Supply",
+        "Bill Type of Ref",
+        "Bill Name",
+        "Bill Amount",
+        "Bill Amount - Dr/Cr",
+        "Original Invoice No.",
+        "Original Invoice - Date",
+        "Supplier's Debit/Credit Note No.",
+        "Supplier's Debit/Credit Note - Date",
+        "Reason for Issuing Note",
+        "e-Invoice - Ack No.",
+        "e-Invoice - Ack Date",
+        "e-Invoice - IRN",
+        "e-Way Bill No.",
+        "e-Way Bill Date",
+        "Order No(s)",
+        "Order - Date",
+        "Delivery Note No./Receipt Note No./Challan No./Tracking No.",
+        "Cost Allocation for - Cost Centre",
+        "Cost Allocation for - Amount",
+        "Discount Amount"
+      ],
+      "appendable_columns_rule": "The Read Me instructs: 'Add new columns, if needed. Ensure to enter Column Headers exactly as mentioned under the List of Fields of the Read Me worksheet.' The exporter only appends columns whose header is present verbatim in this template's Read Me field list (validated at runtime against catalog.generated.json). Appended columns are added after the last supplied column; supplied columns are never reordered, renamed or removed.",
+      "date_columns": ["Voucher Date", "Reference Date", "Original Invoice - Date", "Supplier's Debit/Credit Note - Date", "e-Invoice - Ack Date", "e-Way Bill Date", "Order - Date"],
+      "date_number_format": "d-mmm-yy",
+      "amount_number_format": "0.00",
+      "quantity_number_format": "0.###",
+      "change_mode_values": {
+        "with_inventory": "Item Invoice",
+        "without_inventory": "Accounting Invoice"
+      },
+      "adapters": [
+        {
+          "id": "sales_with_inventory",
+          "voucher_category": "sales",
+          "default_voucher_type_name": "Sales",
+          "change_mode": "Item Invoice",
+          "requires_inventory": true,
+          "entries": [
+            {"role": "party", "dr_cr": "Dr", "amount": "grand_total"},
+            {"role": "sales_ledger", "dr_cr": "Cr", "amount": "sum(item taxable values for this ledger)", "items": true},
+            {"role": "charges", "dr_cr": "Cr", "amount": "freight/packing/other charges"},
+            {"role": "output_tax", "dr_cr": "Cr", "amount": "CGST, SGST/UTGST, IGST, Cess per mapped ledger"},
+            {"role": "discount", "dr_cr": "Dr", "amount": "invoice-level discount, if posted to a separate ledger"},
+            {"role": "round_off", "dr_cr": "sign-dependent", "amount": "|round_off|; Cr when positive, Dr when negative"}
+          ]
+        },
+        {
+          "id": "sales_without_inventory",
+          "voucher_category": "sales",
+          "default_voucher_type_name": "Sales",
+          "change_mode": "Accounting Invoice",
+          "requires_inventory": false,
+          "entries": [
+            {"role": "party", "dr_cr": "Dr", "amount": "grand_total"},
+            {"role": "sales_ledger", "dr_cr": "Cr", "amount": "taxable value per ledger"},
+            {"role": "charges", "dr_cr": "Cr"},
+            {"role": "output_tax", "dr_cr": "Cr"},
+            {"role": "discount", "dr_cr": "Dr"},
+            {"role": "round_off", "dr_cr": "sign-dependent"}
+          ]
+        },
+        {
+          "id": "purchase_with_inventory",
+          "voucher_category": "purchase",
+          "default_voucher_type_name": "Purchase",
+          "change_mode": "Item Invoice",
+          "requires_inventory": true,
+          "supplier_invoice_number_column": "Reference No.",
+          "supplier_invoice_date_column": "Reference Date",
+          "entries": [
+            {"role": "party", "dr_cr": "Cr", "amount": "grand_total"},
+            {"role": "purchase_ledger", "dr_cr": "Dr", "items": true},
+            {"role": "charges", "dr_cr": "Dr"},
+            {"role": "input_tax", "dr_cr": "Dr"},
+            {"role": "discount", "dr_cr": "Cr"},
+            {"role": "round_off", "dr_cr": "sign-dependent", "amount": "Dr when positive, Cr when negative"}
+          ]
+        },
+        {
+          "id": "purchase_without_inventory",
+          "voucher_category": "purchase",
+          "default_voucher_type_name": "Purchase",
+          "change_mode": "Accounting Invoice",
+          "requires_inventory": false,
+          "supplier_invoice_number_column": "Reference No.",
+          "supplier_invoice_date_column": "Reference Date",
+          "entries": [
+            {"role": "party", "dr_cr": "Cr"},
+            {"role": "purchase_ledger", "dr_cr": "Dr"},
+            {"role": "charges", "dr_cr": "Dr"},
+            {"role": "input_tax", "dr_cr": "Dr"},
+            {"role": "discount", "dr_cr": "Cr"},
+            {"role": "round_off", "dr_cr": "sign-dependent"}
+          ]
+        },
+        {
+          "id": "credit_note",
+          "voucher_category": "credit_note",
+          "default_voucher_type_name": "Credit Note",
+          "change_mode": "Item Invoice | Accounting Invoice",
+          "description": "Credit note issued by the accounting company to its customer (sales return / post-sale reduction). Mirror of sales.",
+          "entries": [
+            {"role": "party", "dr_cr": "Cr"},
+            {"role": "sales_ledger", "dr_cr": "Dr"},
+            {"role": "output_tax", "dr_cr": "Dr"},
+            {"role": "round_off", "dr_cr": "sign-dependent"}
+          ],
+          "extra_columns": ["Original Invoice No.", "Original Invoice - Date", "Reason for Issuing Note"]
+        },
+        {
+          "id": "debit_note",
+          "voucher_category": "debit_note",
+          "default_voucher_type_name": "Debit Note",
+          "change_mode": "Item Invoice | Accounting Invoice",
+          "description": "Debit note issued by the accounting company to its supplier (purchase return / post-purchase reduction), or a supplier's credit note recorded as a debit note where the firm's policy says so. Mirror of purchase.",
+          "entries": [
+            {"role": "party", "dr_cr": "Dr"},
+            {"role": "purchase_ledger", "dr_cr": "Cr"},
+            {"role": "input_tax", "dr_cr": "Cr"},
+            {"role": "round_off", "dr_cr": "sign-dependent"}
+          ],
+          "extra_columns": ["Original Invoice No.", "Original Invoice - Date", "Supplier's Debit/Credit Note No.", "Supplier's Debit/Credit Note - Date"]
+        }
+      ],
+      "requires_supplementary_mapping_file": false,
+      "dependencies": [
+        "All ledgers (party, sales/purchase, GST duty, round-off, freight, discount) must already exist in the target TallyPrime company with exactly the names written to the workbook.",
+        "Stock items and units of measure must already exist when 'Item Invoice' mode is used.",
+        "Voucher types named in 'Voucher Type Name' must exist (default TallyPrime names are Sales, Purchase, Credit Note, Debit Note).",
+        "Bill allocation columns are only meaningful when the party ledger has 'Maintain balances bill-by-bill' enabled in Tally."
+      ]
+    },
+    {
+      "id": "inventory_vouchers",
+      "file": "InventoryVouchers.xlsx",
+      "template_version": "sha256:243d4c11fe2ee8f74ea28180a8d0a03b694184ad2575215294eb7e1f60fc5cd5",
+      "data_sheet": "Inventory Voucher",
+      "readme_sheet": "Inventory Voucher (Read Me)",
+      "header_row": 1,
+      "data_start_row": 2,
+      "purpose": "Inventory vouchers such as Delivery Note, Receipt Note, Rejections In/Out, Stock Journal, Physical Stock and Material In/Out.",
+      "export_supported": false,
+      "verification_status": "catalogued_only",
+      "reason_not_exported": "Invoices are not inventory vouchers. Delivery challans are identified as non-voucher documents. An adapter can be added later; no export is generated from this template in this release.",
+      "base_columns_exact": ["Voucher Date", "Voucher Type Name", "Voucher Number", "Buyer/Supplier - Address", "Buyer/Supplier - Pincode", "Ledger Name", "Ledger Amount", "Ledger Amount Dr/Cr", "Item Name", "Billed Quantity", "Item Rate", "Item Rate per", "Item Amount"],
+      "mandatory_columns": ["Voucher Date", "Voucher Type Name", "Ledger Name", "Ledger Amount"]
+    },
+    {
+      "id": "order_vouchers",
+      "file": "OrderVouchers.xlsx",
+      "template_version": "sha256:d47b5e00da0088c00a26b0bfa2ef7b6b3ecbd3812014acfc9a9c88e94d47cf20",
+      "data_sheet": "Order Voucher",
+      "readme_sheet": "Order Voucher (Read Me)",
+      "header_row": 1,
+      "data_start_row": 2,
+      "purpose": "Sales Order and Purchase Order vouchers (and job work orders).",
+      "export_supported": false,
+      "verification_status": "catalogued_only",
+      "reason_not_exported": "Purchase orders and sales orders are non-accounting documents. They are identified and kept out of voucher exports. Order export is not offered in this release.",
+      "base_columns_exact": ["Voucher Date", "Voucher Type Name", "Voucher Number", "Order No.", "Buyer/Supplier - Address", "Buyer/Supplier - Pincode", "Ledger Name", "Ledger Amount", "Ledger Amount Dr/Cr", "Item Name", "Billed Quantity", "Item Rate", "Item Rate per", "Item Amount", "Item Allocations - Order No.", "Item Allocations - Order Due on", "Accounting Allocation - Ledger", "Accounting Allocation - Amount"],
+      "mandatory_columns": ["Voucher Date", "Voucher Type Name"]
+    },
+    {
+      "id": "payroll_vouchers",
+      "file": "PayrollVouchers.xlsx",
+      "template_version": "sha256:ac5a14ef63ea66f1432b0c391f74e11b721e70df0f3b2d40579e03058fa1ae9f",
+      "data_sheet": "Payroll Voucher",
+      "readme_sheet": "Payroll Voucher (Read Me)",
+      "header_row": 1,
+      "data_start_row": 2,
+      "purpose": "Attendance and Payroll vouchers.",
+      "export_supported": false,
+      "verification_status": "out_of_scope",
+      "reason_not_exported": "Payroll data does not come from purchase or sales invoices.",
+      "base_columns_exact": ["Voucher Date", "Voucher Type Name", "Voucher Number", "Ledger Name", "Ledger Amount", "Ledger Amount Dr/Cr", "Category Name for Ledger", "Attendance - Employee Name", "Attendance/Production Type", "Attendance - Value", "Payroll - Employee Name", "Payroll - Amount", "Pay Head", "Pay Head - Amount", "Pay Head - Amount Dr/Cr"],
+      "mandatory_columns": ["Voucher Date", "Voucher Type Name"]
+    }
+  ],
+  "master_templates": {
+    "present": false,
+    "note": "No master (ledger, stock item, unit, party) templates were supplied in 'import templates'. The application therefore never generates master-import workbooks. Missing masters are reported as dependencies for the user to create in TallyPrime before importing vouchers."
+  }
+}

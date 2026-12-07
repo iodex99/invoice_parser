@@ -1,0 +1,77 @@
+# Tally field mapping
+
+How the internal invoice model (see `ACCOUNTING_DATA_MODEL.md`) becomes rows of the supplied `AccountingVouchers.xlsx` template. The implementation is `packages/template-engine/src/tally_templates/adapters/accounting.py`; the rules are also recorded in `registry/registry.json`.
+
+Legend for **Source**: **X** extracted from the invoice, **C** company configuration / ledger mapping, **D** derived during validation, **U** user decision.
+
+## Voucher-level columns (first row of each voucher only)
+
+| Template column | Sales | Purchase | Credit Note | Debit Note | Source |
+|---|---|---|---|---|---|
+| `Voucher Date` | invoice date | invoice date (or posting date if the company sets one) | note date | note date | X |
+| `Voucher Type Name` | company's sales voucher type (default `Sales`) | default `Purchase` | default `Credit Note` | default `Debit Note` | C |
+| `Voucher Number` | invoice number | blank (Tally auto-numbering) unless company sets "use supplier invoice number" | note number | note number or blank | X / C |
+| `Reference No.` † | PO / buyer reference if any | supplier invoice number | — | supplier credit-note number if any | X |
+| `Reference Date` † | — | supplier invoice date | — | — | X |
+| `Voucher Narration` † | generated: source file name is *not* written; narration is "Imported by Invoice Parser – <document id>" only if the company enables it | same | same | same | C |
+| `GST Registration` † | company's GST registration name in Tally for the matched GSTIN | same | same | same | C |
+| `Buyer/Supplier - Bill to/from` † | party ledger name | party ledger name | same | same | C |
+| `Buyer/Supplier - Mailing Name` † | buyer legal name | supplier legal name | | | X |
+| `Buyer/Supplier - Address` | buyer billing address, one line per row | supplier address | | | X |
+| `Buyer/Supplier - Pincode` | buyer pincode | supplier pincode | | | X |
+| `Buyer/Supplier - State` † | buyer state | supplier state | | | X / D (from GSTIN state code) |
+| `Buyer/Supplier - Country` † | `India` unless export | | | | X |
+| `Buyer/Supplier - GST Registration Type` † | `Regular` if GSTIN present, `Unregistered/Consumer` otherwise; `Composition` only from mapping | | | | D / C |
+| `Buyer/Supplier - GSTIN/UIN` † | buyer GSTIN | supplier GSTIN | | | X |
+| `Buyer/Supplier - Place of Supply` † | place of supply state | place of supply state | | | X / D |
+| `Change Mode ` | `Item Invoice` or `Accounting Invoice` | same | same | same | C (company inventory preference) |
+| `e-Invoice - IRN`, `e-Invoice - Ack No.`, `e-Invoice - Ack Date` † | when present on the invoice | — (not applicable to the recipient's books by default) | when present | — | X |
+| `e-Way Bill No.`, `e-Way Bill Date` † | when present | when present | | | X |
+| `Original Invoice No.`, `Original Invoice - Date` † | — | — | original invoice | original invoice | X |
+| `Reason for Issuing Note` † | — | — | when present | when present | X |
+
+† Appended column. Appended only if at least one voucher in the workbook uses it, and only with headers present verbatim in the template's Read Me field list.
+
+## Ledger-entry rows
+
+| Entry | Sales | Purchase | Credit Note | Debit Note | Amount |
+|---|---|---|---|---|---|
+| Party ledger | Dr | Cr | Cr | Dr | grand total (as printed on the invoice) |
+| Sales / purchase ledger, one row per mapped ledger | Cr | Dr | Dr | Cr | sum of taxable values of lines mapped to that ledger |
+| Freight, packing, other charges | Cr | Dr | Dr | Cr | charge amount |
+| Invoice-level discount (separate ledger, if mapped) | Dr | Cr | Cr | Dr | discount amount |
+| CGST / SGST / UTGST / IGST / Cess duty ledgers | Cr (output) | Dr (input) | Dr (output) | Cr (input) | tax amount per ledger |
+| TCS (seller collects) | Cr | Dr | | | amount |
+| Round off | Cr if +, Dr if − | Dr if +, Cr if − | Dr if +, Cr if − | Cr if +, Dr if − | absolute value |
+
+Before writing, the exporter checks that Σ Dr = Σ Cr to the paisa. A voucher that does not balance is excluded and explained in the exception report. It is never forced to balance.
+
+TDS deducted by the buyer is **not** posted in the purchase/sales voucher; under Indian practice it is booked at payment. A TDS amount printed on an invoice is kept in the data model and shown to the reviewer.
+
+## Inventory columns (`Change Mode` = `Item Invoice`)
+
+| Column | Value | Source |
+|---|---|---|
+| `Item Name` | mapped Tally stock item name | C (stock item mapping), U |
+| `Billed Quantity` | quantity | X |
+| `Item Rate` | rate per unit (before line discount) | X |
+| `Item Rate per` | Tally unit symbol mapped from the invoice UOM (e.g. `Nos`) | C |
+| `Item Amount` | line taxable value | X / D |
+| `Discount Amount` † | line discount, only if the company enables "line discounts in Tally" | X |
+
+The first item of each sales/purchase ledger shares that ledger's row, and further items for the same ledger go on item-only rows directly beneath it. This matches the official sample layout.
+
+## Bill allocations (optional, per company)
+
+| Column | Value |
+|---|---|
+| `Bill Type of Ref` † | `New Ref` |
+| `Bill Name` † | sales: invoice number; purchase: supplier invoice number |
+| `Bill Amount` † | grand total |
+| `Bill Amount - Dr/Cr` † | same side as the party ledger |
+
+Written on the party-ledger row only. Enabled per company ("party ledgers maintain bill-by-bill balances").
+
+## Grouping of export files
+
+One workbook per **company × GST registration × voucher category (sales/purchase/credit note/debit note) × change mode (item/accounting) × financial year**. The workbook name is `<Company>/<FY>/<Category>[ - <GSTIN>][ - Inventory].xlsx`, all packed into a ZIP with a `README.txt` that gives the import order and an optional `Exceptions.xlsx` report that is not a Tally import file.

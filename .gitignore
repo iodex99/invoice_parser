@@ -1,0 +1,49 @@
+# Python
+.venv/
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.coverage
+htmlcov/
+build/
+dist/
+*.egg-info/
+
+# Node
+node_modules/
+.next/
+out/
+apps/desktop/release/
+apps/desktop/dist/
+apps/desktop/dist-electron/
+*.tsbuildinfo
+
+# Local runtime data — never commit customer or test runtime data
+/data/
+/var/
+*.sqlite
+*.sqlite3
+*.db
+.env
+.env.*
+!.env.example
+
+# Secrets and keys
+*.pem
+*.key
+*.p12
+*.pfx
+secrets/
+
+# OS / editors
+.DS_Store
+Thumbs.db
+.idea/
+.vscode/*
+!.vscode/extensions.json
+
+# Generated test output
+tests/output/
+tests/synthetic-invoices/generated/
