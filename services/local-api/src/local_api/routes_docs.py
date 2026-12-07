@@ -23,6 +23,7 @@ from .db import Batch, Company, Document, Export, Job, LearningRule, new_id, utc
 from .deps import (
     CanApprove,
     CanExport,
+    CanManageSettings,
     CanReview,
     CanUpload,
     CanView,
@@ -45,6 +46,7 @@ from .processing import (
     safe_display_name,
     store_upload,
 )
+from .retention import DeletionError, delete_document, delete_export
 from .routes_auth import Strict
 
 router = APIRouter(prefix="/api")
@@ -595,6 +597,33 @@ def retry(doc_id: str, body: RetryIn, p: CanUpload, db: DbDep, state: StateDep) 
     return doc_summary(d)
 
 
+@router.delete("/documents/{doc_id}")
+def delete_doc(
+    doc_id: str,
+    p: CanManageSettings,
+    db: DbDep,
+    state: StateDep,
+    version: Annotated[int, Query()],
+    reason: Annotated[str, Query(min_length=3, max_length=500)],
+) -> dict[str, Any]:
+    """Firm Admin only: delete a document and, if no other document uses it, its stored file. Allowed in any state
+    except while it is being processed, and also when the licence has lapsed. The audit log records the deletion,
+    not the contents."""
+    d = _doc(db, doc_id)
+    _check_version(d, version)
+    _check_lock(d, p.user.id)
+    try:
+        removed = delete_document(db, state.settings, d, user=p.user, reason=reason, action="document.deleted")
+    except DeletionError as e:
+        raise api_error(status.HTTP_409_CONFLICT, "invalid_state", str(e)) from e
+    try:
+        db.commit()
+    except StaleDataError as e:
+        db.rollback()
+        raise api_error(status.HTTP_409_CONFLICT, "stale", "Something changed meanwhile. Try again.") from e
+    return {"deleted": doc_id, **removed}
+
+
 # ------------------------------------------------------------------------------------------ exports
 class ExportIn(Strict):
     date_from: date | None = None
@@ -727,6 +756,23 @@ def download_export(export_id: str, p: CanExport, db: DbDep, state: StateDep) ->
     c = db.get(Company, e.company_id)
     safe = "".join(ch if ch.isalnum() else "_" for ch in (c.name if c else "export"))[:60]
     return FileResponse(path, media_type="application/zip", filename=f"Tally_{safe}_{e.created_at:%Y%m%d_%H%M}.zip")
+
+
+@router.delete("/exports/{export_id}")
+def delete_export_package(
+    export_id: str,
+    p: CanManageSettings,
+    db: DbDep,
+    state: StateDep,
+    reason: Annotated[str, Query(min_length=3, max_length=500)],
+) -> dict[str, Any]:
+    """Firm Admin only: delete the server's copy of an export package. Its documents stay marked as exported."""
+    e = db.get(Export, export_id)
+    if e is None:
+        raise api_error(status.HTTP_404_NOT_FOUND, "not_found", "Export not found.")
+    removed = delete_export(db, state.settings, e, user=p.user, reason=reason, action="export.deleted")
+    db.commit()
+    return {"deleted": export_id, "file": int(removed)}
 
 
 # ------------------------------------------------------------------------------------------ learned rules

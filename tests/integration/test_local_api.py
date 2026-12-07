@@ -421,6 +421,11 @@ def test_read_only_without_licence(tmp_path: Path, license_kit: Any) -> None:
         assert r.status_code == 403 and r.json()["detail"]["code"] == "read_only"
         assert c.get("/api/companies", headers=auth(admin)).status_code == 200  # reading still works
         assert c.post("/api/backups", headers=auth(admin)).status_code == 201  # data is never held hostage
+        # erasure is never licence-gated (404: no such document, not 403 read_only); editing still is
+        r = c.delete("/api/documents/nope", headers=auth(admin), params={"version": 1, "reason": "client asked"})
+        assert r.status_code == 404
+        r = c.patch("/api/documents/nope", headers=auth(admin), json={"version": 1, "changes": {}})
+        assert r.status_code == 403 and r.json()["detail"]["code"] == "read_only"
         # a licence for another installation is refused
         r = c.post("/api/license/import", headers=auth(admin), json={"token": license_kit.issue("inst_" + "0" * 32)})
         assert r.status_code == 422
@@ -506,3 +511,81 @@ def test_learning_from_corrections(client: TestClient, synth: ModuleType, tmp_pa
     assert third["extraction"]["buyer"]["legal_name"]["value"] == original
     actions = {a["action"] for a in client.get("/api/audit", headers=auth(admin)).json()}
     assert {"learning.rule_learned", "learning.rule_deactivated"} <= actions
+
+
+# ------------------------------------------------------------------------------------------ deletion and retention
+def test_delete_document_and_retention(client: TestClient, synth: ModuleType, tmp_path: Path) -> None:
+    from datetime import timedelta
+
+    from local_api.db import Document, utcnow
+    from local_api.retention import apply_retention
+
+    admin = setup_admin(client)
+    company = _company(client, admin, synth)
+    pdfs = _invoices(synth, tmp_path, 2)
+    batch = client.post(f"/api/companies/{company['id']}/batches", headers=auth(admin), json={"name": "Del"}).json()
+    files = [("files", (p.name, p.read_bytes(), "application/pdf")) for p in pdfs]
+    files.append(("files", ("copy.pdf", pdfs[0].read_bytes(), "application/pdf")))  # shares the stored file
+    client.post(f"/api/batches/{batch['id']}/files", headers=auth(admin), files=files)
+    drain(client)
+    docs = client.get("/api/documents", headers=auth(admin), params={"batch_id": batch["id"]}).json()["items"]
+    by_name = {d["original_name"]: d for d in docs}
+    first, copy, other = by_name[pdfs[0].name], by_name["copy.pdf"], by_name[pdfs[1].name]
+    st = client.app_state  # type: ignore[attr-defined]
+    with st.sessionmaker() as db:
+        stored = {d.id: Path(d.stored_path) for d in db.query(Document)}
+    assert client.get(f"/api/documents/{first['id']}/pages/0", headers=auth(admin)).status_code == 200
+
+    # a standard user cannot delete; a stale version is refused; a reason is required
+    client.post(
+        "/api/users",
+        headers=auth(admin),
+        json={"username": "meera", "display_name": "Meera", "role": "reviewer", "password": "Temp-Pass-991"},
+    )
+    rv = client.post("/api/auth/login", json={"username": "meera", "password": "Temp-Pass-991"}).json()["token"]
+    client.post(
+        "/api/auth/change-password",
+        headers=auth(rv),
+        json={"current_password": "Temp-Pass-991", "new_password": "Kite-Run-Pass-7"},
+    )
+    url = f"/api/documents/{first['id']}"
+    r = client.delete(url, headers=auth(rv), params={"version": first["version"], "reason": "client asked"})
+    assert r.status_code == 403 and r.json()["detail"]["code"] == "forbidden", r.text
+    r = client.delete(url, headers=auth(admin), params={"version": first["version"] - 1, "reason": "client asked"})
+    assert r.status_code == 409
+    assert client.delete(url, headers=auth(admin), params={"version": first["version"]}).status_code == 422
+
+    # the stored file is shared with the copy, so it stays; the record goes
+    r = client.delete(url, headers=auth(admin), params={"version": first["version"], "reason": "client asked"})
+    assert r.status_code == 200, r.text
+    assert r.json()["file"] == 0
+    assert stored[first["id"]].exists()
+    assert client.get(url, headers=auth(admin)).status_code == 404
+    # deleting the last user of the file removes it, and its cached pages
+    r = client.delete(
+        f"/api/documents/{copy['id']}", headers=auth(admin), params={"version": copy["version"], "reason": "dup"}
+    )
+    assert r.status_code == 200 and r.json()["file"] == 1 and r.json()["cached_pages"] >= 1
+    assert not stored[copy["id"]].exists()
+
+    events = [a for a in client.get("/api/audit", headers=auth(admin)).json() if a["action"] == "document.deleted"]
+    assert len(events) == 2 and events[0]["details"]["reason"] in {"client asked", "dup"}
+    assert pdfs[0].name not in json.dumps(events)  # the audit keeps no document contents or names
+    assert client.get("/api/audit/verify", headers=auth(admin)).json()["intact"] is True
+
+    # retention: only finished documents older than the cut-off are deleted
+    r = client.post(
+        f"/api/documents/{other['id']}/reject",
+        headers=auth(admin),
+        json={"version": client.get(f"/api/documents/{other['id']}", headers=auth(admin)).json()["version"]},
+    )
+    assert r.status_code == 200, r.text
+    with st.sessionmaker() as db:
+        assert apply_retention(db, st.settings, 30) == {"documents": 0, "exports": 0}
+        d = db.get(Document, other["id"])
+        assert d is not None
+        d.updated_at = utcnow() - timedelta(days=31)
+        db.commit()
+        assert apply_retention(db, st.settings, 30) == {"documents": 1, "exports": 0}
+    assert not stored[other["id"]].exists()
+    assert client.get("/api/privacy", headers=auth(admin)).json()["retention"]["days"] == 0

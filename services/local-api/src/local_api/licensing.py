@@ -20,6 +20,8 @@ _READ_ONLY_ALLOWED = re.compile(
     r"^/api/(setup|auth/.*|license(/.*)?|updates/check|users(/.*)?|backups|companies/[^/]+/exports"
     r"|documents/[^/]+/lock)$"
 )
+# Deleting the firm's own documents and export packages is also always allowed (erasure is never licence-gated).
+_READ_ONLY_DELETE_ALLOWED = re.compile(r"^/api/(documents|exports)/[^/]+$")
 _MUTATING = {"POST", "PUT", "PATCH", "DELETE"}
 
 
@@ -55,7 +57,11 @@ class LicenseGate:
             return st
 
     def blocks(self, method: str, path: str) -> bool:
-        return method in _MUTATING and not _READ_ONLY_ALLOWED.match(path) and self.status().read_only
+        if method not in _MUTATING or _READ_ONLY_ALLOWED.match(path):
+            return False
+        if method == "DELETE" and _READ_ONLY_DELETE_ALLOWED.match(path):
+            return False
+        return self.status().read_only
 
     def import_token(self, token: str) -> Status:
         """Offline activation: a licence file obtained from the Off Manual portal on another computer."""

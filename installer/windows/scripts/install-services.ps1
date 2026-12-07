@@ -47,6 +47,8 @@ if (-not (Test-Path $envFile)) {
   if ($DatabaseUrl) { $lines += "IP_DATABASE_URL=$DatabaseUrl" }
   if ($Workers -gt 0) { $lines += "IP_WORKERS=$Workers" }
   if ($LicenseServerUrl) { $lines += "IP_LICENSE_SERVER_URL=$LicenseServerUrl" }
+  $lines += "# Days after which exported/rejected/duplicate/excluded documents and export packages are deleted (0 = keep)."
+  $lines += "IP_RETENTION_DAYS=0"
   Set-Content -Path $envFile -Value $lines -Encoding UTF8
 }
 

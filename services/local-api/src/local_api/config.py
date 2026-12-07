@@ -32,11 +32,14 @@ class Settings(BaseModel):
     allowed_hosts: list[str] = Field(default_factory=lambda: ["127.0.0.1", "localhost"])
     auto_backup_hours: int = 24  # 0 disables automatic backups
     auto_backup_keep: int = 14
-    license_server_url: str | None = None
+    # 0 keeps everything. Otherwise documents that are exported, rejected, duplicate or excluded, and export
+    # packages, are deleted this many days after their last change (see retention.py).
+    retention_days: int = 0
+    license_server_url: str | None = None  # the only outbound endpoint; see docs/NETWORK_ENDPOINTS.md
     enforce_license: bool = True
     license_keyring_path: str | None = None  # default: the keyring shipped inside the license agent package
     license_allow_test_keys: bool = False
-    license_agent_inprocess: bool = False  # True only for development / single-PC installs without the agent service  # the only outbound endpoint; see docs/NETWORK_ENDPOINTS.md
+    license_agent_inprocess: bool = False  # True only for development / single-PC installs without the agent service
 
     @property
     def db_url(self) -> str:
@@ -108,6 +111,8 @@ def settings_from_env() -> Settings:
         kwargs["license_keyring_path"] = env["IP_LICENSE_KEYRING"]
     kwargs["license_allow_test_keys"] = env.get("IP_LICENSE_ALLOW_TEST_KEYS") == "1"
     kwargs["license_agent_inprocess"] = env.get("IP_LICENSE_AGENT_INPROCESS") == "1"
+    if env.get("IP_RETENTION_DAYS"):
+        kwargs["retention_days"] = max(0, int(env["IP_RETENTION_DAYS"]))
     if env.get("IP_RUN_WORKER") == "0":
         kwargs["run_worker"] = False
     return Settings(**kwargs)  # type: ignore[arg-type]

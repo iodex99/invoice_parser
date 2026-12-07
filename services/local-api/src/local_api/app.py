@@ -19,6 +19,7 @@ from .config import Settings, get_settings
 from .db import User, make_engine, make_sessionmaker
 from .deps import AppState, DbDep
 from .licensing import LicenseGate
+from .retention import RetentionScheduler
 from .routes_admin import router as admin_router
 from .routes_auth import router as auth_router
 from .routes_docs import router as docs_router
@@ -55,6 +56,7 @@ def create_app(settings: Settings | None = None, *, ocr_engine: Any = None, migr
         if settings.run_worker and settings.auto_backup_hours > 0
         else None
     )
+    retention = RetentionScheduler(settings, maker) if settings.run_worker and settings.retention_days > 0 else None
 
     @asynccontextmanager
     async def lifespan(_: FastAPI) -> AsyncIterator[None]:
@@ -62,7 +64,11 @@ def create_app(settings: Settings | None = None, *, ocr_engine: Any = None, migr
             pool.start()
         if backups:
             backups.start()
+        if retention:
+            retention.start()
         yield
+        if retention:
+            retention.stop()
         if backups:
             backups.stop()
         if pool:

@@ -35,6 +35,10 @@ All notable changes. Versions follow semantic versioning. Dates are IST.
   original reading gets the corrected value, marked `learned` with the rule id, and keeps its own reading as
   evidence. Rules are versioned, audited and can be switched off. A rule never overrides a different reading or
   a reviewer's value.
+- **Deletion and retention:** Firm Admins can delete a document (record, extracted data, cached pages and the
+  stored file once unused) or an export package, with a reason; this works even when the licence has lapsed.
+  Optional `IP_RETENTION_DAYS` deletes finished documents and export packages after the set period. Deletions
+  are audited without contents.
 - **Standalone OCR worker service** for network isolation.
 - **Windows packaging:** PyInstaller bundle; WinSW services under virtual accounts with ACLs and firewall rules;
   NSIS installer with upgrade, backup and rollback.
@@ -50,5 +54,4 @@ All notable changes. Versions follow semantic versioning. Dates are IST.
 - Import of generated files into TallyPrime has not been verified. This is a manual release step.
 - Backups are not encrypted by the app. Store them on encrypted media.
 - Learned rules cover party fields and item HSN/unit only. Ledger and voucher-type mappings stay per company.
-- Per-document deletion and retention policies are not yet implemented.
 - Production licence signing key, code-signing certificate and EULA text must come from Off Manual.

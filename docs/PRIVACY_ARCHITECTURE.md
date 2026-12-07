@@ -33,10 +33,19 @@ The firm is the data controller for its clients' data. Within the app it can:
 
 * export any approved data;
 * back up and restore everything;
+* delete a single document (Firm Admin, with a reason). This removes its record, extracted data and cached page
+  images, and the stored file once no other document uses it. It works even when the licence has lapsed;
+* delete the server's copy of an export package;
+* set a retention period (`IP_RETENTION_DAYS` in `service.env`; 0, the default, keeps everything). Exported,
+  rejected, duplicate and excluded documents, and export packages, are then deleted that many days after their
+  last change. Documents still in review or approved but not exported are never deleted automatically;
 * delete everything at uninstall (asked explicitly; the default keeps data).
 
-Per-document deletion and retention policies are planned (see the CHANGELOG). Until they exist, firms should
-handle retention through backups and documented procedures.
+Every deletion is in the audit log: who, when, which record and why. The log keeps none of the contents.
+
+Limits: backups made before a deletion still hold the document until they are pruned (the last 14 automatic
+backups are kept by default), and copies outside the app, such as files already imported into Tally or saved
+elsewhere, are the firm's to handle.
 
 ## Verification a firm can do itself
 

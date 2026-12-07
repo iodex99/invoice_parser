@@ -439,4 +439,15 @@ def privacy(p: CanView, state: StateDep) -> dict[str, Any]:
         ],
         "telemetry": "None. There is no analytics, crash upload or remote access.",
         "ai_services": "None. No cloud AI or OCR service is used.",
+        "retention": {
+            "days": s.retention_days,
+            "policy": (
+                f"Exported, rejected, duplicate and excluded documents, and export packages, are deleted "
+                f"{s.retention_days} days after their last change."
+                if s.retention_days
+                else "Documents are kept until a Firm Admin deletes them."
+            ),
+            "backups": f"Automatic backups keep the last {s.auto_backup_keep}; deleted documents leave the backups "
+            "as old ones are pruned.",
+        },
     }
