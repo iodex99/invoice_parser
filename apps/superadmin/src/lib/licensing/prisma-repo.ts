@@ -44,32 +44,37 @@ export class PrismaLicensingRepo implements LicensingRepo {
 
   async bindInstallation(licenseId: string, installationId: string, appVersion: string, now: Date): Promise<"ok" | "conflict"> {
     try {
-      return await this.db.$transaction(
-        async (tx) => {
-          const current = await tx.installation.findUnique({ where: { licenseKeyId: licenseId } });
-          if (current && current.installationId !== installationId) return "conflict" as const;
-          await tx.installation.upsert({
-            where: { installationId },
-            create: { installationId, licenseKeyId: licenseId, appVersion, lastSeenAt: now },
-            update: { licenseKeyId: licenseId, appVersion, lastSeenAt: now },
-          });
-          return "ok" as const;
-        },
-        { isolationLevel: Prisma.TransactionIsolationLevel.Serializable },
-      );
+      return await this.db.$transaction(async (tx) => {
+        // Lock the licence row first: concurrent activations of one key apply one after the other, so the later one
+        // sees the earlier binding (same installation: idempotent re-activation; another installation: conflict)
+        // instead of failing with a serialization error and being reported as "already bound".
+        await tx.$queryRaw`SELECT "id" FROM "LicenseKey" WHERE "id" = ${licenseId} FOR UPDATE`;
+        const current = await tx.installation.findUnique({ where: { licenseKeyId: licenseId } });
+        if (current && current.installationId !== installationId) return "conflict" as const;
+        await tx.installation.upsert({
+          where: { installationId },
+          create: { installationId, licenseKeyId: licenseId, appVersion, lastSeenAt: now },
+          update: { licenseKeyId: licenseId, appVersion, lastSeenAt: now },
+        });
+        return "ok" as const;
+      });
     } catch (e) {
-      // A concurrent activation won the unique(licenseKeyId) race, or serialization failed.
+      // Defensive: a unique(licenseKeyId) or unique(installationId) race that the row lock does not cover.
       if (e instanceof Prisma.PrismaClientKnownRequestError && (e.code === "P2002" || e.code === "P2034")) return "conflict";
       throw e;
     }
   }
 
   async recordRefresh(installationId: string, appVersion: string, seatsInUse: number, now: Date): Promise<void> {
-    const inst = await this.db.installation.findUnique({ where: { installationId } });
-    if (!inst) return;
-    await this.db.installation.update({
+    const r = await this.db.installation.updateMany({
       where: { installationId },
-      data: { appVersion, lastSeenAt: now, seatsInUsePeak: seatsInUse, seatsInUseMax: Math.max(inst.seatsInUseMax, seatsInUse) },
+      data: { appVersion, lastSeenAt: now, seatsInUsePeak: seatsInUse },
+    });
+    if (r.count === 0) return;
+    // A conditional update rather than read-then-write, so concurrent refreshes cannot lower the highest peak.
+    await this.db.installation.updateMany({
+      where: { installationId, seatsInUseMax: { lt: seatsInUse } },
+      data: { seatsInUseMax: seatsInUse },
     });
   }
 

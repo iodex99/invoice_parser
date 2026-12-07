@@ -34,7 +34,7 @@ The initial migration (`prisma/migrations/20261207000000_init`) was generated fr
 `prisma migrate diff --from-empty`. After a schema change, run `pnpm prisma:migrate --name <change>` against a
 development database and commit the new folder. CI applies the migrations to PostgreSQL 16, checks that the
 result matches `schema.prisma` exactly, and runs the database tests in `tests/db` (webhook idempotency,
-concurrent deliveries, invoice numbering). Locally, set `TEST_DATABASE_URL` to a disposable database to run
+concurrent deliveries, invoice numbering, licence activation/refresh and concurrent activations). Locally, set `TEST_DATABASE_URL` to a disposable database to run
 them; they empty the tables they use.
 
 ### First admin user

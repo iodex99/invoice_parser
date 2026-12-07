@@ -136,6 +136,6 @@ jobs:
       - name: Migrations match schema.prisma (no drift)
         working-directory: apps/superadmin
         run: pnpm exec prisma migrate diff --from-url "$DATABASE_URL" --to-schema-datamodel prisma/schema.prisma --exit-code
-      - name: Database tests (webhook idempotency, invoice numbering, concurrency)
+      - name: Database tests (webhooks, invoice numbering, licence activation and refresh, concurrency)
         working-directory: apps/superadmin
         run: pnpm exec vitest run tests/db
