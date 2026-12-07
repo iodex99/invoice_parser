@@ -129,8 +129,51 @@ def find_document_quad(gray: np.ndarray) -> list[tuple[int, int]] | None:
         approx = cv2.approxPolyDP(c, 0.02 * peri, True)
         a = cv2.contourArea(approx)
         if len(approx) == 4 and 0.35 * area < a < 0.97 * area and _surroundings_differ(small, approx):
-            return [(int(p[0][0] / small_scale), int(p[0][1] / small_scale)) for p in approx]
+            quad = _extend_over_bands(small, _order_quad([(int(p[0][0]), int(p[0][1])) for p in approx]))
+            return [(int(x / small_scale), int(y / small_scale)) for x, y in quad]
     return None
+
+
+def _has_light_marks(small: np.ndarray, poly: np.ndarray) -> bool:
+    """White letters on a dark ground inside the polygon (a header band), as opposed to a plain desk."""
+    mask = np.zeros(small.shape[:2], np.uint8)
+    cv2.fillConvexPoly(mask, poly.astype(np.int32), 255)
+    px = small[mask > 0]
+    if px.size < 50:
+        return False
+    med = float(np.median(px))
+    return med < 150 and float(np.mean(px > med + 60)) >= 0.015
+
+
+def _extend_over_bands(small: np.ndarray, quad: np.ndarray) -> np.ndarray:
+    """A dark header or footer band at the page edge blends into the desk, so the outline found stops at the band and
+    the warp would crop it off. Walk outwards from each of those edges in thin strips and move the edge past the last
+    strip holding white text; a desk has none, and blank lines inside a band are bridged."""
+    h, w = small.shape[:2]
+    q = quad.astype(np.float32).copy()  # tl, tr, br, bl
+    for a, b, c, d in ((0, 1, 3, 2), (3, 2, 0, 1)):  # top edge (away from the bottom), bottom edge (away from the top)
+        da, db = q[a] - q[c], q[b] - q[d]
+        ua = da / max(1e-6, float(np.linalg.norm(da))) * 0.01 * h
+        ub = db / max(1e-6, float(np.linalg.norm(db))) * 0.01 * h
+        last, empty = 0, 0
+        for k in range(1, 40):
+            pa0, pb0, pa1, pb1 = q[a] + ua * (k - 1), q[b] + ub * (k - 1), q[a] + ua * k, q[b] + ub * k
+            if not all(0 <= pt[0] < w and 0 <= pt[1] < h for pt in (pa1, pb1)):
+                break
+            if _has_light_marks(small, np.array([pa0, pb0, pb1, pa1])):
+                last, empty = k, 0
+            else:
+                empty += 1
+                if empty >= 6:
+                    break
+        if last:
+            k = min(last + 1, 39)
+            na, nb = q[a] + ua * k, q[b] + ub * k
+            if all(0 <= pt[0] < w and 0 <= pt[1] < h for pt in (na, nb)):
+                q[a], q[b] = na, nb
+            else:
+                q[a], q[b] = q[a] + ua * last, q[b] + ub * last
+    return q
 
 
 def _surroundings_differ(small: np.ndarray, quad: np.ndarray) -> bool:
