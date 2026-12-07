@@ -143,8 +143,8 @@ def list_backups(settings: Settings) -> list[BackupInfo]:
             with zipfile.ZipFile(p) as zf:
                 m = json.loads(zf.read("manifest.json"))
             out.append(BackupInfo(p, m["created_at"], p.stat().st_size, len(m["files"]), m.get("schema_revision")))
-        except (zipfile.BadZipFile, KeyError, json.JSONDecodeError):
-            continue
+        except (zipfile.BadZipFile, KeyError, json.JSONDecodeError, TypeError, AttributeError, OSError):
+            continue  # not one of ours, or damaged: never let it break the list (or the dashboard)
     return out
 
 
@@ -168,7 +168,9 @@ def verify_backup(path: Path) -> dict[str, Any]:
             manifest: dict[str, Any] = json.loads(zf.read("manifest.json"))
         except (KeyError, json.JSONDecodeError) as e:
             raise BackupError("The backup has no valid manifest.") from e
-        if manifest.get("format") != FORMAT:
+        if not isinstance(manifest, dict) or not isinstance(manifest.get("files"), dict):
+            raise BackupError("The backup has no valid manifest.")
+        if manifest.get("format") != FORMAT or manifest.get("database") not in ("sqlite", "postgresql"):
             raise BackupError("Unsupported backup format.")
         names = set(zf.namelist()) - {"manifest.json"}
         if names != set(manifest["files"]):

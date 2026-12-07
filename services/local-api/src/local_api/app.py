@@ -7,10 +7,12 @@ from collections.abc import AsyncIterator, Awaitable, Callable
 from contextlib import asynccontextmanager
 from typing import Any
 
-from fastapi import FastAPI, Request, Response
+from fastapi import FastAPI, HTTPException, Request, Response
+from fastapi.exception_handlers import http_exception_handler
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
 from sqlalchemy import func, select
+from starlette.exceptions import HTTPException as StarletteHTTPException
 from starlette.middleware.trustedhost import TrustedHostMiddleware
 
 from . import __version__
@@ -37,6 +39,8 @@ _SECURITY_HEADERS = {
     "Content-Security-Policy": "default-src 'none'; frame-ancestors 'none'",
     "Cross-Origin-Resource-Policy": "same-origin",
 }
+# codes for errors raised by the framework itself (unknown route, wrong method, unreadable multipart body ...)
+_HTTP_CODES = {400: "bad_request", 404: "not_found", 405: "method_not_allowed", 413: "too_large"}
 
 
 def create_app(settings: Settings | None = None, *, ocr_engine: Any = None, migrate_schema: bool = True) -> FastAPI:
@@ -113,6 +117,17 @@ def create_app(settings: Settings | None = None, *, ocr_engine: Any = None, migr
             status_code=422,
             content={"detail": {"code": "invalid_request", "message": "Invalid request.", "errors": errors}},
         )
+
+    @app.exception_handler(StarletteHTTPException)
+    async def http_error(request: Request, exc: StarletteHTTPException) -> Response:
+        # Our own errors already carry {"code", "message"}; give the framework's plain-text ones the same shape.
+        if not isinstance(exc.detail, dict):
+            exc = HTTPException(
+                exc.status_code,
+                detail={"code": _HTTP_CODES.get(exc.status_code, "http_error"), "message": str(exc.detail)},
+                headers=exc.headers,
+            )
+        return await http_exception_handler(request, exc)
 
     @app.get("/api/health")
     def health(db: DbDep) -> dict[str, Any]:

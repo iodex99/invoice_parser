@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from datetime import timedelta
+from datetime import datetime, timedelta
 from typing import Any
 
 from fastapi import APIRouter, Request, status
@@ -25,10 +25,10 @@ from .security import (
     qr_png_data_url,
     session_expiry,
     token_hash,
+    totp_step,
     totp_uri,
     use_recovery_code,
     verify_password,
-    verify_totp,
 )
 
 router = APIRouter(prefix="/api")
@@ -141,6 +141,18 @@ def setup(body: SetupIn, db: DbDep, state: StateDep, request: Request) -> dict[s
 
 
 # ------------------------------------------------------------------------------------------ sign in
+def _refuse_if_locked(u: User, now: datetime) -> None:
+    locked = aware(u.locked_until)
+    if locked and locked > now:
+        burn_time()
+        minutes = max(1, int((locked - now).total_seconds() // 60) + 1)
+        raise api_error(
+            status.HTTP_423_LOCKED,
+            "account_locked",
+            f"Too many failed attempts. Try again in {minutes} minutes or ask a Firm Admin.",
+        )
+
+
 class LoginIn(Strict):
     username: str = Field(max_length=64)
     password: str = Field(max_length=256)
@@ -155,15 +167,7 @@ def login(body: LoginIn, db: DbDep, state: StateDep, request: Request) -> dict[s
         burn_time()  # same cost as a real check: no username discovery by timing
         raise generic
     now = utcnow()
-    locked = aware(u.locked_until)
-    if locked and locked > now:
-        burn_time()
-        minutes = max(1, int((locked - now).total_seconds() // 60) + 1)
-        raise api_error(
-            status.HTTP_423_LOCKED,
-            "account_locked",
-            f"Too many failed attempts. Try again in {minutes} minutes or ask a Firm Admin.",
-        )
+    _refuse_if_locked(u, now)
     if not verify_password(u.password_hash, body.password) or not u.active:
         if u.active:
             u.failed_attempts += 1
@@ -174,13 +178,16 @@ def login(body: LoginIn, db: DbDep, state: StateDep, request: Request) -> dict[s
             audit.record(db, "auth.login_failed", user=u, entity="user", entity_id=u.id)
         db.commit()
         raise generic
-    u.failed_attempts, u.locked_until = 0, None
+    u.locked_until = None
     if needs_rehash(u.password_hash):
         u.password_hash = hash_password(body.password)
     if u.totp_enabled:
+        # Failed attempts are cleared only after the second factor: otherwise someone who knows the password
+        # could sign in again and again and guess codes without ever being locked out.
         token = _start_session(db, state, u, request, kind="mfa")
         db.commit()
         return {"mfa_required": True, "mfa_token": token}
+    u.failed_attempts = 0
     token = _start_session(db, state, u, request)
     u.last_login_at = now
     audit.record(db, "auth.login", user=u, entity="user", entity_id=u.id)
@@ -199,8 +206,12 @@ def login_mfa(body: MfaIn, db: DbDep, state: StateDep, request: Request) -> dict
     if s is None:
         raise api_error(status.HTTP_401_UNAUTHORIZED, "mfa_expired", "Sign in again.")
     u = s.user
+    _refuse_if_locked(u, utcnow())  # a sign-in started before the lockout does not get around it
     secret = state.box.open(u.totp_secret_enc) if u.totp_secret_enc else None
-    ok = bool(secret and verify_totp(secret, body.code))
+    step = totp_step(secret, body.code, after=u.totp_last_step) if secret else None
+    ok = step is not None
+    if ok:
+        u.totp_last_step = step
     used_recovery = False
     if not ok:
         remaining = use_recovery_code(list(u.recovery_codes or []), body.code)
@@ -273,7 +284,7 @@ def totp_setup(p: PrincipalDep, db: DbDep, state: StateDep) -> dict[str, Any]:
     if p.user.totp_enabled:
         raise api_error(status.HTTP_409_CONFLICT, "totp_enabled", "Two-step sign-in is already on.")
     secret = new_totp_secret()
-    p.user.totp_secret_enc = state.box.seal(secret)
+    p.user.totp_secret_enc, p.user.totp_last_step = state.box.seal(secret), None
     db.commit()
     uri = totp_uri(secret, p.user.username)
     return {"secret": secret, "uri": uri, "qr_png": qr_png_data_url(uri)}
@@ -289,10 +300,11 @@ def totp_enable(body: CodeIn, p: PrincipalDep, db: DbDep, state: StateDep) -> di
     secret = state.box.open(u.totp_secret_enc) if u.totp_secret_enc else None
     if u.totp_enabled or not secret:
         raise api_error(status.HTTP_409_CONFLICT, "totp_not_pending", "Start two-step sign-in setup first.")
-    if not verify_totp(secret, body.code):
+    step = totp_step(secret, body.code, after=u.totp_last_step)
+    if step is None:
         raise api_error(422, "invalid_code", "That code is not valid.")
     plain, hashes = new_recovery_codes()
-    u.totp_enabled, u.recovery_codes = True, hashes
+    u.totp_enabled, u.recovery_codes, u.totp_last_step = True, hashes, step
     audit.record(db, "auth.totp_enabled", user=u, entity="user", entity_id=u.id)
     db.commit()
     return {"recovery_codes": plain}
@@ -307,6 +319,6 @@ def totp_disable(body: PasswordIn, p: PrincipalDep, db: DbDep) -> None:
     u = p.user
     if not verify_password(u.password_hash, body.password):
         raise api_error(status.HTTP_403_FORBIDDEN, "invalid_credentials", "The password is wrong.")
-    u.totp_enabled, u.totp_secret_enc, u.recovery_codes = False, None, []
+    u.totp_enabled, u.totp_secret_enc, u.recovery_codes, u.totp_last_step = False, None, [], None
     audit.record(db, "auth.totp_disabled", user=u, entity="user", entity_id=u.id)
     db.commit()

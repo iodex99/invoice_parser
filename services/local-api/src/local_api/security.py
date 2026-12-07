@@ -3,7 +3,9 @@
 from __future__ import annotations
 
 import hashlib
+import hmac
 import secrets
+import time
 from datetime import datetime, timedelta
 from enum import StrEnum
 from pathlib import Path
@@ -139,9 +141,22 @@ def qr_png_data_url(text: str, module_px: int = 6, quiet_modules: int = 4) -> st
     return "data:image/png;base64," + base64.b64encode(png.tobytes()).decode() if ok else None
 
 
-def verify_totp(secret: str, code: str) -> bool:
+def totp_step(secret: str, code: str, *, after: int | None = None) -> int | None:
+    """The time step (30 s) a valid code belongs to, allowing one step of clock skew either way, or None.
+    Steps at or before ``after`` (the last one used) are refused, so each code signs in once (RFC 6238 s5.2)."""
     code = code.strip().replace(" ", "")
-    return code.isdigit() and len(code) == 6 and pyotp.TOTP(secret).verify(code, valid_window=1)
+    if not (code.isdigit() and len(code) == 6):
+        return None
+    totp = pyotp.TOTP(secret)
+    now = totp.timecode(time.time())
+    for step in (now - 1, now, now + 1):
+        if (after is None or step > after) and hmac.compare_digest(totp.generate_otp(step), code):
+            return step
+    return None
+
+
+def verify_totp(secret: str, code: str) -> bool:
+    return totp_step(secret, code) is not None
 
 
 def new_recovery_codes(n: int = 10) -> tuple[list[str], list[str]]:

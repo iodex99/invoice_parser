@@ -133,7 +133,7 @@ def reset_password(user_id: str, body: ResetIn, p: CanManageUsers, db: DbDep) ->
 def reset_totp(user_id: str, p: CanManageUsers, db: DbDep) -> None:
     """For a user who lost their authenticator and recovery codes."""
     u = _get_user(db, user_id)
-    u.totp_enabled, u.totp_secret_enc, u.recovery_codes = False, None, []
+    u.totp_enabled, u.totp_secret_enc, u.recovery_codes, u.totp_last_step = False, None, [], None
     audit.record(db, "user.totp_reset", user=p.user, entity="user", entity_id=u.id)
     db.commit()
 
@@ -308,15 +308,15 @@ def list_audit(
     p: CanViewAudit,
     db: DbDep,
     limit: int = Query(100, ge=1, le=1000),
-    before_id: int | None = None,
-    action: str | None = None,
-    entity_id: str | None = None,
+    before_id: int | None = Query(None, ge=0, le=2**31 - 1),  # audit ids are 32-bit integers
+    action: str | None = Query(None, max_length=64),
+    entity_id: str | None = Query(None, max_length=64),
 ) -> list[dict[str, Any]]:
     q = select(AuditLog).order_by(AuditLog.id.desc()).limit(limit)
     if before_id:
         q = q.where(AuditLog.id < before_id)
-    if action:
-        q = q.where(AuditLog.action.startswith(action))
+    if action:  # a prefix, matched literally ("%" and "_" are not wildcards)
+        q = q.where(AuditLog.action.startswith(action, autoescape=True))
     if entity_id:
         q = q.where(AuditLog.entity_id == entity_id)
     return [

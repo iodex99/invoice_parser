@@ -130,7 +130,14 @@ def test_roles_and_forced_password_change(client: TestClient) -> None:
     assert client.get("/api/auth/me", headers=auth(tok)).status_code == 401
 
 
-def test_totp_and_recovery_codes(client: TestClient) -> None:
+def test_totp_and_recovery_codes(client: TestClient, monkeypatch: pytest.MonkeyPatch) -> None:
+    from types import SimpleNamespace
+
+    import local_api.security as security
+
+    # a fixed server clock: each TOTP code signs in once, so the test must not depend on when a step ends
+    clock = [1_800_000_015.0]
+    monkeypatch.setattr(security, "time", SimpleNamespace(time=lambda: clock[0]))
     admin = setup_admin(client)
     setup = client.post("/api/auth/totp/setup", headers=auth(admin)).json()
     secret = setup["secret"]
@@ -145,15 +152,16 @@ def test_totp_and_recovery_codes(client: TestClient) -> None:
     decoded, _, _ = cv2.QRCodeDetector().detectAndDecode(cv2.imdecode(png, cv2.IMREAD_GRAYSCALE))
     assert decoded == setup["uri"] and secret in decoded
     assert client.post("/api/auth/totp/enable", headers=auth(admin), json={"code": "000000"}).status_code == 422
-    codes = client.post("/api/auth/totp/enable", headers=auth(admin), json={"code": pyotp.TOTP(secret).now()}).json()[
-        "recovery_codes"
-    ]
+    codes = client.post(
+        "/api/auth/totp/enable", headers=auth(admin), json={"code": pyotp.TOTP(secret).at(clock[0])}
+    ).json()["recovery_codes"]
     assert len(codes) == 10
     r = client.post("/api/auth/login", json={"username": "admin", "password": ADMIN_PW}).json()
     assert r["mfa_required"] is True and "token" not in r
     # the pending MFA token is not a session
     assert client.get("/api/auth/me", headers=auth(r["mfa_token"])).status_code == 401
-    ok = client.post("/api/auth/mfa", json={"mfa_token": r["mfa_token"], "code": pyotp.TOTP(secret).now()})
+    clock[0] += 30  # the code used to enable it was spent; the next one signs in
+    ok = client.post("/api/auth/mfa", json={"mfa_token": r["mfa_token"], "code": pyotp.TOTP(secret).at(clock[0])})
     assert ok.status_code == 200 and ok.json()["user"]["totp_enabled"]
     # a recovery code works exactly once
     for expected in (200, 401):

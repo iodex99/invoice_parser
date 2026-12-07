@@ -13,7 +13,7 @@ from fastapi.responses import FileResponse, Response
 from invoice_engine import __version__ as ENGINE_VERSION
 from invoice_engine.classify import VoucherCategory
 from invoice_engine.duplicates import invoice_no_key
-from pydantic import Field
+from pydantic import Field, model_validator
 from sqlalchemy import Float, String, cast, func, or_, select, update
 from sqlalchemy.orm import object_session
 from sqlalchemy.orm.exc import StaleDataError
@@ -57,6 +57,7 @@ router = APIRouter(prefix="/api")
 LOCK_TTL = timedelta(minutes=15)
 EDITABLE = {"needs_review", "auto_ready", "blocked"}
 DECIDED = {"approved", "rejected", "duplicate", "excluded"}
+MAX_OFFSET = 2**31 - 1  # larger values overflow the database's integer (SQLite raised a 500)
 
 
 def _company(db: DbDep, company_id: str) -> Company:
@@ -308,7 +309,7 @@ def list_documents(
     sort: Annotated[str, Query(pattern="^(created|invoice_date|total|status|name)$")] = "created",
     order: Annotated[str, Query(pattern="^(asc|desc)$")] = "asc",
     limit: int = Query(100, ge=1, le=1000),
-    offset: int = Query(0, ge=0),
+    offset: int = Query(0, ge=0, le=MAX_OFFSET),
 ) -> dict[str, Any]:
     """List documents. ``q`` searches file name, invoice number, supplier GSTIN and the extracted text of the
     invoice (names, amounts). ``counts`` gives the number per status for the same company/batch/search, so
@@ -452,6 +453,12 @@ def edit_document(doc_id: str, body: EditIn, p: CanReview, db: DbDep) -> dict[st
     _check_lock(d, p.user.id)
     if d.status not in EDITABLE:
         raise api_error(status.HTTP_409_CONFLICT, "not_editable", f"A document that is {d.status} cannot be edited.")
+    if not d.extraction:
+        raise api_error(
+            status.HTTP_409_CONFLICT,
+            "no_extraction",
+            "No invoice was read from this file, so there is nothing to correct. Exclude or reject it instead.",
+        )
     inv = load_invoice(d)
     try:
         line_ops = apply_item_ops(inv, add=body.add_lines, remove=body.remove_lines, restore=body.restore_lines)
@@ -675,6 +682,12 @@ class ExportIn(Strict):
     date_from: date | None = None
     date_to: date | None = None
     document_ids: list[str] | None = Field(default=None, max_length=20000)
+
+    @model_validator(mode="after")
+    def _range_in_order(self) -> ExportIn:
+        if self.date_from and self.date_to and self.date_from > self.date_to:
+            raise ValueError("date_from is after date_to")
+        return self
 
 
 def export_out(e: Export) -> dict[str, Any]:

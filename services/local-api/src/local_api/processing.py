@@ -49,10 +49,16 @@ class UploadRejected(ValueError):
 
 
 def safe_display_name(name: str) -> str:
-    """The original file name, for display only: path components and control characters removed."""
+    """The original file name, for display only: path components, control characters and bidirectional overrides
+    (which can make ``invoice\\u202efdp.exe`` look like ``invoiceexe.pdf``) removed. Joiners used by Indic
+    scripts are kept."""
     base = re.split(r"[\\/]", name or "")[-1]
-    base = re.sub(r"[\x00-\x1f\x7f]", "", base).strip()
+    base = re.sub(r"[\x00-\x1f\x7f-\x9f‪-‮⁦-⁩]", "", base).strip()
     return base[:255] or "unnamed"
+
+
+# A PDF header may start anywhere in the first 1024 bytes (as PDF readers and the engine's sniffing accept).
+_SNIFF_BYTES = 1024
 
 
 def store_upload(
@@ -70,8 +76,8 @@ def store_upload(
                 size += len(chunk)
                 if size > max_bytes:
                     raise UploadRejected(f"File is larger than {max_bytes // (1 << 20)} MB.")
-                if len(head) < 64:
-                    head += chunk[: 64 - len(head)]
+                if len(head) < _SNIFF_BYTES:
+                    head += chunk[: _SNIFF_BYTES - len(head)]
                 h.update(chunk)
                 out.write(chunk)
         kind = sniff(head)
@@ -186,6 +192,7 @@ def _fingerprint(doc: Document) -> Fingerprint:
         invoice_no_key=doc.invoice_no_key,
         invoice_date=date.fromisoformat(doc.invoice_date) if doc.invoice_date else None,
         grand_total=Decimal(doc.grand_total) if doc.grand_total else None,
+        part_index=doc.part_index or 0,  # parts of one multi-invoice file share its SHA-256 but are other invoices
     )
 
 
@@ -216,6 +223,10 @@ def _duplicate_candidates(db: DbSession, doc: Document) -> list[Document]:
     return found
 
 
+_KEY_LEN = 80  # Document.supplier_key / invoice_no_key: String(80)
+_TOTAL_LEN = 24  # Document.grand_total: String(24)
+
+
 def evaluate_document(db: DbSession, doc: Document, inv: ExtractedInvoice, company: Company) -> None:
     """Classify, score and duplicate-check one extracted invoice and set the document's status."""
     cls = effective_classification(inv, company, (doc.classification or {}).get("override_category"))
@@ -224,12 +235,18 @@ def evaluate_document(db: DbSession, doc: Document, inv: ExtractedInvoice, compa
     sc = score_document(inv)
     doc.score, doc.route = sc.score, sc.route.value
     doc.extraction = inv.model_dump(mode="json")
-    doc.supplier_key = supplier_key(inv.supplier.gstin.effective, inv.supplier.legal_name.effective)
-    doc.invoice_no_key = invoice_no_key(inv.document.invoice_number.effective)
+    # The summary columns below are search / sort / duplicate aids sized for real invoices (PostgreSQL enforces
+    # the sizes). Keys are cut to fit; a total that does not fit is left out of the summary. The extraction
+    # itself keeps every value unchanged.
+    sk = supplier_key(inv.supplier.gstin.effective, inv.supplier.legal_name.effective)
+    doc.supplier_key = sk[:_KEY_LEN] if sk else None
+    ik = invoice_no_key(inv.document.invoice_number.effective)
+    doc.invoice_no_key = ik[:_KEY_LEN] if ik else None
     d = inv.document.invoice_date.effective
     doc.invoice_date = d.isoformat() if d else None
     g = inv.totals.grand_total.effective
-    doc.grand_total = str(g) if g is not None else None
+    gs = str(g) if g is not None and g.is_finite() else None
+    doc.grand_total = gs if gs is not None and len(gs) <= _TOTAL_LEN else None
     dups = find_duplicates(_fingerprint(doc), [_fingerprint(c) for c in _duplicate_candidates(db, doc)])
     doc.duplicate_candidates = [
         {"kind": m.kind.value, "document_id": m.other_id, "score": m.score, "detail": m.detail} for m in dups
@@ -335,6 +352,33 @@ class EditError(ValueError):
     pass
 
 
+# Reviewer-typed numbers: Indian or plain digits only. Decimal() alone would also take "NaN", "Infinity", "1e9"
+# and "1_000"; non-finite values break validation and every later load of the document.
+_PLAIN_NUMBER = re.compile(r"[+-]?(\d+\.?\d*|\.\d+)")
+MAX_INTEGER_DIGITS = 15  # 10^15 rupees: far beyond any invoice, and the total still fits its column
+MAX_DECIMALS = 6  # rates and quantities; amounts use two
+
+
+def _parse_number(path: str, raw: Any) -> Decimal:
+    if isinstance(raw, bool) or not isinstance(raw, str | int | float | Decimal):
+        raise EditError(f"{path}: not a number")
+    text = str(raw).strip()
+    v: Decimal | None = parse_amount(text)
+    if v is None and _PLAIN_NUMBER.fullmatch(text):
+        try:
+            v = Decimal(text)
+        except InvalidOperation:
+            v = None
+    if v is None or not v.is_finite():
+        raise EditError(f"{path}: not a number")
+    exponent = v.as_tuple().exponent
+    if not isinstance(exponent, int) or -exponent > MAX_DECIMALS:
+        raise EditError(f"{path}: use at most {MAX_DECIMALS} decimal places")
+    if abs(v) >= Decimal(10) ** MAX_INTEGER_DIGITS:
+        raise EditError(f"{path}: the number is too large")
+    return v
+
+
 def _parse_value(path: str, raw: Any) -> Any:
     if raw is None or raw == "":
         return None
@@ -378,15 +422,14 @@ def _parse_value(path: str, raw: Any) -> Any:
         "exchange_rate",
     }
     if leaf in numeric:
-        v = parse_amount(str(raw))
-        if v is None:
-            try:
-                v = Decimal(str(raw))
-            except InvalidOperation as e:
-                raise EditError(f"{path}: not a number") from e
-        return v
+        return _parse_number(path, raw)
     if leaf in {"reverse_charge", "cancelled"}:
-        return str(raw).lower() in {"1", "true", "yes", "y"}
+        word = str(raw).strip().lower()
+        if word in {"1", "true", "yes", "y"}:
+            return True
+        if word in {"0", "false", "no", "n"}:
+            return False
+        raise EditError(f"{path}: answer yes or no")
     s = str(raw).strip()
     if leaf == "gstin":
         s = s.upper().replace(" ", "")
