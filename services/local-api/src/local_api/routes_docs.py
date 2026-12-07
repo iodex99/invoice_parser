@@ -12,8 +12,9 @@ from fastapi import APIRouter, File, Query, UploadFile, status
 from fastapi.responses import FileResponse, Response
 from invoice_engine import __version__ as ENGINE_VERSION
 from invoice_engine.classify import VoucherCategory
+from invoice_engine.duplicates import invoice_no_key
 from pydantic import Field
-from sqlalchemy import func, select, update
+from sqlalchemy import Float, String, cast, func, or_, select, update
 from sqlalchemy.orm import object_session
 from sqlalchemy.orm.exc import StaleDataError
 from tally_templates.package import ExportItem, PackageVerificationError, build_export_package
@@ -302,19 +303,48 @@ def list_documents(
     company_id: str | None = None,
     batch_id: str | None = None,
     status_: Annotated[list[str] | None, Query(alias="status")] = None,
+    q: Annotated[str | None, Query(max_length=100)] = None,
+    sort: Annotated[str, Query(pattern="^(created|invoice_date|total|status|name)$")] = "created",
+    order: Annotated[str, Query(pattern="^(asc|desc)$")] = "asc",
     limit: int = Query(100, ge=1, le=1000),
     offset: int = Query(0, ge=0),
 ) -> dict[str, Any]:
-    q = select(Document)
+    """List documents. ``q`` searches file name, invoice number, supplier GSTIN and the extracted text of the
+    invoice (names, amounts). ``counts`` gives the number per status for the same company/batch/search, so
+    filter tabs can show totals without another request."""
+    base = select(Document)
     if company_id:
-        q = q.where(Document.company_id == company_id)
+        base = base.where(Document.company_id == company_id)
     if batch_id:
-        q = q.where(Document.batch_id == batch_id)
-    if status_:
-        q = q.where(Document.status.in_(status_))
-    total = db.execute(select(func.count()).select_from(q.subquery())).scalar()
-    rows = db.execute(q.order_by(Document.created_at, Document.part_index).limit(limit).offset(offset)).scalars()
-    return {"total": total, "items": [doc_summary(d) for d in rows]}
+        base = base.where(Document.batch_id == batch_id)
+    term = (q or "").strip()
+    if term:
+        esc = term.replace("\\", "\\\\").replace("%", r"\%").replace("_", r"\_")
+        like = f"%{esc}%"
+        conds = [
+            Document.original_name.ilike(like, escape="\\"),
+            Document.supplier_key.ilike(like, escape="\\"),
+            Document.grand_total == term.replace(",", ""),
+        ]
+        if inv_key := invoice_no_key(term):
+            conds.append(Document.invoice_no_key.ilike(f"%{inv_key}%"))
+        if len(term) >= 3:
+            conds.append(cast(Document.extraction, String).ilike(like, escape="\\"))
+        base = base.where(or_(*conds))
+    sub = base.subquery()
+    counts: dict[str, int] = dict(db.execute(select(sub.c.status, func.count()).group_by(sub.c.status)).all())
+    query = base.where(Document.status.in_(status_)) if status_ else base
+    total = db.execute(select(func.count()).select_from(query.subquery())).scalar()
+    key = {
+        "created": Document.created_at,
+        "invoice_date": Document.invoice_date,
+        "total": cast(Document.grand_total, Float),
+        "status": Document.status,
+        "name": Document.original_name,
+    }[sort]
+    ordering = (key.desc() if order == "desc" else key.asc(), Document.created_at, Document.part_index)
+    rows = db.execute(query.order_by(*ordering).limit(limit).offset(offset)).scalars()
+    return {"total": total, "counts": counts, "items": [doc_summary(d) for d in rows]}
 
 
 @router.get("/documents/{doc_id}")

@@ -639,3 +639,44 @@ def test_review_lock_names_the_holder(client: TestClient, synth: ModuleType, tmp
     assert r.status_code == 423  # edits are refused while someone else holds the lock
     client.delete(f"/api/documents/{doc['id']}/lock", headers=auth(admin))
     assert client.post(f"/api/documents/{doc['id']}/lock", headers=auth(tok)).status_code == 200
+
+
+def test_queue_search_sort_counts_and_onboarding(client: TestClient, synth: ModuleType, tmp_path: Path) -> None:
+    admin = setup_admin(client)
+    ob = client.get("/api/dashboard", headers=auth(admin)).json()["onboarding"]
+    assert ob["companies"] == 0 and ob["documents"] == 0 and ob["my_totp_enabled"] is False
+    assert ob["last_backup_at"] is None
+    company = _company(client, admin, synth)
+    pdfs = _invoices(synth, tmp_path, 3)
+    batch = client.post(f"/api/companies/{company['id']}/batches", headers=auth(admin), json={"name": "S"}).json()
+    client.post(
+        f"/api/batches/{batch['id']}/files",
+        headers=auth(admin),
+        files=[("files", (p.name, p.read_bytes(), "application/pdf")) for p in pdfs],
+    )
+    drain(client)
+    docs = client.get("/api/documents", headers=auth(admin), params={"company_id": company["id"]}).json()
+    assert docs["total"] == 3 and sum(docs["counts"].values()) == 3
+    target = client.get(f"/api/documents/{docs['items'][1]['id']}", headers=auth(admin)).json()
+    number = target["extraction"]["document"]["invoice_number"]["value"]
+    buyer = target["extraction"]["buyer"]["legal_name"]["value"]
+
+    def search(q: str, **extra: Any) -> dict[str, Any]:
+        params = {"company_id": company["id"], "q": q, **extra}
+        return client.get("/api/documents", headers=auth(admin), params=params).json()
+
+    found = search(number)
+    assert target["id"] in {d["id"] for d in found["items"]}
+    assert search(pdfs[2].name)["items"][0]["original_name"] == pdfs[2].name
+    assert search(buyer[:6])["total"] >= 1  # names come from the extracted data
+    assert search("no-such-invoice-xyz")["total"] == 0
+    assert search("no-such-invoice-xyz")["counts"] == {}
+    by_total = client.get(
+        "/api/documents", headers=auth(admin), params={"company_id": company["id"], "sort": "total", "order": "desc"}
+    ).json()["items"]
+    totals = [float(d["grand_total"]) for d in by_total]
+    assert totals == sorted(totals, reverse=True)
+    assert client.get("/api/documents", headers=auth(admin), params={"sort": "drop table"}).status_code == 422
+    client.post("/api/backups", headers=auth(admin))
+    ob = client.get("/api/dashboard", headers=auth(admin)).json()["onboarding"]
+    assert ob["companies"] == 1 and ob["documents"] == 3 and ob["users"] == 1 and ob["last_backup_at"]

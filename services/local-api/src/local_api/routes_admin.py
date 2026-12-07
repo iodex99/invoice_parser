@@ -14,7 +14,7 @@ from tally_templates.vouchers import LedgerMapping
 
 from . import audit
 from .backup import BackupError, BackupInfo, create_backup, list_backups
-from .db import AuditLog, Batch, Company, Document, Job, Session, User
+from .db import AuditLog, Batch, Company, Document, Export, Job, Session, User
 from .deps import (
     CanBackup,
     CanManageCompanies,
@@ -26,7 +26,7 @@ from .deps import (
     api_error,
 )
 from .routes_auth import USERNAME_PATTERN, Strict, _check_password, user_out
-from .security import Role, hash_password
+from .security import Perm, Role, hash_password
 
 router = APIRouter(prefix="/api")
 
@@ -343,7 +343,7 @@ def verify_audit(p: CanViewAudit, db: DbDep) -> dict[str, Any]:
 
 # ------------------------------------------------------------------------------------------ dashboard
 @router.get("/dashboard")
-def dashboard(p: CanView, db: DbDep, company_id: str | None = None) -> dict[str, Any]:
+def dashboard(p: CanView, db: DbDep, state: StateDep, company_id: str | None = None) -> dict[str, Any]:
     q = select(Document.status, func.count(Document.id)).group_by(Document.status)
     if company_id:
         q = q.where(Document.company_id == company_id)
@@ -353,7 +353,21 @@ def dashboard(p: CanView, db: DbDep, company_id: str | None = None) -> dict[str,
     if company_id:
         bq = bq.where(Batch.company_id == company_id)
     avg = db.execute(select(func.avg(Document.processing_seconds)).where(Document.processing_seconds.is_not(None)))
+    backups = list_backups(state.settings) if p.can(Perm.BACKUP) else []
+    # Facts for the "getting started" checklist; each is cheap and none reveals another user's data.
+    onboarding = {
+        "companies": db.execute(select(func.count(Company.id)).where(Company.archived.is_(False))).scalar_one(),
+        "users": db.execute(select(func.count(User.id)).where(User.active.is_(True))).scalar_one(),
+        "documents": db.execute(select(func.count(Document.id))).scalar_one(),
+        "approved_or_exported": db.execute(
+            select(func.count(Document.id)).where(Document.status.in_(("approved", "exported")))
+        ).scalar_one(),
+        "exports": db.execute(select(func.count(Export.id))).scalar_one(),
+        "my_totp_enabled": bool(p.user.totp_enabled),
+        "last_backup_at": backups[0].created_at if backups else None,
+    }
     return {
+        "onboarding": onboarding,
         "documents_by_status": by_status,
         "queue": {"queued": jobs.get("queued", 0), "running": jobs.get("running", 0), "failed": jobs.get("failed", 0)},
         "average_processing_seconds": round(float(avg.scalar() or 0), 2),
