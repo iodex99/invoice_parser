@@ -519,6 +519,7 @@ def main() -> int:
         build(a.src, a.out, kinds, a.limit, a.seed)
     if not a.evaluate:
         return 0
+    sys.stdout.reconfigure(line_buffering=True)  # type: ignore[union-attr]  # one line per kind as it finishes
     sys.path.insert(0, str(Path(__file__).parent))
     from evaluate import evaluate  # same folder; not a package
 
