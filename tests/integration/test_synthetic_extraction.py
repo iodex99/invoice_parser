@@ -1,0 +1,60 @@
+"""End-to-end extraction on generated invoices with known answers.
+
+Digital PDFs must be extracted exactly. Simulated scans run through OCR and are held to a lower bar; they are
+marked slow/ocr because OCR on a CPU takes seconds per page.
+"""
+
+from __future__ import annotations
+
+import random
+from pathlib import Path
+from types import ModuleType
+
+import pytest
+
+
+@pytest.fixture(scope="module")
+def corpus(tmp_path_factory: pytest.TempPathFactory, synth: ModuleType) -> Path:
+    out = tmp_path_factory.mktemp("synthetic")
+    rnd = random.Random(5)
+    for spec in synth.build_corpus(9, seed=4242):
+        pdf = out / f"{spec.slug}.pdf"
+        synth.render(spec, pdf)
+        golden = synth.golden_for(spec, pdf.name)
+        import json
+        from dataclasses import asdict
+
+        (out / f"{spec.slug}.golden.json").write_text(json.dumps(asdict(golden)), encoding="utf-8")
+        if spec.slug in {"syn_000", "syn_001", "syn_004"}:
+            synth.rasterize(pdf, out / f"{spec.slug}.scan.png", rnd=rnd)
+    return out
+
+
+def test_digital_pdfs_extract_exactly(corpus: Path, synth_eval: ModuleType) -> None:
+    rep = synth_eval.evaluate(corpus)
+    assert rep["files"] == 9
+    assert rep["failures"] == [], rep["failures"]
+    assert rep["overall"] == 1.0
+
+
+def test_generated_invoices_validate_cleanly(corpus: Path) -> None:
+    from datetime import date
+
+    from invoice_engine.pipeline import PipelineOptions, process_file
+
+    for pdf in sorted(corpus.glob("*.pdf")):
+        res = process_file(pdf, options=PipelineOptions(decode_qr=False, today=date(2026, 3, 31)))
+        assert len(res.invoices) == 1
+        errors = [i.code for i in res.invoices[0].issues if i.severity == "error"]
+        assert errors == [], f"{pdf.name}: {errors}"
+
+
+@pytest.mark.slow
+@pytest.mark.ocr
+def test_scans_extract_with_high_accuracy(corpus: Path, synth_eval: ModuleType) -> None:
+    rep = synth_eval.evaluate(corpus, scans=True)
+    assert rep["files"] == 3
+    assert rep["overall"] >= 0.95, rep["failures"]
+    acc = rep["field_accuracy"]
+    for key in ("supplier_gstin", "buyer_gstin", "grand_total"):
+        assert acc[key] == 1.0, rep["failures"]
