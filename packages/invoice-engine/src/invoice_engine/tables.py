@@ -112,6 +112,8 @@ def _split_merged_header(seg: list[Word]) -> list[list[Word]]:
     """
     if len(seg) < 2:
         return [seg]
+    if re.fullmatch(r"(?i)per|unit|units|uom", seg[0].text) and _classify_cell(" ".join(w.text for w in seg[1:])):
+        return [seg[:1], *_split_merged_header(seg[1:])]  # Tally's narrow "per" column beside "Amount"
     starts: list[int] = []
     pos = 0
     for w in seg:
@@ -191,6 +193,18 @@ def _boundary(left: Column, right: Column) -> float:
     return (left.x1 + right.x0) / 2
 
 
+_GLUED_UNIT = re.compile(r"^([\d,]+(?:\.\d+)?)([A-Za-z]{1,5}\.?)$")
+
+
+def _number_right_edge(w: Word) -> float:
+    """Where a right-aligned number ends. OCR glues a quantity to its unit ("5KGS"), and the unit can reach past the
+    column boundary; the digits end inside the quantity column."""
+    m = _GLUED_UNIT.match(w.text)
+    if m:
+        return w.x0 + (w.x1 - w.x0) * len(m.group(1)) / len(w.text) - 0.002
+    return w.x1 - 0.002
+
+
 def _assign(words: list[Word], cols: list[Column]) -> dict[str, list[Word]]:
     bounds: list[tuple[float, float, Column]] = []
     for i, c in enumerate(cols):
@@ -203,7 +217,7 @@ def _assign(words: list[Word], cols: list[Column]) -> dict[str, list[Word]]:
         placed = None
         for left, right, c in bounds:
             # numbers are right-aligned: use the right edge; text uses the centre
-            x = w.x1 - 0.002 if c.name in NUMERIC_COLUMNS else w.cx
+            x = _number_right_edge(w) if c.name in NUMERIC_COLUMNS else w.cx
             if left <= x < right:
                 out.setdefault(c.name, []).append(w)
                 placed = c.name

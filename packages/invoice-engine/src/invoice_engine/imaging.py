@@ -128,9 +128,21 @@ def find_document_quad(gray: np.ndarray) -> list[tuple[int, int]] | None:
         peri = cv2.arcLength(c, True)
         approx = cv2.approxPolyDP(c, 0.02 * peri, True)
         a = cv2.contourArea(approx)
-        if len(approx) == 4 and 0.35 * area < a < 0.97 * area:
+        if len(approx) == 4 and 0.35 * area < a < 0.97 * area and _surroundings_differ(small, approx):
             return [(int(p[0][0] / small_scale), int(p[0][1] / small_scale)) for p in approx]
     return None
+
+
+def _surroundings_differ(small: np.ndarray, quad: np.ndarray) -> bool:
+    """A photographed page lies on something darker than its paper. A box printed on the page (the ruled frame of
+    a Tally-style invoice) has the same white paper on both sides: correcting to it would crop the title and
+    letterhead printed outside it."""
+    mask = np.zeros(small.shape[:2], np.uint8)
+    cv2.fillConvexPoly(mask, quad.reshape(-1, 2).astype(np.int32), 255)
+    inside, outside = small[mask > 0], small[mask == 0]
+    if outside.size < 0.02 * small.size:
+        return True
+    return float(np.median(outside)) < float(np.median(inside)) - 25
 
 
 def assess(gray: np.ndarray) -> Quality:
@@ -219,6 +231,35 @@ def _clamp01(v: float) -> float:
     return float(min(1.0, max(0.0, float(v))))
 
 
+def invert_light_text_regions(gray: np.ndarray) -> np.ndarray | None:
+    """Turn light-on-dark regions (a coloured header band with white text) into dark text on a light ground.
+
+    OCR reads such text poorly, and shadow reduction would wash it out. A region counts only when it is large,
+    dark, and holds clearly more light marks than dark ones: a desk around a photographed page, a shadow or a
+    punched hole has none. Returns None when there is nothing to turn."""
+    s = min(1.0, 1000 / max(gray.shape))
+    small = cv2.resize(gray, None, fx=s, fy=s, interpolation=cv2.INTER_AREA) if s < 1 else gray
+    dark = (cv2.medianBlur(small, 41) < 120).astype(np.uint8)
+    n, lab, stats, _ = cv2.connectedComponentsWithStats(dark)
+    keep = np.zeros_like(dark)
+    for i in range(1, n):
+        if stats[i, cv2.CC_STAT_AREA] < 0.01 * small.size:
+            continue
+        region = small[lab == i]
+        med = float(np.median(region))
+        light, darker = float(np.mean(region > med + 60)), float(np.mean(region < med - 60))
+        if light >= 0.02 and light > 5 * darker:
+            keep[lab == i] = 1
+    if not keep.any():
+        return None
+    # the band itself, with sharp edges: light strokes removed by an opening, then the dark ground
+    band = (cv2.morphologyEx(small, cv2.MORPH_OPEN, np.ones((7, 7), np.uint8)) < 150).astype(np.uint8)
+    mask = cv2.resize(band & keep, (gray.shape[1], gray.shape[0]), interpolation=cv2.INTER_NEAREST).astype(bool)
+    out = gray.copy()
+    out[mask] = 255 - out[mask]
+    return out
+
+
 def prepare(img: Image.Image | np.ndarray, *, source_is_photo: bool = False) -> Prepared:
     gray = to_gray(img)
     q = assess(gray)
@@ -235,6 +276,12 @@ def prepare(img: Image.Image | np.ndarray, *, source_is_photo: bool = False) -> 
         gray = cv2.warpPerspective(gray, persp, (int(wa), int(ha)), borderValue=255)
         transform = persp @ transform
         steps.append("perspective_correction")
+
+    inverted = invert_light_text_regions(gray)
+    if inverted is not None:
+        gray = inverted
+        steps.append("invert_light_text")
+        q.background_unevenness = assess(gray).background_unevenness
 
     if q.background_unevenness > 60:
         bg = cv2.medianBlur(cv2.dilate(gray, np.ones((7, 7), np.uint8)), 31)
