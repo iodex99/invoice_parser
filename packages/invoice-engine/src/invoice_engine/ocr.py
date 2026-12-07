@@ -282,13 +282,36 @@ def default_engine() -> OcrEngine:
     return RapidOcrEngine()
 
 
+def _sideways_share(words: list[Word], width: int, height: int) -> float:
+    """Share of multi-character words whose box is clearly taller than wide: text running up or down the page.
+    The detector finds such lines and the recogniser reads them confidently, so confidence alone cannot tell a
+    page scanned sideways from an upright one, but every word box comes out vertical."""
+    multi = [w for w in words if len(w.text.strip()) >= 4]
+    if len(multi) < 5:
+        return 0.0
+    tall = sum(1 for w in multi if (w.y1 - w.y0) * height > 1.5 * (w.x1 - w.x0) * width)
+    return tall / len(multi)
+
+
 def run_ocr(gray: np.ndarray, engine: OcrEngine | None = None, *, detect_orientation: bool = True) -> OcrResult:
     engine = engine or default_engine()
     words = engine.recognize(gray)
     res = OcrResult(words, _mean(words), engine.name, 0)
     if not detect_orientation:
         return res
-    # Retry other quadrants only when the page reads poorly (rotated scans, sideways photos).
+    h, w = gray.shape[:2]
+    if _sideways_share(words, w, h) >= 0.6:
+        # The page lies on its side: read it upright both ways and keep the better reading.
+        best: OcrResult | None = None
+        for deg in (90, 270):
+            rot = rotate_quadrant(gray, deg)
+            cand_words = engine.recognize(rot)
+            cand = OcrResult(cand_words, _mean(cand_words), engine.name, deg)
+            rh, rw = rot.shape[:2]
+            if _sideways_share(cand_words, rw, rh) < 0.4 and (best is None or cand.score > best.score):
+                best = cand
+        return best or res
+    # Otherwise retry other quadrants only when the page reads poorly (upside-down scans, odd photos).
     if res.mean_conf >= 0.80 and len(words) >= 15:
         return res
     best = res

@@ -17,12 +17,22 @@ from decimal import Decimal
 from pathlib import Path
 
 import numpy as np
+from pydantic import BaseModel
 
 from . import __version__ as ENGINE_VERSION
 from . import gstin
 from .filesafety import FileKind, Inspection, inspect_file
-from .imaging import average_hash, load_image, prepare, to_gray
-from .models import DocumentType, ExtractedInvoice, Field, FieldStatus, Issue, Method
+from .imaging import (
+    average_hash,
+    load_image,
+    map_box,
+    normalized_to_source,
+    prepare,
+    quadrant_matrix,
+    rotate_quadrant,
+    to_gray,
+)
+from .models import BBox, DocumentType, Evidence, ExtractedInvoice, Field, FieldStatus, Issue, Method
 from .ocr import OcrEngine, run_ocr
 from .pdftext import extract_pdf_text, render_page
 from .qr import EInvoiceQr, find_einvoice
@@ -63,12 +73,69 @@ class ProcessResult:
     seconds: float
 
 
-def _ocr_image(
-    gray: np.ndarray, engine: OcrEngine | None, opts: PipelineOptions, *, photo: bool
-) -> tuple[list[Word], float, list[str], dict[str, float], int]:
+@dataclass
+class _Ocr:
+    words: list[Word]
+    conf: float
+    steps: list[str]
+    quality: dict[str, float]
+    rotation: int
+    to_source: np.ndarray  # page-relative coordinates of ``words`` -> page-relative coordinates of the input
+
+
+def _ocr_image(gray: np.ndarray, engine: OcrEngine | None, opts: PipelineOptions, *, photo: bool) -> _Ocr:
     prep = prepare(gray, source_is_photo=photo)
     res = run_ocr(prep.image, engine, detect_orientation=opts.detect_orientation)
-    return res.words, res.mean_conf, prep.steps, prep.quality.as_dict(), res.rotation
+    gh, gw = gray.shape[:2]
+    if res.rotation:
+        # The page was on its side or upside down. Quality, skew and text size were measured on the turned page,
+        # so turn the original upright and prepare and read it again: preprocessing then sees real text lines.
+        upright = rotate_quadrant(gray, res.rotation)
+        prep = prepare(upright, source_is_photo=photo)
+        prep.steps.insert(0, f"rotate({res.rotation})")
+        again = run_ocr(prep.image, engine, detect_orientation=False)
+        if again.score >= res.score * 0.9:
+            ph, pw = prep.image.shape[:2]
+            transform = prep.transform @ quadrant_matrix(res.rotation, gw, gh)
+            to_source = normalized_to_source(transform, (pw, ph), (gw, gh))
+            return _Ocr(again.words, again.mean_conf, prep.steps, prep.quality.as_dict(), res.rotation, to_source)
+        prep = prepare(gray, source_is_photo=photo)  # the first reading was better: keep it, with its geometry
+    ph, pw = prep.image.shape[:2]
+    transform = quadrant_matrix(res.rotation, pw, ph) @ prep.transform
+    read_size = (ph, pw) if res.rotation in (90, 270) else (pw, ph)  # (w, h) of the image the OCR read
+    to_source = normalized_to_source(transform, read_size, (gw, gh))
+    return _Ocr(res.words, res.mean_conf, prep.steps, prep.quality.as_dict(), res.rotation, to_source)
+
+
+def _to_source(words: list[Word], m: np.ndarray) -> None:
+    for wd in words:
+        wd.x0, wd.y0, wd.x1, wd.y1 = map_box(m, wd.x0, wd.y0, wd.x1, wd.y1)
+
+
+def map_evidence_to_source(inv: ExtractedInvoice, pages: list[PageText]) -> None:
+    """Put every evidence box of an OCR'd page back onto the original page image the reviewer sees."""
+    maps = {p.index: p.to_source for p in pages if p.to_source is not None}
+    if not maps:
+        return
+
+    def walk(obj: object) -> None:
+        if isinstance(obj, Evidence):
+            m = maps.get(obj.page) if obj.page is not None else None
+            if m is not None and obj.bbox is not None:
+                b = obj.bbox
+                x0, y0, x1, y1 = map_box(m, b.x0, b.y0, b.x1, b.y1)
+                obj.bbox = BBox(x0=x0, y0=y0, x1=x1, y1=y1)
+        elif isinstance(obj, BaseModel):
+            for name in type(obj).model_fields:
+                walk(getattr(obj, name))
+        elif isinstance(obj, list | tuple):
+            for x in obj:
+                walk(x)
+        elif isinstance(obj, dict):
+            for x in obj.values():
+                walk(x)
+
+    walk(inv)
 
 
 def load_pages(
@@ -104,14 +171,16 @@ def load_pages(
             else:
                 hashes.append("")
             if p.kind in {"scanned", "searchable_scan"} and img is not None:
-                words, conf, steps, q, rot = _ocr_image(to_gray(img), engine, opts, photo=False)
-                quality.update(q)
-                if p.kind == "searchable_scan" and p.words and conf < 0.6:
+                o = _ocr_image(to_gray(img), engine, opts, photo=False)
+                steps = o.steps
+                quality.update(o.quality)
+                if p.kind == "searchable_scan" and p.words and o.conf < 0.6:
                     # our OCR is poor and an existing text layer exists: keep the text layer, flag it
                     p.source, p.ocr_conf = "pdf_text", None
                     steps.append("kept_existing_text_layer")
                 else:
-                    p.words, p.source, p.ocr_conf, p.rotation_applied = words, "ocr", conf, rot
+                    p.words, p.source, p.ocr_conf, p.rotation_applied = o.words, "ocr", o.conf, o.rotation
+                    p.to_source = o.to_source
                     p._lines = None
             elif p.kind == "mixed" and img is not None:
                 gray = to_gray(img)
@@ -122,7 +191,9 @@ def load_pages(
                     crop = gray[int(y0 * h) : int(y1 * h), int(x0 * w) : int(x1 * w)]
                     if crop.size == 0:
                         continue
-                    words, conf, s, _, _ = _ocr_image(crop, engine, opts, photo=False)
+                    o = _ocr_image(crop, engine, opts, photo=False)
+                    words, conf, s = o.words, o.conf, o.steps
+                    _to_source(words, o.to_source)  # these join the PDF's own words, which are in page space
                     for wd in words:  # map crop coordinates back to page coordinates
                         wd.x0, wd.x1 = x0 + wd.x0 * (x1 - x0), x0 + wd.x1 * (x1 - x0)
                         wd.y0, wd.y1 = y0 + wd.y0 * (y1 - y0), y0 + wd.y1 * (y1 - y0)
@@ -143,21 +214,22 @@ def load_pages(
             hashes.append(average_hash(gray))
             if opts.decode_qr and qr is None:
                 qr = find_einvoice(gray, opts.irp_public_key)
-            words, conf, steps, q, rot = _ocr_image(gray, engine, opts, photo=True)
+            o = _ocr_image(gray, engine, opts, photo=True)
             h, w = gray.shape
             p = PageText(
                 index=i,
                 width_pt=w,
                 height_pt=h,
-                words=words,
+                words=o.words,
                 source="ocr",
                 kind="image",
-                ocr_conf=conf,
-                rotation_applied=rot,
-                quality=q,
+                ocr_conf=o.conf,
+                rotation_applied=o.rotation,
+                quality=o.quality,
+                to_source=o.to_source,
             )
             pages.append(p)
-            reports.append(PageReport(i, "image", "ocr", conf, steps, q, time.perf_counter() - t0))
+            reports.append(PageReport(i, "image", "ocr", o.conf, o.steps, o.quality, time.perf_counter() - t0))
             if progress:
                 progress("page", i + 1, len(frames))
     return pages, reports, hashes, qr
@@ -292,6 +364,7 @@ def process_file(
                 )
             )
         inv.engine_version = ENGINE_VERSION
+        map_evidence_to_source(inv, group)
         if qr is not None and len(invoices) == 0:
             apply_qr_evidence(inv, qr)
         if inv.text_source == "ocr" and (inv.ocr_mean_confidence or 0) < 0.75:

@@ -41,6 +41,13 @@ The remaining scan errors are genuine OCR misreads, not parsing faults:
 We deliberately add no special-case rules for these. Such values carry OCR evidence and confidence, and the
 reviewer checks them against the highlighted image region.
 
+### Re-run after the orientation and evidence-geometry fix (2026-12-07, same machine)
+
+The simulated-scan set was evaluated again after defects 11 and 12 below were fixed: identical results (98.58%
+overall, the same three misreads). It took 30.5 s per file because other heavy work shared the CPU; upright pages
+still take exactly one OCR pass. Two of these scans turned sideways (one clockwise, one anticlockwise) are now
+part of the slow test suite and must reach 95% overall with exact GSTINs and grand total; they pass.
+
 ## Engine configuration
 
 * Detection: PP-OCRv4 detection (bundled with RapidOCR, Apache-2.0).
@@ -67,6 +74,13 @@ reviewer checks them against the highlighted image region.
 9. A quantity printed with its unit ("100 NOS") was lost when the number fell under the Unit column.
 10. Two headers OCR'd as one cell ("Rate Taxable Value") hid a column; merged header cells are now split at
     the start of a keyword that belongs to a different column.
+11. Evidence boxes on scans were drawn in the coordinates of the processed image (deskewed, resized,
+    perspective-corrected or turned) rather than the original page, so highlights were offset on every
+    deskewed scan and wrong on turned pages. The preprocessing transform is now recorded and every evidence box
+    is mapped back to the page the reviewer sees. Words stay upright for layout analysis.
+12. Pages scanned on their side were read as confident vertical text, so the orientation retry never ran and
+    every line came out as a column. Orientation is now also judged from word-box shape; a sideways page is
+    turned upright and preprocessed again before the final reading.
 
 ## Next
 

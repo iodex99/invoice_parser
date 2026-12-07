@@ -48,6 +48,9 @@ class Prepared:
     steps: list[str] = field(default_factory=list)
     scale: float = 1.0
     rotation: int = 0  # degrees applied clockwise (0/90/180/270)
+    # 3x3 projective matrix taking a pixel of the input image to the same point in ``image`` (perspective
+    # correction, deskew and resizing combined). Used to put evidence boxes back on the original page.
+    transform: np.ndarray = field(default_factory=lambda: np.eye(3))
 
 
 def load_image(path: str) -> list[Image.Image]:
@@ -158,14 +161,62 @@ def _order_quad(pts: list[tuple[int, int]]) -> np.ndarray:
     return np.array([p[np.argmin(s)], p[np.argmin(d)], p[np.argmax(s)], p[np.argmax(d)]], dtype=np.float32)
 
 
-def rotate_bound(gray: np.ndarray, angle: float) -> np.ndarray:
-    h, w = gray.shape
+def _rotation_bound_matrix(h: int, w: int, angle: float) -> tuple[np.ndarray, int, int]:
     m = cv2.getRotationMatrix2D((w / 2, h / 2), angle, 1.0)
     cos, sin = abs(m[0, 0]), abs(m[0, 1])
     nw, nh = int(h * sin + w * cos), int(h * cos + w * sin)
     m[0, 2] += nw / 2 - w / 2
     m[1, 2] += nh / 2 - h / 2
+    return m, nw, nh
+
+
+def rotate_bound(gray: np.ndarray, angle: float) -> np.ndarray:
+    h, w = gray.shape
+    m, nw, nh = _rotation_bound_matrix(h, w, angle)
     return cv2.warpAffine(gray, m, (nw, nh), flags=cv2.INTER_CUBIC, borderValue=255)
+
+
+def _affine3(m: np.ndarray) -> np.ndarray:
+    return np.vstack([m, [0.0, 0.0, 1.0]])
+
+
+def _resize_matrix(before: tuple[int, ...], after: tuple[int, ...]) -> np.ndarray:
+    (h0, w0), (h1, w1) = before[:2], after[:2]
+    return np.diag([w1 / w0, h1 / h0, 1.0])
+
+
+def quadrant_matrix(degrees: int, w: int, h: int) -> np.ndarray:
+    """Pixel of a ``w`` x ``h`` image -> pixel of the same image after ``rotate_quadrant(degrees)``."""
+    if degrees == 90:  # clockwise: (x, y) -> (h - y, x)
+        return np.array([[0.0, -1.0, h], [1.0, 0.0, 0.0], [0.0, 0.0, 1.0]])
+    if degrees == 180:
+        return np.array([[-1.0, 0.0, w], [0.0, -1.0, h], [0.0, 0.0, 1.0]])
+    if degrees == 270:  # counter-clockwise: (x, y) -> (y, w - x)
+        return np.array([[0.0, 1.0, 0.0], [-1.0, 0.0, w], [0.0, 0.0, 1.0]])
+    return np.eye(3)
+
+
+def normalized_to_source(
+    transform: np.ndarray, processed_size: tuple[int, int], source_size: tuple[int, int]
+) -> np.ndarray:
+    """3x3 matrix taking page-relative (0..1) coordinates of the processed image back to page-relative
+    coordinates of the source image. ``transform`` maps source pixels to processed pixels; sizes are (w, h)."""
+    (pw, ph), (sw, sh) = processed_size, source_size
+    to_px = np.diag([float(pw), float(ph), 1.0])
+    from_px = np.diag([1.0 / sw, 1.0 / sh, 1.0])
+    return np.asarray(from_px @ np.linalg.inv(transform) @ to_px)
+
+
+def map_box(m: np.ndarray, x0: float, y0: float, x1: float, y1: float) -> tuple[float, float, float, float]:
+    """Map a page-relative box through a 3x3 matrix; returns the enclosing upright box, clamped to the page."""
+    pts = np.array([[x0, y0, 1.0], [x1, y0, 1.0], [x1, y1, 1.0], [x0, y1, 1.0]]).T
+    q = m @ pts
+    xs, ys = q[0] / q[2], q[1] / q[2]
+    return _clamp01(xs.min()), _clamp01(ys.min()), _clamp01(xs.max()), _clamp01(ys.max())
+
+
+def _clamp01(v: float) -> float:
+    return float(min(1.0, max(0.0, float(v))))
 
 
 def prepare(img: Image.Image | np.ndarray, *, source_is_photo: bool = False) -> Prepared:
@@ -173,13 +224,16 @@ def prepare(img: Image.Image | np.ndarray, *, source_is_photo: bool = False) -> 
     q = assess(gray)
     steps: list[str] = ["grayscale"]
     scale = 1.0
+    transform = np.eye(3)
 
     if source_is_photo and q.document_quad is not None:
         src = _order_quad(q.document_quad)
         wa = np.linalg.norm(src[0] - src[1])
         ha = np.linalg.norm(src[0] - src[3])
         dst = np.array([[0, 0], [wa, 0], [wa, ha], [0, ha]], dtype=np.float32)
-        gray = cv2.warpPerspective(gray, cv2.getPerspectiveTransform(src, dst), (int(wa), int(ha)), borderValue=255)
+        persp = cv2.getPerspectiveTransform(src, dst)
+        gray = cv2.warpPerspective(gray, persp, (int(wa), int(ha)), borderValue=255)
+        transform = persp @ transform
         steps.append("perspective_correction")
 
     if q.background_unevenness > 60:
@@ -196,22 +250,28 @@ def prepare(img: Image.Image | np.ndarray, *, source_is_photo: bool = False) -> 
         steps.append("noise_reduction")
 
     if 0.15 < abs(q.skew_deg) < 20:
-        gray = rotate_bound(gray, q.skew_deg)
+        m, nw, nh = _rotation_bound_matrix(gray.shape[0], gray.shape[1], q.skew_deg)
+        gray = cv2.warpAffine(gray, m, (nw, nh), flags=cv2.INTER_CUBIC, borderValue=255)
+        transform = _affine3(m) @ transform
         steps.append(f"deskew({q.skew_deg:.2f})")
 
     if 0 < q.text_height_px < TARGET_TEXT_HEIGHT_PX * 0.6:
         scale = min(TARGET_TEXT_HEIGHT_PX / q.text_height_px, MAX_SIDE / max(gray.shape))
         if scale > 1.05:
+            before = gray.shape
             gray = cv2.resize(gray, None, fx=scale, fy=scale, interpolation=cv2.INTER_CUBIC)
+            transform = _resize_matrix(before, gray.shape) @ transform
             steps.append(f"upscale({scale:.2f})")
         else:
             scale = 1.0
     elif max(gray.shape) > MAX_SIDE:
         scale = MAX_SIDE / max(gray.shape)
+        before = gray.shape
         gray = cv2.resize(gray, None, fx=scale, fy=scale, interpolation=cv2.INTER_AREA)
+        transform = _resize_matrix(before, gray.shape) @ transform
         steps.append(f"downscale({scale:.2f})")
 
-    return Prepared(image=gray, quality=q, steps=steps, scale=scale)
+    return Prepared(image=gray, quality=q, steps=steps, scale=scale, transform=transform)
 
 
 def rotate_quadrant(gray: np.ndarray, degrees: int) -> np.ndarray:

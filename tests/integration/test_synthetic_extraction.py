@@ -60,6 +60,25 @@ def test_scans_extract_with_high_accuracy(corpus: Path, synth_eval: ModuleType) 
         assert acc[key] == 1.0, rep["failures"]
 
 
+@pytest.mark.slow
+@pytest.mark.ocr
+def test_sideways_scans_are_turned_upright(corpus: Path, synth_eval: ModuleType, tmp_path: Path) -> None:
+    """Pages scanned on their side read confidently as vertical text; the engine must still turn them upright."""
+    import shutil
+
+    import cv2
+
+    for slug, turn in (("syn_000", cv2.ROTATE_90_CLOCKWISE), ("syn_004", cv2.ROTATE_90_COUNTERCLOCKWISE)):
+        img = cv2.imread(str(corpus / f"{slug}.scan.png"), cv2.IMREAD_GRAYSCALE)
+        cv2.imwrite(str(tmp_path / f"{slug}.scan.png"), cv2.rotate(img, turn))
+        shutil.copy(corpus / f"{slug}.golden.json", tmp_path / f"{slug}.golden.json")
+    rep = synth_eval.evaluate(tmp_path, scans=True)
+    assert rep["files"] == 2
+    assert rep["overall"] >= 0.95, rep["failures"]
+    for key in ("supplier_gstin", "buyer_gstin", "grand_total"):
+        assert rep["field_accuracy"][key] == 1.0, rep["failures"]
+
+
 def test_corpus_exports_to_verified_tally_package(corpus: Path, synth: ModuleType, tmp_path: Path) -> None:
     from datetime import date
 

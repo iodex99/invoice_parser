@@ -56,6 +56,12 @@ All notable changes. Versions follow semantic versioning. Dates are IST.
 - **Documentation:** architecture, ADRs, privacy architecture, data flow, threat model, network endpoints,
   security whitepaper, deployment and release checklists.
 
+### Fixed
+- Evidence highlights on scanned pages now line up with the original page (they were in the coordinates of the
+  deskewed/resized copy the OCR read).
+- Pages scanned on their side are turned upright before extraction; previously they were read as vertical
+  text.
+
 ### Known gaps
 - Tesseract is not benchmarked.
 - No real-invoice benchmark yet; one needs consented, anonymised firm samples.

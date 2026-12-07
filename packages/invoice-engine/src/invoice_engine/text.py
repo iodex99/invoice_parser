@@ -5,6 +5,7 @@ from __future__ import annotations
 import re
 import statistics
 from dataclasses import dataclass, field
+from typing import Any
 
 from .models import BBox
 
@@ -128,6 +129,9 @@ class PageText:
     ocr_conf: float | None = None
     rotation_applied: int = 0
     quality: dict[str, float] = field(default_factory=dict)
+    # Word coordinates of OCR'd pages are in the upright, deskewed image the OCR read (so lines stay horizontal
+    # for layout analysis). This 3x3 matrix maps them back to the original page for evidence; None = identity.
+    to_source: Any = None
     _lines: list[Line] | None = None
 
     def lines(self) -> list[Line]:
