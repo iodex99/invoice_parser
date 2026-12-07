@@ -24,7 +24,7 @@ from .models import (
     Party,
     Totals,
 )
-from .tables import extract_line_items
+from .tables import extract_line_items, find_table_header
 from .text import Line, PageText, Word
 
 OCR_UNCERTAIN = 0.80  # OCR word confidence below which a value is marked uncertain
@@ -211,7 +211,7 @@ _SHIP_LABEL = re.compile(
 _SELLER_LABEL = re.compile(r"(?i)\b(sold\s*by|seller|supplier|vendor|from|details\s+of\s+supplier|billed\s+by)\b")
 _ADDRESS_STOP = re.compile(
     r"(?i)\b(gstin|gst\s*no|state\s*(?:code|name)?|pan|phone|ph\.?|mobile|mob|tel|email|e-mail|contact|"
-    r"invoice|date|place\s+of\s+supply|cin|fssai|website)\b"
+    r"invoice|date|place\s+of\s+supply|cin|fssai|website)(?![a-z])"  # not \b: OCR may glue "Phone020-..."
 )
 _PINCODE = re.compile(r"(?<!\d)([1-9]\d{2})\s?(\d{3})(?!\d)")
 _PHONE = re.compile(
@@ -257,7 +257,9 @@ def _column_words(line: Line, x0: float, x1: float) -> tuple[list[Word], float]:
     return words, x1
 
 
-def _block_below(doc: Doc, li: int, label_end_x: float, label_x0: float, kind: str, rest: str) -> Block:
+def _block_below(
+    doc: Doc, li: int, label_end_x: float, label_x0: float, kind: str, rest: str, stop_at: int | None = None
+) -> Block:
     line = doc.lines[li]
     collected: list[tuple[int, Line]] = []
     # column extent: from label x0 to next big gap on label line
@@ -272,7 +274,8 @@ def _block_below(doc: Doc, li: int, label_end_x: float, label_x0: float, kind: s
         # keep only the label's own cell (the label text itself is stripped later by _clean_name)
         own = [w for w in line.words if x0 <= w.cx <= x1]
         collected.append((li, Line(own, line.page) if own else line))
-    for lj in range(li + 1, min(li + 14, len(doc.lines))):
+    end = min(li + 14, len(doc.lines), stop_at if stop_at is not None and stop_at > li else len(doc.lines))
+    for lj in range(li + 1, end):
         nxt = doc.lines[lj]
         if nxt.page != line.page:
             break
@@ -289,7 +292,8 @@ def _block_below(doc: Doc, li: int, label_end_x: float, label_x0: float, kind: s
     return Block(kind, line.page, x0, x1, collected)
 
 
-def find_party_blocks(doc: Doc) -> dict[str, Block]:
+def find_party_blocks(doc: Doc, stop_at: int | None = None) -> dict[str, Block]:
+    """Locate labelled seller/buyer/consignee blocks. Blocks never extend into the item table (``stop_at``)."""
     blocks: dict[str, Block] = {}
     for li, line in enumerate(doc.lines[:120]):
         text = line.text
@@ -306,7 +310,7 @@ def find_party_blocks(doc: Doc) -> dict[str, Block]:
             bbox = line.span_bbox(m.start(), m.end())
             rest = text[m.end() :].lstrip(" :-")
             rest_cell = re.split(r"\s{3,}", rest)[0] if rest else ""
-            blocks[kind] = _block_below(doc, li, bbox.x1, bbox.x0, kind, rest_cell)
+            blocks[kind] = _block_below(doc, li, bbox.x1, bbox.x0, kind, rest_cell, stop_at)
     return blocks
 
 
@@ -617,7 +621,7 @@ def extract_document(pages: list[PageText]) -> ExtractedInvoice:
     inv.document = info
 
     # parties
-    blocks = find_party_blocks(doc)
+    blocks = find_party_blocks(doc, find_table_header(doc))
     gst_hits = _all_gstins(doc)
     if "buyer" in blocks:
         _fill_party(doc, inv.buyer, blocks["buyer"].lines, [], "buyer")

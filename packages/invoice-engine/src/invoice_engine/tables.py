@@ -21,7 +21,7 @@ if TYPE_CHECKING:
     from .extract import Doc
 
 COLUMN_KEYWORDS: list[tuple[str, re.Pattern[str]]] = [
-    ("sr", re.compile(r"(?i)^(s\.?\s?no\.?|sr\.?\s?no\.?|sl\.?\s?no\.?|#|no\.?|sn)$")),
+    ("sr", re.compile(r"(?i)^(s\.?\s?no\.?|sr\.?(?:\s?no\.?)?|sl\.?(?:\s?no\.?)?|#|no\.?|sn)$")),
     ("hsn", re.compile(r"(?i)\b(hsn|sac)\b")),
     (
         "description",
@@ -130,20 +130,54 @@ def _header_columns(line: Line, below: Line | None) -> list[Column] | None:
     return sorted(cols, key=lambda c: c.x0)
 
 
+_TEXT_COLUMNS = {"description", "hsn", "uom", "sr"}
+_UNIT_WORD = re.compile(r"^[A-Za-z]{1,5}\.?$")
+
+
+def _boundary(left: Column, right: Column) -> float:
+    # Left-aligned text starts at its header's left edge, so a text column ends where the next text column's
+    # header begins (long descriptions run close to the HSN column). Otherwise split the gap between headers.
+    if right.name in _TEXT_COLUMNS:
+        return right.x0 - 0.003
+    return (left.x1 + right.x0) / 2
+
+
 def _assign(words: list[Word], cols: list[Column]) -> dict[str, list[Word]]:
     bounds: list[tuple[float, float, Column]] = []
     for i, c in enumerate(cols):
-        left = 0.0 if i == 0 else (cols[i - 1].x1 + c.x0) / 2
-        right = 1.0 if i == len(cols) - 1 else (c.x1 + cols[i + 1].x0) / 2
+        left = 0.0 if i == 0 else _boundary(cols[i - 1], c)
+        right = 1.0 if i == len(cols) - 1 else _boundary(c, cols[i + 1])
         bounds.append((left, right, c))
     out: dict[str, list[Word]] = {}
+    owner: list[str | None] = []
     for w in words:
+        placed = None
         for left, right, c in bounds:
             # numbers are right-aligned: use the right edge; text uses the centre
             x = w.x1 - 0.002 if c.name in NUMERIC_COLUMNS else w.cx
             if left <= x < right:
                 out.setdefault(c.name, []).append(w)
+                placed = c.name
                 break
+        owner.append(placed)
+    # "100 NOS": a right-aligned quantity whose number drifted into the column on its left while its unit
+    # landed in Quantity. Move the number next to its unit.
+    qty = out.get("quantity")
+    if qty and all(_UNIT_WORD.match(w.text) for w in qty):
+        first_unit = min(qty, key=lambda w: w.x0)
+        idx = words.index(first_unit)
+        if idx > 0:
+            prev, prev_owner = words[idx - 1], owner[idx - 1]
+            if (
+                prev_owner not in (None, "quantity")
+                and re.fullmatch(r"[\d,]+(?:\.\d+)?", prev.text)
+                and first_unit.x0 - prev.x1 < 0.02
+                and prev_owner is not None
+            ):
+                out[prev_owner].remove(prev)
+                if not out[prev_owner]:
+                    del out[prev_owner]
+                out["quantity"].insert(0, prev)
     return out
 
 
@@ -214,6 +248,13 @@ _QTY_UOM = re.compile(r"^\s*([\d,]+(?:\.\d+)?)\s*([A-Za-z.]{1,8})?\s*$")
 def _build_item(index: int, cells: dict[str, list[Word]], page: int, source: str) -> LineItem:
     item = LineItem(index=index, page=page)
     item.description = _str_field(cells.get("description"), page, source)
+    if item.description.value and "sr" not in cells:
+        # OCR often merges the narrow "Sl"/"#" column into the description ("1 MCB 32A ..."). Strip a leading
+        # number only when it equals this row's running position, which a real description cannot rely on.
+        m = re.match(r"^(\d{1,3})[\s.)-]+(\S.*)$", item.description.value)
+        if m and int(m.group(1)) == index:
+            item.description.value = m.group(2)
+            item.description.messages.append("Leading serial number removed from the description.")
     item.hsn_sac = _str_field(cells.get("hsn"), page, source)
     if item.hsn_sac.value:
         hs = re.search(r"\d{4,8}", item.hsn_sac.value)
@@ -268,6 +309,16 @@ def _build_item(index: int, cells: dict[str, list[Word]], page: int, source: str
         item.taxable_value = _num_field(amount, page, source)
     item.bbox = _cell_box([w for ws in cells.values() for w in ws])
     return item
+
+
+def find_table_header(doc: Doc) -> int | None:
+    """Index of the first line that is an item-table header, if any."""
+    lines = doc.lines
+    for i, line in enumerate(lines):
+        below = lines[i + 1] if i + 1 < len(lines) and lines[i + 1].page == line.page else None
+        if _header_columns(line, below) is not None:
+            return i
+    return None
 
 
 def extract_line_items(doc: Doc) -> tuple[list[LineItem], int, list[TaxSummaryRow]]:

@@ -138,6 +138,8 @@ class Golden:
     round_off: str
     grand_total: str
     original_invoice_number: str | None = None
+    supplier_address: list[str] = field(default_factory=list)
+    buyer_address: list[str] = field(default_factory=list)
     items: list[dict[str, str]] = field(default_factory=list)
 
 
@@ -459,6 +461,8 @@ def golden_for(spec: InvoiceSpec, file: str) -> Golden:
         round_off=str(t["round_off"]),
         grand_total=str(t["grand_total"]),
         original_invoice_number=spec.original_invoice,
+        supplier_address=list(spec.seller.address),
+        buyer_address=list(spec.buyer.address),
         items=[
             {
                 "description": i.description,

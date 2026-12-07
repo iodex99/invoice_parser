@@ -3,7 +3,10 @@ name = "tally-templates"
 version = "0.1.0"
 description = "Template registry and adapters that populate the supplied TallyPrime sample Excel templates"
 requires-python = ">=3.12"
-dependencies = ["openpyxl>=3.1.5"]
+dependencies = ["openpyxl>=3.1.5", "invoice-engine", "pydantic>=2.9"]
+
+[tool.uv.sources]
+invoice-engine = { workspace = true }
 
 [build-system]
 requires = ["hatchling"]

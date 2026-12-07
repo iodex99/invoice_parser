@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import re
 import sys
 import time
 from collections import Counter
@@ -37,6 +38,8 @@ FIELDS = [
     "igst",
     "grand_total",
     "original_invoice_number",
+    "supplier_address",
+    "buyer_address",
 ]
 
 
@@ -64,6 +67,8 @@ def actual_values(inv: ExtractedInvoice) -> dict[str, Any]:
         "igst": t.igst.effective,
         "grand_total": t.grand_total.effective,
         "original_invoice_number": d.original_invoice_number.effective,
+        "supplier_address": list(inv.supplier.address_lines),
+        "buyer_address": list(inv.buyer.address_lines),
     }
 
 
@@ -73,6 +78,12 @@ def compare(name: str, expected: Any, actual: Any) -> bool:
         if e == 0 and a is None:
             return True  # a zero tax that is simply not printed counts as correct
         return e is not None and a is not None and abs(e - a) <= Decimal("0.01")
+    if name.endswith("_address"):
+        # content-level comparison: OCR spacing around commas and dashes is cosmetic ("Pune,Maharashtra -411001")
+        def norm(lines: Any) -> str:
+            return re.sub(r"[^a-z0-9]", "", " ".join(lines or []).lower())
+
+        return norm(expected) == norm(actual if isinstance(actual, list) else [])
     if name in {"supplier_name", "buyer_name"}:
         return bool(actual) and str(expected).lower().strip(" .") == str(actual).lower().strip(" .")
     return expected == actual
@@ -102,20 +113,49 @@ def evaluate(directory: Path, *, scans: bool = False, verbose: bool = False) -> 
         act = actual_values(res.invoices[0])
         for k in FIELDS:
             exp = golden.get(k)
-            if k == "original_invoice_number" and exp is None:
+            if (k == "original_invoice_number" and exp is None) or (k.endswith("_address") and exp is None):
                 continue
             totals[k] += 1
             if compare(k, exp, act[k]):
                 hits[k] += 1
             else:
                 failures.append({"file": f.name, "field": k, "expected": exp, "actual": str(act[k])})
+        # line items: each expected item must be found in order with the same description, quantity, rate, value
+        got = res.invoices[0].items
+        for idx, exp_item in enumerate(golden.get("items", [])):
+            totals["line_items"] += 1
+            g = got[idx] if idx < len(got) else None
+            ok = g is not None and (
+                str(g.description.effective or "").strip().lower() == exp_item["description"].lower()
+                and _dec(g.quantity.effective) == _dec(exp_item["quantity"])
+                and _dec(g.rate.effective) == _dec(exp_item["rate"])
+                and _dec(g.taxable_value.effective) == _dec(exp_item["taxable"])
+            )
+            if ok:
+                hits["line_items"] += 1
+            else:
+                failures.append(
+                    {
+                        "file": f.name,
+                        "field": f"item[{idx + 1}]",
+                        "expected": exp_item,
+                        "actual": None
+                        if g is None
+                        else {
+                            "description": g.description.effective,
+                            "quantity": str(g.quantity.effective),
+                            "rate": str(g.rate.effective),
+                            "taxable": str(g.taxable_value.effective),
+                        },
+                    }
+                )
         if verbose:
             errs = [i for i in res.invoices[0].issues if i.severity == "error"]
             print(f"{f.name}: {len(errs)} error issues: {[i.code for i in errs]}")
     report = {
         "files": len(files),
         "mode": "scan" if scans else "digital",
-        "field_accuracy": {k: round(hits[k] / totals[k], 4) for k in FIELDS if totals[k]},
+        "field_accuracy": {k: round(hits[k] / totals[k], 4) for k in [*FIELDS, "line_items"] if totals[k]},
         "overall": round(sum(hits.values()) / max(1, sum(totals.values())), 4),
         "mean_seconds_per_file": round(sum(seconds) / max(1, len(seconds)), 3),
         "failures": failures,

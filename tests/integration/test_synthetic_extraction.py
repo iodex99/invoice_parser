@@ -58,3 +58,33 @@ def test_scans_extract_with_high_accuracy(corpus: Path, synth_eval: ModuleType) 
     acc = rep["field_accuracy"]
     for key in ("supplier_gstin", "buyer_gstin", "grand_total"):
         assert acc[key] == 1.0, rep["failures"]
+
+
+def test_corpus_exports_to_verified_tally_package(corpus: Path, synth: ModuleType, tmp_path: Path) -> None:
+    from datetime import date
+
+    from invoice_engine.classify import CompanyProfile, classify
+    from invoice_engine.pipeline import PipelineOptions, process_file
+    from tally_templates.package import ExportItem, build_export_package
+    from tally_templates.vouchers import LedgerMapping, build_voucher
+
+    opts = PipelineOptions(decode_qr=False, today=date(2026, 3, 31))
+    for seller in synth.SELLERS:
+        company = CompanyProfile(seller.name, gstins=[seller.gstin])
+        items: list[ExportItem] = []
+        for pdf in sorted(corpus.glob("*.pdf")):
+            inv = process_file(pdf, options=opts).invoices[0]
+            cls = classify(inv, company)
+            if cls.category is None:
+                continue
+            r = build_voucher(inv, cls, LedgerMapping(use_inventory=True), source_ref=pdf.stem)
+            # the only acceptable refusal on this corpus: mixed GST rates with no per-item rate printed
+            assert r.ok or {i.code for i in r.issues} == {"unknown_rate"}, (pdf.name, r.issues)
+            items.append(ExportItem(pdf.stem, pdf.name, seller.gstin, r.voucher, r.issues))
+        if not items:
+            continue
+        summary = build_export_package(
+            items, tmp_path / f"{seller.gstin}.zip", company_name=seller.name, generator_version="test"
+        )
+        assert all(w.verification.passed for w in summary.workbooks)
+        assert summary.exported + summary.excluded == len(items)

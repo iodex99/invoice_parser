@@ -1,0 +1,543 @@
+"""Accounting vouchers built from reviewed invoices, ready for a Tally template.
+
+A ``Voucher`` is template-neutral: balanced ledger entries (positive amounts with Dr/Cr), optional stock-item
+allocations under the sales/purchase ledgers, party details, references and bill allocation. ``build_voucher``
+turns an ``ExtractedInvoice`` plus a ``Classification`` and the company's ``LedgerMapping`` into a voucher, or
+reports exactly why it cannot (missing ledger, unknown GST rate, entries that do not balance). It never invents
+numbers: every amount comes from the reviewed document, and the only arithmetic is splitting printed totals
+across rate-wise ledgers and checking that debits equal credits.
+"""
+
+from __future__ import annotations
+
+from collections import OrderedDict
+from dataclasses import dataclass, field
+from datetime import date
+from decimal import ROUND_HALF_UP, Decimal
+from typing import Literal
+
+from invoice_engine.classify import Classification, VoucherCategory
+from invoice_engine.models import ExtractedInvoice, LineItem, Party
+from pydantic import BaseModel
+from pydantic import Field as PField
+
+DrCr = Literal["Dr", "Cr"]
+Q2 = Decimal("0.01")
+ZERO = Decimal(0)
+
+
+# ------------------------------------------------------------------------------------------ model
+@dataclass
+class ItemAllocation:
+    stock_item: str
+    quantity: Decimal
+    unit: str
+    rate: Decimal
+    amount: Decimal
+    discount: Decimal = ZERO
+
+
+@dataclass
+class LedgerEntry:
+    ledger: str
+    amount: Decimal  # always positive
+    dr_cr: DrCr
+    role: str  # party | sales_ledger | purchase_ledger | tax | charges | discount | round_off
+    items: list[ItemAllocation] = field(default_factory=list)
+
+
+@dataclass
+class PartyDetails:
+    mailing_name: str | None = None
+    address_lines: list[str] = field(default_factory=list)
+    pincode: str | None = None
+    state: str | None = None
+    country: str = "India"
+    gstin: str | None = None
+    registration_type: str = "Regular"  # Regular | Unregistered/Consumer | Composition ...
+    place_of_supply: str | None = None
+
+
+@dataclass
+class Voucher:
+    category: VoucherCategory
+    voucher_type_name: str
+    date: date
+    number: str | None
+    change_mode: str  # Item Invoice | Accounting Invoice
+    entries: list[LedgerEntry]
+    party: PartyDetails
+    reference_no: str | None = None
+    reference_date: date | None = None
+    narration: str | None = None
+    bill_name: str | None = None  # New Ref bill allocation on the party ledger when set
+    original_invoice_no: str | None = None
+    original_invoice_date: date | None = None
+    supplier_note_no: str | None = None
+    supplier_note_date: date | None = None
+    note_reason: str | None = None
+    einvoice_ack_no: str | None = None
+    einvoice_ack_date: date | None = None
+    einvoice_irn: str | None = None
+    eway_bill_no: str | None = None
+    order_no: str | None = None
+    order_date: date | None = None
+    source_ref: str | None = None  # document id in the local database, for traceability
+
+    @property
+    def party_entry(self) -> LedgerEntry:
+        return self.entries[0]
+
+    def totals(self) -> tuple[Decimal, Decimal]:
+        dr = sum((e.amount for e in self.entries if e.dr_cr == "Dr"), ZERO)
+        cr = sum((e.amount for e in self.entries if e.dr_cr == "Cr"), ZERO)
+        return dr, cr
+
+    @property
+    def balanced(self) -> bool:
+        dr, cr = self.totals()
+        return dr == cr
+
+    def ledgers_used(self) -> set[str]:
+        return {e.ledger for e in self.entries}
+
+    def stock_items_used(self) -> set[tuple[str, str]]:
+        return {(a.stock_item, a.unit) for e in self.entries for a in e.items}
+
+
+@dataclass
+class BuildIssue:
+    code: str
+    message: str
+    severity: Literal["error", "warning"] = "error"
+
+
+@dataclass
+class BuildResult:
+    voucher: Voucher | None
+    issues: list[BuildIssue] = field(default_factory=list)
+
+    @property
+    def ok(self) -> bool:
+        return self.voucher is not None and not any(i.severity == "error" for i in self.issues)
+
+
+# ------------------------------------------------------------------------------------------ mapping
+class LedgerMapping(BaseModel):
+    """Per-company ledger names as they exist in the client's TallyPrime company.
+
+    Name templates may use {rate} (full GST rate, e.g. 18) and {half} (CGST/SGST rate, e.g. 9). Explicit
+    per-rate overrides win over templates. Every name written to the workbook is listed in the export README so
+    the firm can confirm the masters exist before importing.
+    """
+
+    sales_ledger: str = "Sales @{rate}%"
+    sales_ledger_interstate: str | None = "Interstate Sales @{rate}%"
+    sales_ledger_exempt: str = "Sales Exempt"
+    purchase_ledger: str = "Purchase @{rate}%"
+    purchase_ledger_interstate: str | None = "Interstate Purchase @{rate}%"
+    purchase_ledger_exempt: str = "Purchase Exempt"
+    output_cgst: str = "Output CGST @{half}%"
+    output_sgst: str = "Output SGST @{half}%"
+    output_utgst: str = "Output UTGST @{half}%"
+    output_igst: str = "Output IGST @{rate}%"
+    output_cess: str = "Output Cess"
+    input_cgst: str = "Input CGST @{half}%"
+    input_sgst: str = "Input SGST @{half}%"
+    input_utgst: str = "Input UTGST @{half}%"
+    input_igst: str = "Input IGST @{rate}%"
+    input_cess: str = "Input Cess"
+    freight_ledger: str = "Freight Charges"
+    packing_ledger: str = "Packing Charges"
+    other_charges_ledger: str = "Other Charges"
+    round_off_ledger: str = "Round Off"
+    overrides: dict[str, str] = PField(default_factory=dict)  # e.g. {"sales:18": "Local Sales 18%"}
+    party_ledger_by_gstin: dict[str, str] = PField(default_factory=dict)
+    party_ledger_by_name: dict[str, str] = PField(default_factory=dict)
+    use_inventory: bool = False
+    stock_item_by_description: dict[str, str] = PField(default_factory=dict)
+    unit_aliases: dict[str, str] = PField(default_factory=lambda: {"NOS": "Nos", "PCS": "Pcs", "KGS": "Kgs"})
+    voucher_type_names: dict[str, str] = PField(
+        default_factory=lambda: {
+            "sales": "Sales",
+            "purchase": "Purchase",
+            "credit_note": "Credit Note",
+            "debit_note": "Debit Note",
+        }
+    )
+    bill_by_bill: bool = True
+    narration_template: str = "{doc_label} {number} dated {date}"
+
+
+def fmt_rate(r: Decimal) -> str:
+    r = r.normalize()
+    s = f"{r:f}"
+    return s.rstrip("0").rstrip(".") if "." in s else s
+
+
+def _name(mapping: LedgerMapping, key: str, template: str, rate: Decimal | None) -> str:
+    if rate is not None:
+        o = mapping.overrides.get(f"{key}:{fmt_rate(rate)}")
+        if o:
+            return o
+    o = mapping.overrides.get(key)
+    if o:
+        return o
+    if rate is None:
+        return template.replace("@{rate}%", "").replace("@{half}%", "").strip()
+    return template.format(rate=fmt_rate(rate), half=fmt_rate(rate / 2))
+
+
+# ------------------------------------------------------------------------------------------ builder
+_STANDARD_RATES = [Decimal(x) for x in ("0", "0.1", "0.25", "1.5", "3", "5", "6", "12", "18", "28", "40")]
+
+
+def _q(d: Decimal) -> Decimal:
+    return d.quantize(Q2, ROUND_HALF_UP)
+
+
+def _snap_rate(r: Decimal) -> Decimal | None:
+    best = min(_STANDARD_RATES, key=lambda s: abs(s - r))
+    return best if abs(best - r) <= Decimal("0.15") else None
+
+
+def _line_rate(it: LineItem, interstate: bool) -> Decimal | None:
+    if it.gst_rate.effective is not None:
+        return _snap_rate(Decimal(it.gst_rate.effective))
+    taxable = it.taxable_value.effective
+    if not taxable:
+        return None
+    tax = (it.igst.effective or ZERO) if interstate else (it.cgst.effective or ZERO) + (it.sgst.effective or ZERO)
+    if not tax and interstate is False and it.utgst.effective:
+        tax = (it.cgst.effective or ZERO) + it.utgst.effective
+    if not tax:
+        return None
+    return _snap_rate(Decimal(tax) * 100 / Decimal(taxable))
+
+
+def _party_details(p: Party, inv: ExtractedInvoice) -> PartyDetails:
+    g = p.gstin.effective
+    pos = inv.document.place_of_supply.effective or p.state.effective
+    return PartyDetails(
+        mailing_name=p.legal_name.effective,
+        address_lines=[a for a in p.address_lines if a][:5],
+        pincode=p.pincode.effective,
+        state=p.state.effective,
+        country=p.country.effective or "India",
+        gstin=g,
+        registration_type="Regular" if g else "Unregistered/Consumer",
+        place_of_supply=pos,
+    )
+
+
+def _party_ledger(p: Party, mapping: LedgerMapping) -> str | None:
+    g = p.gstin.effective
+    if g and g in mapping.party_ledger_by_gstin:
+        return mapping.party_ledger_by_gstin[g]
+    name = p.legal_name.effective
+    if name and name in mapping.party_ledger_by_name:
+        return mapping.party_ledger_by_name[name]
+    return name
+
+
+def build_voucher(
+    inv: ExtractedInvoice,
+    cls: Classification,
+    mapping: LedgerMapping,
+    *,
+    company_state_code: str | None = None,
+    source_ref: str | None = None,
+) -> BuildResult:
+    issues: list[BuildIssue] = []
+    if cls.category is None or cls.counterparty is None:
+        return BuildResult(None, [BuildIssue("not_classified", cls.reason or "The voucher type is not decided.")])
+    cat = cls.category
+    outward = cat in (VoucherCategory.SALES, VoucherCategory.CREDIT_NOTE)  # company is the supplier
+    reverse = cat in (VoucherCategory.CREDIT_NOTE, VoucherCategory.DEBIT_NOTE)  # mirror of sales / purchase
+    t = inv.totals
+    d = inv.document
+
+    inv_date = d.invoice_date.effective
+    grand = t.grand_total.effective
+    if inv_date is None:
+        issues.append(BuildIssue("missing_date", "Invoice date is missing."))
+    if grand is None or grand <= 0:
+        issues.append(BuildIssue("missing_total", "Invoice total is missing."))
+    party_ledger = _party_ledger(cls.counterparty, mapping)
+    if not party_ledger:
+        issues.append(BuildIssue("missing_party", "Party name is missing, so no party ledger can be chosen."))
+    if issues:
+        return BuildResult(None, issues)
+    assert inv_date is not None and grand is not None and party_ledger is not None
+
+    igst_total = Decimal(t.igst.effective or 0)
+    cgst_total = Decimal(t.cgst.effective or 0)
+    sgst_total = Decimal(t.sgst.effective or 0)
+    utgst_total = Decimal(t.utgst.effective or 0)
+    cess_total = Decimal(t.cess.effective or 0)
+    interstate = igst_total > 0 and cgst_total == 0
+    if igst_total > 0 and (cgst_total > 0 or sgst_total > 0 or utgst_total > 0):
+        return BuildResult(None, [BuildIssue("mixed_tax", "IGST and CGST/SGST both present; review the tax split.")])
+
+    # ---- base (taxable) amounts per rate
+    base_by_rate: OrderedDict[Decimal, Decimal] = OrderedDict()
+    items_by_rate: dict[Decimal, list[LineItem]] = {}
+    tax_total = igst_total if interstate else cgst_total + sgst_total + utgst_total
+    charges = [
+        ("freight", Decimal(t.freight.effective or 0), mapping.freight_ledger),
+        ("packing", Decimal(t.packing.effective or 0), mapping.packing_ledger),
+        ("other", Decimal(t.other_charges.effective or 0), mapping.other_charges_ledger),
+    ]
+    charges_total = sum((c[1] for c in charges), ZERO)
+    usable_items = [it for it in inv.items if it.taxable_value.effective is not None]
+    unknown_rate_items: list[int] = []
+    if usable_items:
+        for it in usable_items:
+            r = _line_rate(it, interstate)
+            if r is None:
+                if tax_total == 0:
+                    r = Decimal(0)
+                else:
+                    single = _single_rate(t.taxable_amount.effective, charges_total, tax_total)
+                    if single is None:
+                        unknown_rate_items.append(it.index)
+                        continue
+                    r = single
+            base_by_rate[r] = base_by_rate.get(r, ZERO) + Decimal(it.taxable_value.effective)  # type: ignore[arg-type]
+            items_by_rate.setdefault(r, []).append(it)
+    else:
+        taxable = t.taxable_amount.effective
+        if taxable is None:
+            return BuildResult(
+                None, [BuildIssue("missing_taxable", "Neither line items nor a taxable total were found.")]
+            )
+        r = _single_rate(taxable, charges_total, tax_total) if tax_total else Decimal(0)
+        if r is None:
+            return BuildResult(
+                None, [BuildIssue("unknown_rate", "The GST rate could not be determined from the totals.")]
+            )
+        base_by_rate[r] = Decimal(taxable)
+    if unknown_rate_items:
+        listed = ", ".join(str(i) for i in unknown_rate_items[:10]) + ("..." if len(unknown_rate_items) > 10 else "")
+        issues.append(
+            BuildIssue(
+                "unknown_rate",
+                f"The invoice mixes GST rates but does not print the rate of item(s) {listed}. "
+                "Enter the GST rate for these items in review.",
+            )
+        )
+    if issues:
+        return BuildResult(None, issues)
+
+    # printed taxable total is authoritative; item sums must agree (validation already flagged differences)
+    printed_taxable = t.taxable_amount.effective
+    if printed_taxable is not None and abs(sum(base_by_rate.values()) - Decimal(printed_taxable)) > Decimal("0.05"):
+        return BuildResult(
+            None,
+            [
+                BuildIssue(
+                    "taxable_mismatch",
+                    f"Line items add up to {sum(base_by_rate.values())} but the taxable total is {printed_taxable}.",
+                )
+            ],
+        )
+
+    # ---- tax per rate: split printed tax totals in proportion to the rate-wise tax implied by the bases
+    tax_split = _split_tax(base_by_rate, charges_total, tax_total)
+
+    # ---- entries
+    def side(normal: DrCr) -> DrCr:
+        """Dr/Cr for a non-party entry: sales-side credits; mirrored for notes; flipped for purchases."""
+        s = normal if outward else ("Dr" if normal == "Cr" else "Cr")
+        if reverse:
+            s = "Dr" if s == "Cr" else "Cr"
+        return s
+
+    party_side: DrCr = "Cr" if side("Cr") == "Dr" else "Dr"
+    entries: list[LedgerEntry] = [LedgerEntry(party_ledger, _q(Decimal(grand)), party_side, "party")]
+    key = "sales" if outward else "purchase"
+    for r, base in base_by_rate.items():
+        if r == 0:
+            name = _name(
+                mapping,
+                f"{key}_exempt",
+                mapping.sales_ledger_exempt if outward else mapping.purchase_ledger_exempt,
+                None,
+            )
+        else:
+            tmpl = mapping.sales_ledger if outward else mapping.purchase_ledger
+            inter_tmpl = mapping.sales_ledger_interstate if outward else mapping.purchase_ledger_interstate
+            name = _name(mapping, key, inter_tmpl if (interstate and inter_tmpl) else tmpl, r)
+        entry = LedgerEntry(name, _q(base), side("Cr"), f"{key}_ledger")
+        if mapping.use_inventory:
+            allocs, why = _allocations(items_by_rate.get(r, []), mapping)
+            if why:
+                issues.append(BuildIssue("inventory_incomplete", why, "warning"))
+            entry.items = allocs
+        entries.append(entry)
+    if any(i.code == "inventory_incomplete" for i in issues):
+        for e in entries:  # all-or-nothing: never mix item and non-item sales/purchase ledgers in one voucher
+            e.items = []
+    for _, amount, ledger in charges:
+        if amount:
+            entries.append(LedgerEntry(ledger, _q(amount), side("Cr"), "charges"))
+    prefix = "output" if outward else "input"
+    for r, tax in tax_split.items():
+        if not tax:
+            continue
+        if interstate:
+            entries.append(
+                LedgerEntry(
+                    _name(mapping, f"{prefix}_igst", getattr(mapping, f"{prefix}_igst"), r), tax, side("Cr"), "tax"
+                )
+            )
+        else:
+            # CGST and the state/UT share are printed totals; keep them exactly
+            share_c, share_s = _split_halves(tax, r, cgst_total, sgst_total + utgst_total, tax_total)
+            s_key = "utgst" if utgst_total > 0 else "sgst"
+            entries.append(
+                LedgerEntry(
+                    _name(mapping, f"{prefix}_cgst", getattr(mapping, f"{prefix}_cgst"), r), share_c, side("Cr"), "tax"
+                )
+            )
+            entries.append(
+                LedgerEntry(
+                    _name(mapping, f"{prefix}_{s_key}", getattr(mapping, f"{prefix}_{s_key}"), r),
+                    share_s,
+                    side("Cr"),
+                    "tax",
+                )
+            )
+    if cess_total:
+        entries.append(
+            LedgerEntry(
+                _name(mapping, f"{prefix}_cess", getattr(mapping, f"{prefix}_cess"), None),
+                _q(cess_total),
+                side("Cr"),
+                "tax",
+            )
+        )
+
+    # ---- round off: whatever makes the printed grand total, if within the printed/derived round-off
+    dr = sum((e.amount for e in entries if e.dr_cr == "Dr"), ZERO)
+    cr = sum((e.amount for e in entries if e.dr_cr == "Cr"), ZERO)
+    gap = dr - cr  # positive: more debit than credit
+    if gap:
+        ro = t.round_off.effective
+        if ro is None or abs(abs(Decimal(ro)) - abs(gap)) > Decimal("0.01") or abs(gap) > Decimal("1.00"):
+            return BuildResult(
+                None,
+                [
+                    BuildIssue(
+                        "unbalanced",
+                        f"Debits and credits differ by {abs(gap)} and this is not explained by a round-off line.",
+                    )
+                ],
+            )
+        entries.append(LedgerEntry(mapping.round_off_ledger, abs(gap), "Cr" if gap > 0 else "Dr", "round_off"))
+
+    entries = [e for e in entries if e.amount != 0 or e.role == "party"]
+    vt = mapping.voucher_type_names.get(cat.value, cat.value.replace("_", " ").title())
+    number = d.invoice_number.effective
+    doc_label = {
+        "sales": "Invoice",
+        "purchase": "Supplier invoice",
+        "credit_note": "Credit note",
+        "debit_note": "Note",
+    }[cat.value]
+    v = Voucher(
+        category=cat,
+        voucher_type_name=vt,
+        date=inv_date,
+        number=number if outward else None,  # purchases: the firm's own numbering; supplier no. goes to Reference
+        change_mode="Item Invoice" if any(e.items for e in entries) else "Accounting Invoice",
+        entries=entries,
+        party=_party_details(cls.counterparty, inv),
+        reference_no=None if outward else number,
+        reference_date=None if outward else inv_date,
+        narration=mapping.narration_template.format(
+            doc_label=doc_label, number=number or "", date=inv_date.strftime("%d-%m-%Y")
+        ),
+        bill_name=(number or None) if mapping.bill_by_bill else None,
+        original_invoice_no=d.original_invoice_number.effective,
+        original_invoice_date=d.original_invoice_date.effective,
+        note_reason=d.note_reason.effective,
+        einvoice_ack_no=d.ack_number.effective,
+        einvoice_ack_date=d.ack_date.effective,
+        einvoice_irn=d.irn.effective,
+        eway_bill_no=d.eway_bill_number.effective,
+        order_no=d.po_number.effective,
+        order_date=d.po_date.effective,
+        source_ref=source_ref,
+    )
+    if cat == VoucherCategory.DEBIT_NOTE and cls.perspective is not None and cls.perspective.value == "buyer":
+        v.supplier_note_no, v.supplier_note_date = number, inv_date
+        v.reference_no, v.reference_date = number, inv_date
+    if not v.balanced:  # cannot happen after the round-off step; kept as a hard guard
+        dr2, cr2 = v.totals()
+        return BuildResult(None, [BuildIssue("unbalanced", f"Voucher does not balance: Dr {dr2} vs Cr {cr2}.")])
+    if company_state_code and v.party.gstin and interstate == (v.party.gstin[:2] == company_state_code):
+        issues.append(
+            BuildIssue(
+                "tax_type_vs_state", "IGST/CGST choice does not match the party's state; please check.", "warning"
+            )
+        )
+    return BuildResult(v, issues)
+
+
+def _single_rate(taxable: Decimal | None, charges: Decimal, tax_total: Decimal) -> Decimal | None:
+    if not taxable:
+        return None
+    return _snap_rate(Decimal(tax_total) * 100 / (Decimal(taxable) + charges))
+
+
+def _split_tax(
+    base_by_rate: OrderedDict[Decimal, Decimal], charges: Decimal, tax_total: Decimal
+) -> dict[Decimal, Decimal]:
+    """Split the printed tax total across rates. Charges are taxed at the highest rate present (GST rule for
+    composite supplies' ancillary charges); any rounding remainder goes to the largest bucket."""
+    if not base_by_rate or tax_total == 0:
+        return dict.fromkeys(base_by_rate, ZERO)
+    bases = dict(base_by_rate)
+    top = max(bases)
+    bases[top] = bases[top] + charges
+    implied = {r: b * r / 100 for r, b in bases.items()}
+    total_implied = sum(implied.values(), ZERO)
+    if total_implied == 0:
+        return {top: _q(tax_total)}
+    split = {r: _q(tax_total * v / total_implied) for r, v in implied.items()}
+    diff = _q(tax_total) - sum(split.values(), ZERO)
+    if diff:
+        biggest = max(split, key=lambda k: split[k])
+        split[biggest] += diff
+    return split
+
+
+def _split_halves(
+    tax: Decimal, rate: Decimal, cgst_total: Decimal, state_total: Decimal, all_total: Decimal
+) -> tuple[Decimal, Decimal]:
+    """Split one rate's intra-state tax into CGST and SGST/UTGST following the printed totals' proportion."""
+    if all_total == 0:
+        return ZERO, ZERO
+    c = _q(tax * cgst_total / all_total)
+    return c, _q(tax - c)
+
+
+def _allocations(items: list[LineItem], mapping: LedgerMapping) -> tuple[list[ItemAllocation], str | None]:
+    out: list[ItemAllocation] = []
+    for it in items:
+        desc = it.description.effective
+        qty = it.quantity.effective
+        rate = it.rate.effective
+        amount = it.taxable_value.effective
+        if not desc or qty is None or rate is None or amount is None:
+            return [], f"Item {it.index} lacks a description, quantity or rate; exported without inventory."
+        name = mapping.stock_item_by_description.get(desc, desc)
+        unit_raw = (it.uom.effective or "").upper().strip(".")
+        unit = mapping.unit_aliases.get(unit_raw, it.uom.effective or "Nos")
+        out.append(
+            ItemAllocation(
+                name, Decimal(qty), unit, Decimal(rate), _q(Decimal(amount)), Decimal(it.discount.effective or 0)
+            )
+        )
+    return out, None
