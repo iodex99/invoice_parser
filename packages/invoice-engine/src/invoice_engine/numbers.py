@@ -18,11 +18,12 @@ _SPACES = re.compile(r"[\s   ]+")
 NUMBER_TOKEN = re.compile(
     r"""
     (?<![\w.])                     # not glued to a word or another number
+    (?<!\d[;:,])                   # nor the tail of a longer one ("200.00" of ".4,200.00", "214.00" of "91;214.00")
     (?P<open>\()?
     (?P<sign>[-−–])?\s*
     (?:₹|Rs\.?|INR)?\s*
     (?P<num>\d{1,3}(?:,\d{2,3})+(?:\.\d+)?|\d+(?:\.\d+)?|\.\d+)
-    (?![.,]\d)                     # never a cut-off prefix of a longer number ("18" of "18.00%" or "18.05.2025")
+    (?![.,;:]\d)                   # never a cut-off prefix of a longer number ("18" of "18.00%", "91" of "91;214.00")
     (?P<close>\))?
     (?:\s*(?P<drcr>Dr|Cr)\b)?
     (?!\w)

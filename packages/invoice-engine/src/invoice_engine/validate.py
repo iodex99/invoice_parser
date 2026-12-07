@@ -249,7 +249,25 @@ def validate_invoice(inv: ExtractedInvoice, cfg: ValidationConfig | None = None,
             and _close(t.subtotal.effective, line_taxable_sum, cfg.sum_tolerance)
         ):
             t.taxable_amount = _derive(t.taxable_amount, t.subtotal.effective, "subtotal")
-        if t.taxable_amount.effective is None:
+        sub = t.subtotal.effective
+        if (
+            t.taxable_amount.effective is None
+            and sub is not None
+            and not _close(sub, line_taxable_sum, cfg.sum_tolerance)
+        ):
+            # The printed sub-total and the lines read disagree, so one of them is misread: neither is taken as the
+            # taxable value.
+            issues.append(
+                Issue(
+                    code="subtotal_sum_mismatch",
+                    severity="error",
+                    message=f"Sum of line amounts {line_taxable_sum:.2f} does not match the sub-total {sub:.2f}.",
+                    fields=["totals.subtotal"],
+                    expected=f"{line_taxable_sum:.2f}",
+                    actual=f"{sub:.2f}",
+                )
+            )
+        elif t.taxable_amount.effective is None:
             t.taxable_amount = _derive(t.taxable_amount, line_taxable_sum, "sum of line taxable values")
         elif not _close(t.taxable_amount.effective, line_taxable_sum, cfg.sum_tolerance):
             # printed taxable may include freight; checked again in the grand total equation

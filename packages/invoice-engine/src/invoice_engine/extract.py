@@ -105,14 +105,15 @@ class Doc:
 _SEP = r"\s*(?:[:#\-.]|no\.?|number)*\s*[:\-#]?\s*"
 LABELS: dict[str, list[str]] = {
     "invoice_number": [
-        r"invoice\s*(?:no|number|#|num)",
+        r"invoice\.?\s*(?:no|number|#|num)",
         r"inv\.?\s*(?:no|#)",
-        r"bill\s*(?:no|number)",
+        r"bill\.?\s*(?:no|number)",
         r"tax\s+invoice\s*(?:no|#)",
         r"document\s*(?:no|number)",
         r"doc\.?\s*no",
-        r"credit\s+note\s*(?:no|number)",
-        r"debit\s+note\s*(?:no|number)",
+        r"credit\s+note\s*(?:no|number|#)",
+        r"debit\s+note\s*(?:no|number|#)",
+        r"(?<![A-Za-z]\s)note\s*(?:no\b|number|#)",  # "Note # CN/25-26/015" under a CREDIT NOTE title; not "Delivery Note No"
         r"voucher\s*no",
         r"invoice\s*serial\s*no",
         r"serial\s+no\.?\s+of\s+invoice",
@@ -157,6 +158,10 @@ def _label_regex(name: str) -> re.Pattern[str]:
     return re.compile(r"(?i)(?<![A-Za-z])(" + "|".join(LABELS[name]) + r")\.?" + _SEP)
 
 
+_OWN_NUMBER_OR_DATE = {"invoice_number", "invoice_date"}
+_REFERS_TO_OTHER = re.compile(r"(?i)\b(?:original|orig\.?|against|ref(?:erence)?\.?|reference\s+to)\s*$")
+
+
 def find_labelled_value(
     doc: Doc, name: str, value_re: re.Pattern[str], *, validate: object = None, max_lines: int | None = None
 ) -> Hit | None:
@@ -166,6 +171,8 @@ def find_labelled_value(
     for li, line in enumerate(lines):
         text = line.text
         for lm in label_re.finditer(text):
+            if name in _OWN_NUMBER_OR_DATE and _REFERS_TO_OTHER.search(text[: lm.start()]):
+                continue  # "Original Invoice No." on a credit note is the other document's number
             rest_start = lm.end()
             # same line, right of the label, before the next wide gap+label
             seg_end = len(text)
@@ -215,8 +222,8 @@ def _is_inv_no(v: str) -> bool:
 
 # ------------------------------------------------------------------------------------------ parties
 _BUYER_LABEL = re.compile(
-    r"(?i)\b(bill(?:ed)?\s*to|buyer(?:'s)?(?!'?s?\s*(?:order|ref|p\.?\s?o\b|purchase))"
-    r"(?:\s*[(\[]?\s*bill(?:ed)?\s*to\s*[)\]]?)?|sold\s*to|customer(?:\s+name)?|"
+    r"(?i)\b(bill(?:ed)?[\s:.]*to|buyer(?:'s)?(?!'?s?\s*(?:order|ref|p\.?\s?o\b|purchase))"
+    r"(?:\s*[(\[]?\s*[bs]ill(?:ed)?\s*to\s*[)\]]?)?|sold\s*to|customer(?:\s+name)?|"
     r"details\s+of\s+(?:receiver|recipient|buyer)|recipient|invoice\s+to|m/s\.?)(?![A-Za-z])"
 )
 _SHIP_LABEL = re.compile(
@@ -246,6 +253,16 @@ _COMPANY_SUFFIX = re.compile(
     r"agencies|& co\.?|and\s+co\.?|company|associates|solutions|services|exports?|impex|distributors?|"
     r"stores?|mart|pharma|textiles?|steels?|motors|foods|technologies)\b"
 )
+
+
+_MONTH_WORD = re.compile(r"(?i)^(jan|feb|mar|apr|may|jun|jul|aug|sep|sept|oct|nov|dec)[a-z]*\.?$")
+
+
+def _only_references(s: str) -> bool:
+    """Nothing but numbers, codes and dates ("SHR/25-26/0104 30-Jun-25"): an invoice number and date that OCR put on
+    the name's line, never a name. A name has at least one word without digits ("3M India Ltd")."""
+    words = [w for w in re.split(r"[\s,;:|]+", s) if w and not re.search(r"\d", w)]
+    return not any(re.search(r"[A-Za-z]{2}", w) and not _MONTH_WORD.match(w) for w in words)
 
 
 def _looks_like_address(s: str) -> bool:
@@ -358,9 +375,9 @@ def _clean_name(s: str) -> str:
 
 
 _LABEL_PREFIX = re.compile(
-    r"(?i)^[(\[]?\s*(m/s\.?|messrs\.?|name\s*[:\-]?|bill(?:ed)?\s*to|ship(?:ped)?\s*to|buyer|consignee|"
+    r"(?i)^[(\[]?\s*(m/s\.?|messrs\.?|name\s*[:\-]?|[bs]ill(?:ed)?[\s:.]*to|ship(?:ped)?\s*to|buyer|consignee|"
     r"sold\s*by|seller|supplier|customer\s+name|details\s+of\s+\w+|from|billed\s*by|vendor)(?![A-Za-z])"
-    r"\s*[)\]]?\s*[:\-]?\s*"  # also a label fragment left in brackets: "(Ship to)", "Bill to)"
+    r"\s*[)\]'`]?\s*[:\-]?\s*"  # also a label fragment left in brackets: "(Ship to)", "Bill to)"
 )
 
 
@@ -376,6 +393,8 @@ def _fill_party(
         if not cleaned:
             continue
         if _DOC_TITLE.fullmatch(cleaned):
+            continue
+        if not name_set and _only_references(cleaned):
             continue
         if not name_set and not _ADDRESS_STOP.search(cleaned) and re.search(r"[A-Za-z]{2}", cleaned):
             if _looks_like_address(cleaned):
@@ -493,7 +512,14 @@ def _letterhead_column(lines: list[tuple[int, Line]]) -> list[tuple[int, Line]]:
     and date on the right), only the words left of that cell belong to the seller, on every letterhead line.
     """
     name_line = next(
-        (ln for _, ln in lines if not _ADDRESS_STOP.search(ln.text) and re.search(r"[A-Za-z]{2}", ln.text)), None
+        (
+            ln
+            for _, ln in lines
+            if not _ADDRESS_STOP.search(ln.text)
+            and re.search(r"[A-Za-z]{2}", ln.text)
+            and not _only_references(ln.text)
+        ),
+        None,
     )
     if name_line is None:
         return lines
@@ -577,7 +603,9 @@ _TOTAL_RULES: list[tuple[str, re.Pattern[str]]] = [
 ]
 # A line that is only "Total" (or "Total Due", "Total (INR)") and an amount. Item tables print such a row with the
 # column sums before tax, so it is taken as the grand total only when other evidence on the page agrees.
-_BARE_TOTAL = re.compile(r"(?i)^\s*total(?:\s+due|\s*\(\s*(?:inr|rs\.?|₹)\s*\))?\s*[:\-]?\s*(?:rs\.?|inr|₹)?\s*[\d(-]")
+_BARE_TOTAL = re.compile(
+    r"(?i)^[\s:;.,'`|]*total(?:\s+due|\s*\(\s*(?:inr|rs\.?|₹)\s*\))?\s*[:\-]?\s*(?:rs\.?|inr|₹)?\s*[\d(-]"
+)
 _ADDS_TO_TOTAL = ("freight", "packing", "other_charges", "cgst", "sgst", "utgst", "igst", "cess", "tcs", "round_off")
 _AMOUNT_WORDS = re.compile(
     r"(?i)(?:amount\s+(?:chargeable\s+)?in\s+words|in\s+words|rupees|inr)\s*[:\-]?\s*(.*\bonly\b)"
