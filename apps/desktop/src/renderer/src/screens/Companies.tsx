@@ -1,6 +1,7 @@
 import type { Company, LearnedRule, VoucherCategory } from '@invoice-parser/shared-types';
 import { useId, useMemo, useState, type ReactNode } from 'react';
 import { ApiError, errorMessage, get, patch, post } from '../api';
+import { LedgerMappingEditor, parseLedgerJson } from '../components/LedgerMappingEditor';
 import { Button, Empty, ErrorBox, Loading, Notice, PageHeader, SelectField, TextField } from '../components/ui';
 import { useLoad } from '../hooks';
 import { useSession } from '../state/session';
@@ -36,18 +37,6 @@ function toDraft(c: Company | null): Draft {
   };
 }
 
-/** Parse the ledger mapping editor; returns the object or a readable error. */
-export function parseLedgerJson(text: string): { ok: true; value: Record<string, unknown> } | { ok: false; error: string } {
-  if (!text.trim()) return { ok: true, value: {} };
-  try {
-    const v: unknown = JSON.parse(text);
-    if (!v || typeof v !== 'object' || Array.isArray(v)) return { ok: false, error: 'The mapping must be a JSON object { … }.' };
-    return { ok: true, value: v as Record<string, unknown> };
-  } catch (e) {
-    return { ok: false, error: `Not valid JSON: ${e instanceof Error ? e.message : String(e)}` };
-  }
-}
-
 function CompanyEditor({
   company,
   onSaved,
@@ -63,14 +52,14 @@ function CompanyEditor({
   const [error, setError] = useState<string | null>(null);
   const [stale, setStale] = useState(false);
   const [busy, setBusy] = useState(false);
-  const ledgerId = useId();
   const ledger = useMemo(() => parseLedgerJson(d.ledger), [d.ledger]);
+  const [ledgerFormOk, setLedgerFormOk] = useState(true);
   const editable = can('manage_companies') && !readOnly;
   const set = <K extends keyof Draft>(k: K, v: Draft[K]): void => setD((x) => ({ ...x, [k]: v }));
 
   const save = async (): Promise<void> => {
-    if (!ledger.ok) {
-      setError(ledger.error);
+    if (!ledger.ok || !ledgerFormOk) {
+      setError(ledger.ok ? 'Fix the highlighted ledger names first.' : ledger.error);
       return;
     }
     if (d.state_code && !/^\d{2}$/.test(d.state_code)) {
@@ -153,31 +142,17 @@ function CompanyEditor({
             </div>
           ) : null}
         </div>
-        <div className="form-row">
-          <label htmlFor={ledgerId} className="label">
-            Tally ledger mapping (JSON)
-          </label>
-          <textarea
-            id={ledgerId}
-            className={`input mono${ledger.ok ? '' : ' input-invalid'}`}
-            rows={14}
-            spellCheck={false}
-            value={d.ledger}
-            aria-invalid={!ledger.ok}
-            aria-describedby={`${ledgerId}-hint`}
-            onChange={(e) => set('ledger', e.target.value)}
-          />
-          <div id={`${ledgerId}-hint`} className={ledger.ok ? 'hint' : 'hint hint-error'} role={ledger.ok ? undefined : 'alert'}>
-            {ledger.ok
-              ? 'Ledger names exactly as they exist in the client’s TallyPrime company. {rate} = full GST rate, {half} = CGST/SGST rate. Unknown keys are refused by the server.'
-              : ledger.error}
-          </div>
-        </div>
+        <LedgerMappingEditor
+          key={version}
+          text={d.ledger}
+          onText={(t) => set('ledger', t)}
+          onValidity={setLedgerFormOk}
+        />
       </fieldset>
       <ErrorBox message={error} />
       <div className="row gap">
         {editable ? (
-          <Button variant="primary" busy={busy} disabled={!d.name.trim() || !ledger.ok} onClick={() => void save()}>
+          <Button variant="primary" busy={busy} disabled={!d.name.trim() || !ledger.ok || !ledgerFormOk} onClick={() => void save()}>
             {company ? 'Save changes' : 'Create company'}
           </Button>
         ) : null}

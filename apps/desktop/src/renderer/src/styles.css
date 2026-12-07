@@ -1136,3 +1136,232 @@ tr.sev-warning > td:first-child {
 .export-detail {
   padding: 4px 8px;
 }
+
+/* accessibility helper: visible to screen readers only */
+.sr-only {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  padding: 0;
+  margin: -1px;
+  overflow: hidden;
+  clip: rect(0, 0, 0, 0);
+  white-space: nowrap;
+  border: 0;
+}
+.row.between {
+  justify-content: space-between;
+}
+
+/* queue: search, sort, counts */
+.queue-tools {
+  display: flex;
+  gap: 12px;
+  align-items: center;
+  margin-bottom: 8px;
+}
+.queue-tools .search {
+  flex: 1;
+  max-width: 520px;
+}
+.queue-tools .search .input {
+  width: 100%;
+}
+.queue-tools .sort {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+.chip-n {
+  display: inline-block;
+  min-width: 18px;
+  margin-left: 6px;
+  padding: 0 5px;
+  border-radius: 8px;
+  background: var(--line-soft);
+  color: var(--muted);
+  font-size: 11px;
+  font-variant-numeric: tabular-nums;
+  text-align: center;
+}
+.chip-on .chip-n {
+  background: rgba(255, 255, 255, 0.25);
+  color: #fff;
+}
+.badge-warn {
+  background: var(--warn-soft);
+  color: var(--warn);
+}
+
+/* dashboard: getting started and next up */
+.checklist h2,
+.next-up h2 {
+  margin-top: 0;
+}
+.steps {
+  list-style: none;
+  margin: 4px 0 0;
+  padding: 0;
+}
+.steps li {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 8px 4px;
+  border-top: 1px solid var(--line-soft);
+}
+.steps li:first-child {
+  border-top: 0;
+}
+.step-mark {
+  flex: none;
+  width: 20px;
+  height: 20px;
+  border-radius: 50%;
+  border: 2px solid var(--line);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 12px;
+  font-weight: 700;
+}
+.step-done .step-mark {
+  background: var(--ok);
+  border-color: var(--ok);
+  color: #fff;
+}
+.step-next .step-mark {
+  border-color: var(--accent);
+}
+.step-text {
+  flex: 1;
+  min-width: 0;
+}
+.step-done .step-label {
+  color: var(--muted);
+}
+.step-next .step-label {
+  font-weight: 600;
+}
+.next-up {
+  border-left: 3px solid var(--accent);
+}
+.next-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+}
+.next-list li {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 6px 0;
+  border-top: 1px solid var(--line-soft);
+}
+.next-list li:first-child {
+  border-top: 0;
+}
+
+/* batches: drop zone */
+.dropzone {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+  padding: 18px 20px;
+  margin-bottom: 12px;
+  border: 2px dashed #b8cdee;
+  border-radius: 8px;
+  background: #f7faff;
+  transition: background 0.1s, border-color 0.1s;
+}
+.dropzone-on {
+  border-color: var(--accent);
+  background: var(--accent-soft);
+}
+.dropzone-title {
+  font-size: 16px;
+  font-weight: 600;
+  margin-bottom: 2px;
+}
+.dropzone-side {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+}
+
+/* help */
+.help .card {
+  margin-bottom: 12px;
+}
+.help-steps {
+  margin: 4px 0 8px;
+  padding-left: 20px;
+}
+.help-steps li {
+  margin: 4px 0;
+}
+.gloss {
+  margin: 0;
+}
+.gloss > div {
+  display: grid;
+  grid-template-columns: 130px 1fr;
+  gap: 10px;
+  padding: 5px 0;
+  border-top: 1px solid var(--line-soft);
+}
+.gloss > div:first-child {
+  border-top: 0;
+}
+.gloss dt {
+  margin: 0;
+}
+.gloss dt .badge {
+  margin-left: 0;
+}
+.gloss dd {
+  margin: 0;
+}
+.gloss-text dt {
+  font-weight: 600;
+}
+
+/* company: ledger mapping form */
+.ledger-map {
+  border-top: 1px solid var(--line-soft);
+  padding-top: 10px;
+}
+.lm-section {
+  border: 1px solid var(--line-soft);
+  border-radius: var(--radius);
+  padding: 8px 12px 10px;
+  margin: 10px 0 0;
+}
+.lm-section legend {
+  font-weight: 600;
+  padding: 0 4px;
+}
+.lm-row {
+  display: grid;
+  grid-template-columns: 180px minmax(180px, 360px) 1fr;
+  gap: 10px;
+  align-items: center;
+  margin: 4px 0;
+}
+.lm-label {
+  color: var(--muted);
+}
+.lm-preview {
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.ledger-map .check {
+  display: flex;
+  margin: 4px 0;
+}
+.lm-section .form-row {
+  margin-top: 10px;
+}

@@ -1,7 +1,6 @@
-import type { BulkApproveResult, DocumentList, DocumentStatus } from '@invoice-parser/shared-types';
-import { useMemo, useState, type ReactNode } from 'react';
-import { errorMessage, post } from '../api';
-import { get } from '../api';
+import type { BulkApproveResult, DocumentList, DocumentSort, DocumentStatus } from '@invoice-parser/shared-types';
+import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
+import { errorMessage, get, post } from '../api';
 import { Button, DOC_STATUS_LABEL, DocStatusBadge, Empty, ErrorBox, Loading, PageHeader } from '../components/ui';
 import { useInterval, useLoad } from '../hooks';
 import { formatCount, formatDate, formatINR } from '../lib/format';
@@ -22,6 +21,40 @@ const FILTERS: { label: string; statuses: DocumentStatus[] }[] = [
 
 const PAGE = 100;
 
+const SORTS: { value: string; label: string; sort: DocumentSort; order: 'asc' | 'desc' }[] = [
+  { value: 'created-asc', label: 'Oldest upload first', sort: 'created', order: 'asc' },
+  { value: 'created-desc', label: 'Newest upload first', sort: 'created', order: 'desc' },
+  { value: 'invoice_date-desc', label: 'Invoice date, newest', sort: 'invoice_date', order: 'desc' },
+  { value: 'invoice_date-asc', label: 'Invoice date, oldest', sort: 'invoice_date', order: 'asc' },
+  { value: 'total-desc', label: 'Total, highest', sort: 'total', order: 'desc' },
+  { value: 'total-asc', label: 'Total, lowest', sort: 'total', order: 'asc' },
+  { value: 'name-asc', label: 'File name A–Z', sort: 'name', order: 'asc' },
+  { value: 'status-asc', label: 'Status', sort: 'status', order: 'asc' },
+];
+
+const EMPTY_HINT: Record<string, string> = {
+  'To review': 'Nothing is waiting for review.',
+  'Auto-ready': 'No auto-ready documents. A document is auto-ready when every key field was read with high confidence and nothing needs checking.',
+  Approved: 'No approved documents waiting for export.',
+  Problems: 'No files failed, need a password or were unsupported.',
+};
+
+function countFor(counts: Partial<Record<DocumentStatus, number>> | undefined, statuses: DocumentStatus[]): number | null {
+  if (!counts) return null;
+  const keys = statuses.length ? statuses : (Object.keys(counts) as DocumentStatus[]);
+  return keys.reduce((n, k) => n + (counts[k] ?? 0), 0);
+}
+
+/** Debounced copy of a value. */
+function useDebounced<T>(value: T, ms: number): T {
+  const [v, setV] = useState(value);
+  useEffect(() => {
+    const id = window.setTimeout(() => setV(value), ms);
+    return () => window.clearTimeout(id);
+  }, [value, ms]);
+  return v;
+}
+
 export function QueueScreen({ initial }: { initial: Extract<Route, { name: 'queue' }> }): ReactNode {
   const { companyId, company, can, readOnly, navigate, notify } = useSession();
   const [statuses, setStatuses] = useState<DocumentStatus[]>(
@@ -32,6 +65,25 @@ export function QueueScreen({ initial }: { initial: Extract<Route, { name: 'queu
   const [selected, setSelected] = useState<Set<string>>(new Set());
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [search, setSearch] = useState('');
+  const [sortKey, setSortKey] = useState(SORTS[0]!.value);
+  const term = useDebounced(search.trim(), 300);
+  const sort = SORTS.find((x) => x.value === sortKey) ?? SORTS[0]!;
+  const searchRef = useRef<HTMLInputElement>(null);
+
+  // "/" jumps to the search box, as in most list screens
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent): void => {
+      const t = e.target as HTMLElement | null;
+      if (e.key !== '/' || e.ctrlKey || e.metaKey || e.altKey) return;
+      if (t && (t.tagName === 'INPUT' || t.tagName === 'TEXTAREA' || t.tagName === 'SELECT' || t.isContentEditable)) return;
+      e.preventDefault();
+      searchRef.current?.focus();
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, []);
+  useEffect(() => setOffset(0), [term, sortKey]);
 
   const list = useLoad(
     () =>
@@ -39,10 +91,13 @@ export function QueueScreen({ initial }: { initial: Extract<Route, { name: 'queu
         company_id: batchId ? '' : (companyId ?? ''),
         batch_id: batchId ?? '',
         status: statuses,
+        q: term,
+        sort: sort.sort,
+        order: sort.order,
         limit: PAGE,
         offset,
       }),
-    [companyId, batchId, statuses.join(','), offset],
+    [companyId, batchId, statuses.join(','), offset, term, sortKey],
   );
   const items = useMemo(() => list.data?.items ?? [], [list.data]);
   const processing = items.some((d) => d.status === 'queued' || d.status === 'processing');
@@ -99,9 +154,40 @@ export function QueueScreen({ initial }: { initial: Extract<Route, { name: 'queu
           </>
         }
       />
+      <div className="queue-tools">
+        <div className="search">
+          <label htmlFor="queue-search" className="sr-only">
+            Search documents
+          </label>
+          <input
+            id="queue-search"
+            ref={searchRef}
+            className="input"
+            type="search"
+            placeholder="Search file, invoice no., GSTIN, party or amount   ( / )"
+            value={search}
+            maxLength={100}
+            onChange={(e) => setSearch(e.target.value)}
+            onKeyDown={(e) => {
+              if (e.key === 'Escape') setSearch('');
+            }}
+          />
+        </div>
+        <label className="sort">
+          <span className="muted small">Sort</span>
+          <select className="input" value={sortKey} onChange={(e) => setSortKey(e.target.value)}>
+            {SORTS.map((o) => (
+              <option key={o.value} value={o.value}>
+                {o.label}
+              </option>
+            ))}
+          </select>
+        </label>
+      </div>
       <div className="chips" role="group" aria-label="Filter by status">
         {FILTERS.map((f) => {
           const on = f.statuses.join(',') === statuses.join(',');
+          const n = countFor(list.data?.counts, f.statuses);
           return (
             <button
               key={f.label}
@@ -115,6 +201,7 @@ export function QueueScreen({ initial }: { initial: Extract<Route, { name: 'queu
               }}
             >
               {f.label}
+              {n !== null ? <span className="chip-n">{formatCount(n)}</span> : null}
             </button>
           );
         })}
@@ -137,7 +224,30 @@ export function QueueScreen({ initial }: { initial: Extract<Route, { name: 'queu
       ) : null}
       <ErrorBox message={error ?? list.error} onRetry={list.error ? () => void list.reload() : undefined} />
       {list.loading && !list.data ? <Loading /> : null}
-      {list.data && items.length === 0 ? <Empty>No documents match this filter.</Empty> : null}
+      {list.data && items.length === 0 ? (
+        <Empty>
+          {term ? (
+            <>
+              Nothing matches “{term}” here.{' '}
+              {statuses.length ? (
+                <button type="button" className="link" onClick={() => setStatuses([])}>
+                  Search all statuses
+                </button>
+              ) : null}
+            </>
+          ) : (
+            <>
+              {EMPTY_HINT[FILTERS.find((f) => f.statuses.join(',') === statuses.join(','))?.label ?? ''] ??
+                'No documents match this filter.'}{' '}
+              {can('upload') && !readOnly ? (
+                <button type="button" className="link" onClick={() => navigate({ name: 'batches' })}>
+                  Upload invoices
+                </button>
+              ) : null}
+            </>
+          )}
+        </Empty>
+      ) : null}
       {items.length > 0 ? (
         <table className="table table-click">
           <thead>
@@ -172,7 +282,11 @@ export function QueueScreen({ initial }: { initial: Extract<Route, { name: 'queu
                     {d.original_name}
                   </button>
                   {d.part_index ? <span className="muted small"> (part {d.part_index + 1})</span> : null}
-                  {d.locked_by ? <span className="badge" title="Someone is reviewing this">In review</span> : null}
+                  {d.locked_by ? (
+                    <span className="badge" title="Someone else has this document open for review">
+                      In review
+                    </span>
+                  ) : null}
                 </td>
                 <td className="mono">{d.invoice_number ?? '—'}</td>
                 <td>{formatDate(d.invoice_date)}</td>
@@ -182,7 +296,14 @@ export function QueueScreen({ initial }: { initial: Extract<Route, { name: 'queu
                 <td className="cap">{d.category?.replace('_', ' ') ?? '—'}</td>
                 <td>
                   <DocStatusBadge status={d.status} />
-                  {d.duplicates ? <span className="badge doc-duplicate">Dup?</span> : null}
+                  {d.duplicates ? (
+                    <span
+                      className="badge badge-warn"
+                      title={`Looks like ${d.duplicates === 1 ? 'another document' : `${d.duplicates} other documents`} (same supplier and invoice number, or the same file). Open it to compare.`}
+                    >
+                      Possible duplicate
+                    </span>
+                  ) : null}
                 </td>
                 <td className="small ellipsis" title={d.status_reason ?? ''}>
                   {d.status_reason ?? ''}

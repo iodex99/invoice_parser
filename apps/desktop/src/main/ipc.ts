@@ -7,6 +7,7 @@ import { app, BrowserWindow, dialog, ipcMain, type IpcMainInvokeEvent } from 'el
 import type { UploadResult } from '@invoice-parser/shared-types';
 import {
   IpcValidationError,
+  validateDroppedPaths,
   validateId,
   validateInt,
   validateRequest,
@@ -69,12 +70,30 @@ async function upload(ctx: IpcContext, batchId: string): Promise<Result<UploadOu
     properties: ['openFile', 'multiSelections', 'dontAddToRecent'],
     filters: [{ name: 'Invoices (PDF or image)', extensions: UPLOAD_EXTENSIONS }],
   });
-  const outcome: UploadOutcome = { cancelled: pick.canceled, accepted: 0, rejected: [], failed: [] };
-  if (pick.canceled || pick.filePaths.length === 0) return { ok: true, status: 200, data: { ...outcome, cancelled: true } };
-  const paths = pick.filePaths.slice(0, MAX_FILES);
-  for (const p of pick.filePaths.slice(MAX_FILES)) {
-    outcome.failed.push({ name: basename(p), reason: `Only ${MAX_FILES} files can be added at a time.` });
+  if (pick.canceled || pick.filePaths.length === 0) {
+    return { ok: true, status: 200, data: { cancelled: true, accepted: 0, rejected: [], failed: [] } };
   }
+  return sendFiles(ctx, win, batchId, pick.filePaths);
+}
+
+async function sendFiles(
+  ctx: IpcContext,
+  win: BrowserWindow,
+  batchId: string,
+  filePaths: string[],
+): Promise<Result<UploadOutcome>> {
+  const outcome: UploadOutcome = { cancelled: false, accepted: 0, rejected: [], failed: [] };
+  const paths: string[] = [];
+  for (const p of filePaths) {
+    if (paths.length >= MAX_FILES) {
+      outcome.failed.push({ name: basename(p), reason: `Only ${MAX_FILES} files can be added at a time.` });
+    } else if (!UPLOAD_EXTENSIONS.includes(extname(p).slice(1).toLowerCase())) {
+      outcome.failed.push({ name: basename(p), reason: 'Not a PDF or image file.' });
+    } else {
+      paths.push(p);
+    }
+  }
+  if (paths.length === 0) return { ok: true, status: 200, data: outcome };
   const total = paths.length;
   let sent = 0;
   const progress = (): void => win.webContents.send(CH.uploadProgress, { batchId, sent, total });
@@ -84,9 +103,9 @@ async function upload(ctx: IpcContext, batchId: string): Promise<Result<UploadOu
     const form = new FormData();
     for (const p of group) {
       const ext = extname(p).toLowerCase();
-      const info = await stat(p);
-      if (!info.isFile()) {
-        outcome.failed.push({ name: basename(p), reason: 'Not a file.' });
+      const info = await stat(p).catch(() => null);
+      if (!info?.isFile()) {
+        outcome.failed.push({ name: basename(p), reason: info ? 'Not a file.' : 'File not found.' });
         continue;
       }
       // file-backed blob: read lazily while streaming, not loaded into memory up front
@@ -175,6 +194,12 @@ export function registerIpc(ctx: IpcContext): void {
   );
 
   handle(ctx, CH.upload, async (_e, batchId) => upload(ctx, validateId(batchId)));
+
+  handle(ctx, CH.uploadPaths, async (_e, batchId, paths) => {
+    const win = ctx.getWindow();
+    if (!win) return failure(0, 'no_window', 'No window.');
+    return sendFiles(ctx, win, validateId(batchId), validateDroppedPaths(paths, 5 * MAX_FILES));
+  });
 
   handle(ctx, CH.saveExport, async (_e, exportId, sha256) =>
     saveExport(ctx, validateId(exportId), validateSha256(sha256)),

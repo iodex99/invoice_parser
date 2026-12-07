@@ -15,7 +15,8 @@ export type Route =
   | { name: 'audit' }
   | { name: 'backups' }
   | { name: 'license' }
-  | { name: 'privacy' };
+  | { name: 'privacy' }
+  | { name: 'help' };
 
 export interface Toast {
   id: number;

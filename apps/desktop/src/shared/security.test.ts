@@ -4,6 +4,7 @@ import {
   isJsonValue,
   IpcValidationError,
   stripSecrets,
+  validateDroppedPaths,
   validateId,
   validateInt,
   validateRequest,
@@ -133,6 +134,14 @@ describe('argument validators', () => {
     expect(validateSha256('a'.repeat(64))).toBe('a'.repeat(64));
     expect(() => validateSha256('A'.repeat(64))).toThrow();
     expect(() => validateSha256('abc')).toThrow();
+  });
+  it('dropped file paths: absolute, bounded, no NUL', () => {
+    const ok = ['C:\\Users\\a\\inv.pdf', 'd:/scans/x.png', '\\\\server\\share\\b.pdf', '/home/u/c.jpg'];
+    expect(validateDroppedPaths(ok, 10)).toEqual(ok);
+    for (const bad of [[], 'C:\\a.pdf', [5], ['inv.pdf'], ['..\\x.pdf'], ['C:\\a\0.pdf'], ['\\\\'], ['x'.repeat(2000)]]) {
+      expect(() => validateDroppedPaths(bad, 10)).toThrow(IpcValidationError);
+    }
+    expect(() => validateDroppedPaths(['C:\\a.pdf', 'C:\\b.pdf'], 1)).toThrow();
   });
   it('strips session secrets from responses', () => {
     expect(stripSecrets({ token: 't', mfa_token: 'm', user: { id: '1' } })).toEqual({ user: { id: '1' } });

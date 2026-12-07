@@ -1,5 +1,5 @@
 import type { Batch, DocumentStatus } from '@invoice-parser/shared-types';
-import { useEffect, useState, type FormEvent, type ReactNode } from 'react';
+import { useEffect, useState, type DragEvent, type FormEvent, type ReactNode } from 'react';
 import { errorMessage, get, post, unwrap } from '../api';
 import { Button, DOC_STATUS_LABEL, Empty, ErrorBox, Loading, Notice, PageHeader, TextField } from '../components/ui';
 import { useInterval, useLoad } from '../hooks';
@@ -8,6 +8,15 @@ import { useSession } from '../state/session';
 import type { UploadOutcome, UploadProgress } from '../../../shared/ipc';
 
 const IN_FLIGHT: DocumentStatus[] = ['queued', 'processing'];
+const ACCEPTED = /\.(pdf|png|jpe?g|tiff?|bmp|webp)$/i;
+
+function defaultBatchName(): string {
+  const d = new Date();
+  const p = (n: number): string => String(n).padStart(2, '0');
+  return `Upload ${p(d.getDate())}-${p(d.getMonth() + 1)}-${d.getFullYear()} ${p(d.getHours())}:${p(d.getMinutes())}`;
+}
+
+const hasFiles = (e: DragEvent): boolean => Array.from(e.dataTransfer?.types ?? []).includes('Files');
 
 export function isBatchBusy(b: Batch): boolean {
   return IN_FLIGHT.some((s) => (b.documents_by_status[s] ?? 0) > 0);
@@ -43,6 +52,10 @@ export function BatchesScreen(): ReactNode {
   const [upload, setUpload] = useState<UploadProgress | null>(null);
   const [lastUpload, setLastUpload] = useState<(UploadOutcome & { batch: string }) | null>(null);
   const canUpload = can('upload') && !readOnly;
+  const [target, setTarget] = useState<string>('');
+  const [dragging, setDragging] = useState(false);
+  const open = (list.data ?? []).filter((b) => b.status === 'open' || b.status === 'paused');
+  const targetBatch = open.find((b) => b.id === target) ?? open[0];
 
   // poll every 2 s while anything is queued or being read
   const polling = (list.data ?? []).some(isBatchBusy);
@@ -71,10 +84,66 @@ export function BatchesScreen(): ReactNode {
     setBusy(`upload:${b.id}`);
     try {
       const r = unwrap(await window.ip.chooseAndUploadFiles(b.id));
-      if (!r.cancelled) {
-        setLastUpload({ ...r, batch: b.name });
-        notify(`${r.accepted} file(s) added to ${b.name}.`, r.rejected.length || r.failed.length ? 'info' : 'success');
-      }
+      if (!r.cancelled) report(b, r);
+      await list.reload();
+    } catch (err) {
+      setError(errorMessage(err));
+    } finally {
+      setBusy(null);
+      setUpload(null);
+    }
+  };
+
+  /** Batch to add files to: the chosen open batch, or a new one named after the date. */
+  const ensureBatch = async (): Promise<Batch | null> => {
+    if (targetBatch) return targetBatch;
+    if (!companyId) return null;
+    const b = await post<Batch>(`/api/companies/${companyId}/batches`, { name: defaultBatchName() });
+    setTarget(b.id);
+    return b;
+  };
+
+  const report = (b: Batch, r: UploadOutcome): void => {
+    setLastUpload({ ...r, batch: b.name });
+    const off = r.rejected.length + r.failed.length;
+    notify(
+      `${formatCount(r.accepted)} file(s) added to ${b.name}.${off ? ` ${formatCount(off)} not added — see the list.` : ' Reading has started.'}`,
+      off ? 'info' : 'success',
+    );
+  };
+
+  const dropFiles = async (files: File[]): Promise<void> => {
+    if (!files.length) return;
+    const usable = files.filter((f) => ACCEPTED.test(f.name));
+    if (!usable.length) {
+      setError('Only PDF and image files (PNG, JPG, TIFF, BMP, WebP) can be added.');
+      return;
+    }
+    setError(null);
+    setBusy('drop');
+    try {
+      const b = await ensureBatch();
+      if (!b) return;
+      const r = unwrap(await window.ip.uploadDroppedFiles(b.id, usable));
+      const skipped = files.filter((f) => !ACCEPTED.test(f.name)).map((f) => ({ name: f.name, reason: 'Not a PDF or image file.' }));
+      report(b, { ...r, failed: [...r.failed, ...skipped] });
+      await list.reload();
+    } catch (err) {
+      setError(errorMessage(err));
+    } finally {
+      setBusy(null);
+      setUpload(null);
+    }
+  };
+
+  const chooseFiles = async (): Promise<void> => {
+    setError(null);
+    setBusy('drop');
+    try {
+      const b = await ensureBatch();
+      if (!b) return;
+      const r = unwrap(await window.ip.chooseAndUploadFiles(b.id));
+      if (!r.cancelled) report(b, r);
       await list.reload();
     } catch (err) {
       setError(errorMessage(err));
@@ -108,11 +177,64 @@ export function BatchesScreen(): ReactNode {
   }
 
   return (
-    <div>
+    <div
+      onDragOver={(e) => {
+        if (!canUpload || !hasFiles(e)) return;
+        e.preventDefault();
+        e.dataTransfer.dropEffect = 'copy';
+        if (!dragging) setDragging(true);
+      }}
+      onDragLeave={(e) => {
+        if (e.currentTarget === e.target || !e.currentTarget.contains(e.relatedTarget as Node | null)) setDragging(false);
+      }}
+      onDrop={(e) => {
+        if (!canUpload || !hasFiles(e)) return;
+        e.preventDefault();
+        setDragging(false);
+        if (!busy) void dropFiles(Array.from(e.dataTransfer.files));
+      }}
+    >
       <PageHeader title="Batches & upload" sub={company?.name} />
       {canUpload ? (
+        <section className={`dropzone${dragging ? ' dropzone-on' : ''}`} aria-label="Add invoices">
+          <div className="dropzone-main">
+            <div className="dropzone-title">{dragging ? 'Drop to add these files' : 'Drag invoices here'}</div>
+            <div className="small muted">
+              PDFs, scans and photos (PNG, JPG, TIFF). Files are read on this server only.
+            </div>
+          </div>
+          <div className="dropzone-side">
+            {open.length > 1 ? (
+              <label className="small">
+                Add to{' '}
+                <select className="input" value={targetBatch?.id ?? ''} onChange={(e) => setTarget(e.target.value)}>
+                  {open.map((b) => (
+                    <option key={b.id} value={b.id}>
+                      {b.name}
+                    </option>
+                  ))}
+                </select>
+              </label>
+            ) : (
+              <span className="small muted">
+                {targetBatch ? (
+                  <>
+                    Adds to <strong>{targetBatch.name}</strong>
+                  </>
+                ) : (
+                  'A new batch is created for them'
+                )}
+              </span>
+            )}
+            <Button variant="primary" busy={busy === 'drop'} disabled={!!busy} onClick={() => void chooseFiles()}>
+              Choose files…
+            </Button>
+          </div>
+        </section>
+      ) : null}
+      {canUpload ? (
         <form className="card row gap end" onSubmit={(e) => void create(e)} aria-label="New batch">
-          <TextField label="New batch name" value={name} onChange={setName} maxLength={256}
+          <TextField label="Or start a new batch" value={name} onChange={setName} maxLength={256}
             placeholder="e.g. Purchase bills April 2025" />
           <Button type="submit" variant="primary" busy={busy === 'create'} disabled={!name.trim()}>
             Create batch
@@ -129,7 +251,7 @@ export function BatchesScreen(): ReactNode {
         <Notice kind="warning">
           <div>
             <strong>{lastUpload.batch}:</strong> {lastUpload.accepted} accepted, {lastUpload.rejected.length} rejected
-            {lastUpload.failed.length ? `, ${lastUpload.failed.length} not sent` : ''}.
+            {lastUpload.failed.length ? `, ${lastUpload.failed.length} not added` : ''}.
           </div>
           <ul className="compact-list">
             {[...lastUpload.rejected, ...lastUpload.failed].slice(0, 30).map((r, i) => (
@@ -145,7 +267,9 @@ export function BatchesScreen(): ReactNode {
       ) : null}
       {list.loading && !list.data ? <Loading /> : null}
       <ErrorBox message={list.error} onRetry={() => void list.reload()} />
-      {list.data && list.data.length === 0 ? <Empty>No batches yet for this company.</Empty> : null}
+      {list.data && list.data.length === 0 ? (
+        <Empty>No batches yet for this company. Drop invoices above to start one.</Empty>
+      ) : null}
       {list.data && list.data.length > 0 ? (
         <table className="table">
           <thead>

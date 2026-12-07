@@ -392,3 +392,54 @@ export function bboxStyle(b: BBox): { left: string; top: string; width: string; 
   const pct = (v: number): string => `${(v * 100).toFixed(3)}%`;
   return { left: pct(x0), top: pct(y0), width: pct(x1 - x0), height: pct(y1 - y0) };
 }
+
+// ------------------------------------------------------------------------------------------ review order
+/** Every field path in the order the review form shows them (header groups, then line items by column). */
+export function fieldOrder(inv: ExtractedInvoice | null | undefined): string[] {
+  if (!inv) return [];
+  const out: string[] = [];
+  for (const g of GROUPS) {
+    if (!getAtPath(inv, g.root)) continue;
+    for (const f of g.fields) out.push(`${g.root}.${f.key}`);
+  }
+  inv.items.forEach((_, i) => {
+    for (const c of ITEM_COLUMNS) out.push(`items.${i}.${c.key}`);
+  });
+  return out;
+}
+
+const DOUBTFUL: ReadonlySet<FieldStatus> = new Set(['uncertain', 'missing', 'invalid', 'conflict']);
+/** Usually not printed at all; their absence is normal (reverse charge not shown means "No"). */
+const OFTEN_ABSENT = /^(document\.reverse_charge|items\.\d+\.(discount|cgst|sgst|igst|uom))$/;
+const SECONDARY: ReadonlySet<string> = new Set(
+  GROUPS.flatMap((g) => g.fields.filter((f) => f.secondary).map((f) => `${g.root}.${f.key}`)),
+);
+
+/**
+ * Fields a reviewer still has to look at, in form order: a doubtful reading (uncertain, missing, invalid,
+ * conflicting) not yet resolved by the reviewer, or a field with an error or warning. An empty optional field with
+ * nothing wrong is not listed; neither is one with an unsaved edit.
+ */
+export function attentionPaths(
+  inv: ExtractedInvoice | null | undefined,
+  issues: Map<string, Issue[]>,
+  drafts: Record<string, unknown> = {},
+): string[] {
+  return fieldOrder(inv).filter((path) => {
+    if (path in drafts) return false;
+    const sev = worstSeverity(issuesFor(issues, path));
+    if (sev === 'error' || sev === 'warning') return true;
+    const f = getField(inv, path);
+    if (!f || f.user_value !== null || !DOUBTFUL.has(f.status)) return false;
+    return !(f.status === 'missing' && (SECONDARY.has(path) || OFTEN_ABSENT.test(path)));
+  });
+}
+
+/** The next (or previous) path to check after ``current``, wrapping around; null when nothing is left. */
+export function nextAttention(order: string[], attention: string[], current: string | null, dir: 1 | -1): string | null {
+  if (!attention.length) return null;
+  const at = current ? order.indexOf(current) : -1;
+  if (dir === 1) return attention.find((p) => order.indexOf(p) > at) ?? attention[0]!;
+  const before = attention.filter((p) => at < 0 || order.indexOf(p) < at);
+  return before[before.length - 1] ?? attention[attention.length - 1]!;
+}

@@ -2,7 +2,7 @@
  * Sandboxed preload: exposes a minimal, typed API as `window.ip`. No Node APIs, no ipcRenderer, no token.
  * Every argument is validated again in the main process; this layer only forwards.
  */
-import { contextBridge, ipcRenderer, type IpcRendererEvent } from 'electron';
+import { contextBridge, ipcRenderer, webUtils, type IpcRendererEvent } from 'electron';
 import { CH, type IpBridge, type UploadProgress } from '../shared/ipc';
 
 function subscribe<T>(channel: string, cb: (payload: T) => void): () => void {
@@ -22,6 +22,13 @@ const bridge: IpBridge = {
   logout: () => ipcRenderer.invoke(CH.logout),
   pageImage: (docId, page, dpi) => ipcRenderer.invoke(CH.pageImage, docId, page, dpi),
   chooseAndUploadFiles: (batchId) => ipcRenderer.invoke(CH.upload, batchId),
+  // only File objects backed by a file on disk (a real drop) have a path; anything else resolves to ''
+  uploadDroppedFiles: (batchId, files) =>
+    ipcRenderer.invoke(
+      CH.uploadPaths,
+      batchId,
+      Array.from(files, (f) => webUtils.getPathForFile(f)).filter((p) => p.length > 0),
+    ),
   saveExport: (exportId, sha256) => ipcRenderer.invoke(CH.saveExport, exportId, sha256),
   appInfo: () => ipcRenderer.invoke(CH.appInfo),
   onSessionExpired: (cb) => subscribe<string>(CH.sessionExpired, cb),

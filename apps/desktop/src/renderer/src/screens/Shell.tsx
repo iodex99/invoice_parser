@@ -1,5 +1,5 @@
 import type { Permission } from '@invoice-parser/shared-types';
-import { useId, type ReactNode } from 'react';
+import { useEffect, useId, type ReactNode } from 'react';
 import { Button } from '../components/ui';
 import { formatDate } from '../lib/format';
 import { useSession, type Route } from '../state/session';
@@ -8,6 +8,7 @@ import { ForcedPasswordChange } from './Auth';
 import { BatchesScreen } from './Batches';
 import { CompaniesScreen } from './Companies';
 import { DashboardScreen } from './Dashboard';
+import { HelpScreen } from './Help';
 import { ExportsScreen } from './Exports';
 import { QueueScreen } from './Queue';
 import { ReviewScreen } from './Review';
@@ -39,6 +40,10 @@ const NAV: { section: string; items: NavItem[] }[] = [
       { route: 'license', label: 'Licence' },
       { route: 'privacy', label: 'Privacy & security' },
     ],
+  },
+  {
+    section: 'Support',
+    items: [{ route: 'help', label: 'Help & glossary' }],
   },
 ];
 
@@ -114,11 +119,18 @@ function Content(): ReactNode {
       return <LicenseScreen />;
     case 'privacy':
       return <PrivacyScreen />;
+    case 'help':
+      return <HelpScreen />;
   }
 }
 
 export function Shell(): ReactNode {
   const { user, can, route, navigate, signOut } = useSession();
+  // each screen opens at the top, not at the previous screen's scroll position
+  useEffect(() => {
+    const el = document.getElementById('content');
+    if (el) el.scrollTop = 0;
+  }, [route]);
   if (user.must_change_password) return <ForcedPasswordChange />;
   const active = route.name === 'review' ? 'queue' : route.name;
   return (

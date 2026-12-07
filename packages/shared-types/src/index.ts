@@ -178,8 +178,12 @@ export interface DocumentSummary {
 
 export interface DocumentList {
   total: number;
+  /** Documents per status for the same company / batch / search, ignoring the status filter. */
+  counts: Partial<Record<DocumentStatus, number>>;
   items: DocumentSummary[];
 }
+
+export type DocumentSort = 'created' | 'invoice_date' | 'total' | 'status' | 'name';
 
 export interface Classification {
   category: VoucherCategory | null;
@@ -403,7 +407,19 @@ export interface AuditVerify {
   first_broken_id: number | null;
 }
 
+export interface Onboarding {
+  companies: number;
+  users: number;
+  documents: number;
+  approved_or_exported: number;
+  exports: number;
+  my_totp_enabled: boolean;
+  /** Only for users who may take backups. */
+  last_backup_at: string | null;
+}
+
 export interface Dashboard {
+  onboarding: Onboarding;
   documents_by_status: Partial<Record<DocumentStatus, number>>;
   queue: { queued: number; running: number; failed: number };
   average_processing_seconds: number;

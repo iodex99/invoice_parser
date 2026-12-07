@@ -24,10 +24,12 @@ import {
 } from '../components/ui';
 import { useInterval } from '../hooks';
 import {
+  attentionPaths,
   displayValue,
   effectiveMethod,
   effectiveValue,
   evidenceBoxes,
+  fieldOrder,
   fromEditText,
   getAtPath,
   getField,
@@ -38,6 +40,7 @@ import {
   issueTarget,
   ITEM_COLUMNS,
   kindOf,
+  nextAttention,
   sortIssues,
   toEditText,
   worstSeverity,
@@ -231,6 +234,8 @@ export function ReviewScreen({ docId, queue }: { docId: string; queue: string[] 
   const inv = doc?.extraction ?? null;
   const issueMap = useMemo(() => issuesByPath(inv?.issues), [inv]);
   const issues = useMemo(() => sortIssues(inv?.issues ?? []), [inv]);
+  const order = useMemo(() => fieldOrder(inv), [inv]);
+  const attention = useMemo(() => attentionPaths(inv, issueMap, drafts), [inv, issueMap, drafts]);
   const editable =
     !!doc && EDITABLE.has(doc.status) && lock.k === 'mine' && can('review') && !readOnly && !conflict && !!inv;
 
@@ -562,6 +567,10 @@ export function ReviewScreen({ docId, queue }: { docId: string; queue: string[] 
       else if ((k === 'e' || k === 'E') && editable) run(() => setDialog('exclude'));
       else if ((k === 'd' || k === 'D') && editable) run(() => setDialog('duplicate'));
       else if (k === 'b' || k === 'B') run(() => setShowBoxes((v) => !v));
+      else if (k === 'n' || k === 'N') {
+        const target = nextAttention(order, attention, focused, e.shiftKey ? -1 : 1);
+        if (target) run(() => focusPath(target));
+      }
       else if (k === 'f' || k === 'F') {
         const first = issues.map((i) => issueTarget(i, inv)).find(Boolean);
         if (first) run(() => focusPath(first));
@@ -647,6 +656,18 @@ export function ReviewScreen({ docId, queue }: { docId: string; queue: string[] 
           <Button small disabled={idx < 0 || idx >= queue.length - 1} onClick={() => void go(1)} title="Next document (J or Ctrl+→)">
             Next ›
           </Button>
+          {editable && attention.length ? (
+            <Button
+              small
+              onClick={() => {
+                const target = nextAttention(order, attention, focused, 1);
+                if (target) focusPath(target);
+              }}
+              title="Go to the next field that still needs a look (N; Shift+N goes back)"
+            >
+              Next to check ({attention.length})
+            </Button>
+          ) : null}
           {editable ? (
             <>
               <Button small onClick={() => void flush()} disabled={!pendingCount && saveState !== 'error'} title="Save now (Ctrl+S)">
@@ -1043,6 +1064,7 @@ function ShortcutHelp({ onClose }: { onClose: () => void }): ReactNode {
     ['Ctrl+Enter', 'Accept in a multi-line field'],
     ['Esc', 'Leave the field (then letter shortcuts work)'],
     ['F', 'Jump to the first issue'],
+    ['N  /  Shift+N', 'Next / previous field that still needs a look (uncertain, missing, invalid or flagged)'],
     ['[  ]  or  PgUp PgDn', 'Previous / next page'],
     ['+  −  0', 'Zoom in / out / fit'],
     ['B', 'Show all evidence boxes'],

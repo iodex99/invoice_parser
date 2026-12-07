@@ -178,6 +178,23 @@ export function validateSha256(v: unknown): string | null {
   return v;
 }
 
+/**
+ * Paths of files the user dropped onto the window. The preload derives them from real dropped File objects (a
+ * File made up by page script has no path), and the main process still re-checks each one (regular file, allowed
+ * extension) before reading it. Here: shape only.
+ */
+export function validateDroppedPaths(v: unknown, max: number): string[] {
+  if (!Array.isArray(v) || v.length === 0 || v.length > max) throw new IpcValidationError('invalid file list');
+  return v.map((p) => {
+    if (typeof p !== 'string' || p.length < 3 || p.length > 1024 || p.includes('\0')) {
+      throw new IpcValidationError('invalid file path');
+    }
+    // absolute only: C:\..., \\server\share\... or /...
+    if (!/^([A-Za-z]:[\\/]|\\\\[^\\]|\/)/.test(p)) throw new IpcValidationError('invalid file path');
+    return p;
+  });
+}
+
 /** Response keys that carry session secrets; stripped from anything returned to the renderer. */
 export const SECRET_KEYS: ReadonlySet<string> = new Set(['token', 'mfa_token']);
 

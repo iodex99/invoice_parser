@@ -11,6 +11,7 @@ export const CH = {
   logout: 'ip:logout',
   pageImage: 'ip:page-image',
   upload: 'ip:upload',
+  uploadPaths: 'ip:upload-paths',
   saveExport: 'ip:save-export',
   appInfo: 'ip:app-info',
   // main -> renderer events
@@ -58,6 +59,8 @@ export interface IpBridge {
   logout(): Promise<Result<null>>;
   pageImage(docId: string, page: number, dpi: number): Promise<Result<string>>;
   chooseAndUploadFiles(batchId: string): Promise<Result<UploadOutcome>>;
+  /** Upload files dropped onto the window (the preload resolves them to paths; the renderer never sees paths). */
+  uploadDroppedFiles(batchId: string, files: File[]): Promise<Result<UploadOutcome>>;
   saveExport(exportId: string, sha256?: string): Promise<Result<SaveOutcome>>;
   appInfo(): Promise<AppInfo>;
   onSessionExpired(cb: (reason: string) => void): () => void;

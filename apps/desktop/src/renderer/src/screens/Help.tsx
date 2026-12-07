@@ -1,0 +1,217 @@
+import type { DocumentStatus, FieldStatus, Method } from '@invoice-parser/shared-types';
+import type { ReactNode } from 'react';
+import { DocStatusBadge, FieldStatusBadge, Kbd, MethodTag, PageHeader } from '../components/ui';
+import { useSession } from '../state/session';
+
+const STEPS: [string, string][] = [
+  ['Upload', 'Drop PDFs, scans or phone photos into a batch under Batches & upload. Each file is checked, then read on this server.'],
+  [
+    'Read',
+    'The app reads the text layer of digital PDFs and uses local OCR for scans and photos. Every value keeps a note of where on the page it came from.',
+  ],
+  [
+    'Check',
+    'Arithmetic and GST rules are checked. Anything unclear is flagged rather than guessed, and the document goes to review.',
+  ],
+  ['Review', 'Open the document, compare the highlighted fields with the page, correct what is wrong and approve.'],
+  [
+    'Export',
+    'Approved documents are written into a copy of the TallyPrime import template, checked against the template rules, and packaged with an exceptions report.',
+  ],
+  [
+    'Import into Tally',
+    'Import the package in TallyPrime yourself, then check the import log and voucher count. The app cannot see Tally, so this step is not verified automatically.',
+  ],
+];
+
+const DOC_STATUSES: [DocumentStatus, string][] = [
+  ['queued', 'Waiting to be read.'],
+  ['processing', 'Being read now.'],
+  ['auto_ready', 'Every key field was read with high confidence and nothing was flagged. Can be approved in bulk; a quick look is still wise.'],
+  ['needs_review', 'Some fields are uncertain or there are warnings. Check them before approving.'],
+  ['blocked', 'There are errors (for example totals that do not add up or an invalid GSTIN). Fix them before it can be approved.'],
+  ['approved', 'Checked by a person and ready for the next Tally export.'],
+  ['exported', 'Included in an export package.'],
+  ['duplicate', 'Marked as a copy of another document; it will not be exported.'],
+  ['excluded', 'Not an accounting voucher (a delivery challan, a quotation, a blank page …); it will not be exported.'],
+  ['rejected', 'Set aside by a reviewer with a reason.'],
+  ['password_required', 'The PDF is password-protected. Use Retry on the document and enter its password. The password is kept encrypted on the server so the pages can be shown.'],
+  ['unsupported', 'Not a file type the app can read, or it is damaged.'],
+  ['failed', 'Reading failed. Retry it; if it fails again, check the file opens normally.'],
+];
+
+const FIELD_STATUSES: [FieldStatus, string][] = [
+  ['ok', 'Read clearly and consistent with the rest of the invoice.'],
+  ['uncertain', 'Read, but not with enough confidence. Confirm it against the page (Enter) or correct it.'],
+  ['missing', 'Not found on the invoice. Fill it in if the invoice has it.'],
+  ['invalid', 'Found but fails a check (for example a GSTIN check digit or an impossible date).'],
+  ['conflict', 'The invoice shows different values in different places (for example the QR code and the printed text).'],
+  ['corrected', 'Changed by a reviewer. The original reading is kept as evidence.'],
+];
+
+const METHODS: [Method, string][] = [
+  ['pdf_text', 'Taken from the text layer of a digital PDF.'],
+  ['ocr', 'Read from the image by the local OCR engine.'],
+  ['qr', 'Taken from the e-invoice QR code, which is signed by the invoice registration portal. The app decodes it; it does not check the signature with the government.'],
+  ['derived', 'Calculated from other fields (for example the state from the GSTIN).'],
+  ['learned', 'Filled from an earlier correction for the same supplier. The document’s own reading is still shown.'],
+  ['config', 'From the company’s settings.'],
+  ['user', 'Entered by a reviewer.'],
+];
+
+const ROLES: [string, string][] = [
+  ['Firm Admin', 'Everything: users, companies, settings, backups, audit log, licence, and deleting documents.'],
+  ['Reviewer', 'Upload, review, approve, export, and manage client companies.'],
+  ['User', 'Upload and review (correct fields). Cannot approve or export.'],
+];
+
+const TERMS: [string, string][] = [
+  ['Batch', 'A group of files uploaded together, for example “Purchase bills April”. Batches can be paused or cancelled.'],
+  ['Evidence', 'Where a value came from: the page, the position on the page and the text that was read. Click a field to see it highlighted.'],
+  ['Voucher type', 'Purchase, sales, debit note or credit note, decided from the company’s point of view using its GSTIN.'],
+  ['Place of supply', 'The state where the supply is taxed. Same state as the supplier: CGST + SGST. Different state: IGST.'],
+  ['Masters', 'Ledgers, stock items and units that must already exist in Tally before vouchers referring to them can be imported. Every export lists the ones it needs.'],
+  ['Learned rule', 'A correction remembered for one supplier GSTIN, for example a party name or an item’s HSN code. Rules can be switched off under Companies.'],
+  ['Read-only mode', 'When the licence has lapsed past its grace period you can still view documents, export what is already approved, take backups, manage users and delete, but not upload, review or approve.'],
+];
+
+const KEYS: [string, string][] = [
+  ['N', 'Next field that needs a look'],
+  ['Enter', 'Accept the field (confirms an uncertain value)'],
+  ['A', 'Approve'],
+  ['J / K', 'Next / previous document'],
+  ['?', 'All review shortcuts'],
+  ['/', 'Search in the document queue'],
+];
+
+export function HelpScreen(): ReactNode {
+  const { navigate } = useSession();
+  return (
+    <div className="help">
+      <PageHeader title="Help" sub="How Invoice Parser works and what its labels mean" />
+
+      <section className="card" aria-labelledby="h-flow">
+        <h2 id="h-flow">From invoice to Tally</h2>
+        <ol className="help-steps">
+          {STEPS.map(([t, d]) => (
+            <li key={t}>
+              <strong>{t}.</strong> {d}
+            </li>
+          ))}
+        </ol>
+        <p className="small muted">
+          Invoices never leave this server. The app only contacts Off Manual to check the licence; see{' '}
+          <button type="button" className="link" onClick={() => navigate({ name: 'privacy' })}>
+            Privacy & security
+          </button>
+          .
+        </p>
+      </section>
+
+      <div className="grid-2">
+        <section className="card" aria-labelledby="h-doc">
+          <h2 id="h-doc">Document status</h2>
+          <dl className="gloss">
+            {DOC_STATUSES.map(([s, d]) => (
+              <div key={s}>
+                <dt>
+                  <DocStatusBadge status={s} />
+                </dt>
+                <dd>{d}</dd>
+              </div>
+            ))}
+          </dl>
+        </section>
+        <div>
+          <section className="card" aria-labelledby="h-field">
+            <h2 id="h-field">Field status</h2>
+            <dl className="gloss">
+              {FIELD_STATUSES.map(([s, d]) => (
+                <div key={s}>
+                  <dt>
+                    <FieldStatusBadge status={s} />
+                  </dt>
+                  <dd>{d}</dd>
+                </div>
+              ))}
+            </dl>
+          </section>
+          <section className="card" aria-labelledby="h-src">
+            <h2 id="h-src">Where a value came from</h2>
+            <dl className="gloss">
+              {METHODS.map(([m, d]) => (
+                <div key={m}>
+                  <dt>
+                    <MethodTag method={m} />
+                  </dt>
+                  <dd>{d}</dd>
+                </div>
+              ))}
+            </dl>
+          </section>
+        </div>
+      </div>
+
+      <div className="grid-2">
+        <section className="card" aria-labelledby="h-terms">
+          <h2 id="h-terms">Terms</h2>
+          <dl className="gloss gloss-text">
+            {TERMS.map(([t, d]) => (
+              <div key={t}>
+                <dt>{t}</dt>
+                <dd>{d}</dd>
+              </div>
+            ))}
+          </dl>
+        </section>
+        <div>
+          <section className="card" aria-labelledby="h-roles">
+            <h2 id="h-roles">Roles</h2>
+            <dl className="gloss gloss-text">
+              {ROLES.map(([t, d]) => (
+                <div key={t}>
+                  <dt>{t}</dt>
+                  <dd>{d}</dd>
+                </div>
+              ))}
+            </dl>
+          </section>
+          <section className="card" aria-labelledby="h-keys">
+            <h2 id="h-keys">Useful keys</h2>
+            <dl className="gloss">
+              {KEYS.map(([k, d]) => (
+                <div key={k}>
+                  <dt>
+                    <Kbd>{k}</Kbd>
+                  </dt>
+                  <dd>{d}</dd>
+                </div>
+              ))}
+            </dl>
+          </section>
+          <section className="card" aria-labelledby="h-trouble">
+            <h2 id="h-trouble">When something looks wrong</h2>
+            <ul className="compact-list">
+              <li>
+                <strong>Many uncertain fields on a scan:</strong> rescan at 300 dpi, flat and straight, in good light.
+                Phone photos work, but scans read better.
+              </li>
+              <li>
+                <strong>Wrong voucher type:</strong> check the company’s GSTIN under Companies; the type is decided from
+                its point of view.
+              </li>
+              <li>
+                <strong>Tally refuses the import:</strong> create the masters listed in the package first, then import
+                again. The exceptions report lists anything left out.
+              </li>
+              <li>
+                <strong>“Service not reachable”:</strong> the Invoice Parser service on the server is not running. Ask
+                your Firm Admin to start it.
+              </li>
+            </ul>
+          </section>
+        </div>
+      </div>
+    </div>
+  );
+}

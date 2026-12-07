@@ -1,10 +1,12 @@
 import type { ExtractedInvoice, Field, Issue } from '@invoice-parser/shared-types';
 import { describe, expect, it } from 'vitest';
 import {
+  attentionPaths,
   bboxStyle,
   effectiveMethod,
   effectiveValue,
   evidenceBoxes,
+  fieldOrder,
   fromEditText,
   getAtPath,
   getField,
@@ -14,6 +16,7 @@ import {
   issuesFor,
   issueTarget,
   kindOf,
+  nextAttention,
   sortIssues,
   toEditText,
   worstSeverity,
@@ -167,5 +170,47 @@ describe('layout helpers', () => {
       width: '20.000%',
       height: '80.000%',
     });
+  });
+});
+
+describe('fields to check', () => {
+  const doc = {
+    document: {
+      invoice_number: field('INV-9', { status: 'uncertain' }),
+      invoice_date: field('2024-04-01'),
+      due_date: field(null), // optional and empty: not listed
+    },
+    supplier: { legal_name: field('Acme'), gstin: field('27AAKFS4821M1Z5', { status: 'invalid', user_value: '27AAKFS4821M1Z6' }) },
+    buyer: { legal_name: field(null) }, // required and missing: listed
+    totals: { grand_total: field('100.00') },
+    items: [{ index: 0, description: field('Widget'), hsn_sac: field('8471', { status: 'conflict' }), discount: field(null) }],
+    issues: [],
+  } as unknown as ExtractedInvoice;
+
+  it('lists doubtful, unresolved fields and fields with warnings, in form order', () => {
+    const issues = issuesByPath([issue('warning', ['totals.grand_total']), issue('info', ['document.invoice_date'])]);
+    const order = fieldOrder(doc);
+    expect(order.indexOf('document.invoice_number')).toBeLessThan(order.indexOf('items.0.hsn_sac'));
+    expect(order).not.toContain('consignee.legal_name'); // no consignee on this invoice
+    expect(attentionPaths(doc, issues)).toEqual([
+      'document.invoice_number',
+      'buyer.legal_name',
+      'totals.grand_total',
+      'items.0.hsn_sac',
+    ]);
+    // a field with an unsaved edit counts as handled
+    expect(attentionPaths(doc, issues, { 'buyer.legal_name': 'X' })).not.toContain('buyer.legal_name');
+  });
+
+  it('steps forward and back, wrapping around', () => {
+    const order = fieldOrder(doc);
+    const att = attentionPaths(doc, new Map());
+    expect(att).toEqual(['document.invoice_number', 'buyer.legal_name', 'items.0.hsn_sac']);
+    expect(nextAttention(order, att, null, 1)).toBe('document.invoice_number');
+    expect(nextAttention(order, att, 'document.invoice_date', 1)).toBe('buyer.legal_name');
+    expect(nextAttention(order, att, 'items.0.hsn_sac', 1)).toBe('document.invoice_number');
+    expect(nextAttention(order, att, 'buyer.legal_name', -1)).toBe('document.invoice_number');
+    expect(nextAttention(order, att, 'document.invoice_number', -1)).toBe('items.0.hsn_sac');
+    expect(nextAttention(order, [], null, 1)).toBeNull();
   });
 });
