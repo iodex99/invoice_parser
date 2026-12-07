@@ -129,3 +129,36 @@ def test_an_ocr_slash_read_as_a_letter_marks_the_invoice_number_uncertain() -> N
         f = Field.found(value, value, method, confidence=0.98, status=FieldStatus.OK)
         _flag_slash_misread(f)
         assert f.status == FieldStatus.OK
+
+
+def test_a_stamp_across_the_table_end_is_neither_an_item_nor_a_description() -> None:
+    from invoice_engine.tables import extract_line_items
+
+    head = [("S.No", 0.06), ("Particulars", 0.13), ("HSN", 0.44), ("Qty", 0.55), ("Rate", 0.64), ("Amount", 0.88)]
+    row1 = [("1", 0.06), ("Copper Wire", 0.13), ("85444999", 0.44), ("12", 0.56), ("1,450.00", 0.62)]
+    row2 = [("2", 0.06), ("Copper Wire", 0.13), ("85444999", 0.44), ("1", 0.56), ("1,450.00", 0.62)]
+    page = _page(
+        head,
+        [*row1, ("17,400.00", 0.87)],
+        [*row2, ("1,450.00", 0.87)],
+        [("RECEIVED", 0.47)],
+        [("STORES DEPT.", 0.47), ("Taxable Amount", 0.67), ("18,850.00", 0.86)],
+    )
+    items, _, _ = extract_line_items(Doc([page]))
+    assert [i.description.value for i in items] == ["Copper Wire", "Copper Wire"]
+    assert [i.taxable_value.value for i in items] == [Decimal("17400.00"), Decimal("1450.00")]
+    assert extract_totals(Doc([page]), 0).taxable_amount.value == Decimal("18850.00")
+
+
+def test_scan_specks_at_the_ends_of_a_description_are_dropped_but_the_raw_reading_is_kept() -> None:
+    from invoice_engine.tables import extract_line_items
+
+    head = [("S.No", 0.06), ("Particulars", 0.13), ("HSN", 0.44), ("Qty", 0.55), ("Rate", 0.64), ("Amount", 0.88)]
+    page = _page(
+        head,
+        [("1", 0.06), ("Box 5 Ply:", 0.13), ("48191010", 0.44), ("2", 0.56), ("10.00", 0.64), ("20.00", 0.88)],
+        [("2", 0.06), ("Misc.", 0.13), ("48191010", 0.44), ("1", 0.56), ("5.00", 0.64), ("5.00", 0.88)],
+    )
+    items, _, _ = extract_line_items(Doc([page]))
+    assert [i.description.value for i in items] == ["Box 5 Ply", "Misc."]
+    assert items[0].description.raw == "Box 5 Ply:"

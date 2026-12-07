@@ -149,7 +149,7 @@ LABELS: dict[str, list[str]] = {
     "reverse_charge": [r"reverse\s+charge(?:\s+applicable)?", r"tax\s+payable\s+on\s+reverse\s+charge"],
 }
 
-_INV_NO_TOKEN = re.compile(r"[A-Za-z0-9][A-Za-z0-9/\-_.#]*")
+_INV_NO_TOKEN = re.compile(r"[A-Za-z0-9](?:[A-Za-z0-9/\-_.#]*[A-Za-z0-9/#])?")  # never ends in "." or "-"
 _NOT_INV_NO = re.compile(r"^(date|dated|no|number|gstin|invoice|bill|copy|original|page)$", re.I)
 
 

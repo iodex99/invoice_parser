@@ -75,9 +75,14 @@ def scanner(img: Img, rng: Rng, sigma: float = 6.0) -> Img:
 
 
 def rotate(img: Img, angle: float, border: tuple[int, int, int] = (255, 255, 255)) -> Img:
+    """Turn the page on a canvas big enough to hold all of it: a skewed scan still has the whole page on it."""
     h, w = img.shape[:2]
     m = cv2.getRotationMatrix2D((w / 2, h / 2), angle, 1.0)
-    return cv2.warpAffine(img, m, (w, h), flags=cv2.INTER_LINEAR, borderValue=border)
+    cos, sin = abs(m[0, 0]), abs(m[0, 1])
+    nw, nh = int(h * sin + w * cos + 0.5), int(h * cos + w * sin + 0.5)
+    m[0, 2] += nw / 2 - w / 2
+    m[1, 2] += nh / 2 - h / 2
+    return cv2.warpAffine(img, m, (nw, nh), flags=cv2.INTER_LINEAR, borderValue=border)
 
 
 def content_point(img: Img, rng: Rng, top: float = 0.08, bottom: float = 0.75) -> tuple[int, int]:

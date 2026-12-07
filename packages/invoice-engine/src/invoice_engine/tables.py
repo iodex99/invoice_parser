@@ -69,6 +69,11 @@ _STOP = re.compile(
     r"(?:output|input)\s+(?:c|s|i|ut)?gst|(?:output|input)\s+tax|"
     r"for\s+[A-Z]|authori[sz]ed\s*signatory)"
 )
+# A totals label in the right half of a row ends the table even when something else (a stamp, a note) is printed
+# at the left of the same line: "STORES DEPT.      Taxable Amount   18,850.00".
+_TOTALS_LABEL = re.compile(
+    r"(?i)^\s*(sub[\s-]?total|total\b|grand\s*total|taxable\s*(?:value|amount)|(?:c|s|i|ut)gst\b|round\s*off)"
+)
 _TOTAL_ROW = re.compile(r"(?i)^\s*(total|sub[\s-]?total)\b")
 
 
@@ -402,7 +407,8 @@ def extract_line_items(doc: Doc) -> tuple[list[LineItem], int, list[TaxSummaryRo
             if row.y0 - prev_y > 0.09:
                 break
             first_cell = _cell_text(row.segments()[0]) if row.words else ""
-            if _STOP.match(first_cell) or _STOP.match(row.text):
+            late_label = any(s[0].x0 >= 0.45 and _TOTALS_LABEL.match(_cell_text(s)) for s in row.segments()[1:] if s)
+            if _STOP.match(first_cell) or _STOP.match(row.text) or late_label:
                 if _TOTAL_ROW.match(row.text):
                     table_end = j
                 break
@@ -419,8 +425,10 @@ def extract_line_items(doc: Doc) -> tuple[list[LineItem], int, list[TaxSummaryRo
                     text_words = cells["description"] + [
                         w for w in cells.get("hsn", []) if not re.fullmatch(r"[\d.,%]+", w.text)
                     ]
-                else:
+                elif not any(c.name == "description" for c in cols):
                     text_words = [w for w in row.words if not re.fullmatch(r"[\d.,%]+", w.text)]
+                else:
+                    text_words = []  # nothing under the description column: a stamp or note, not a wrapped line
                 if items and items[-1].page == row.page and row.y0 - prev_y < 0.03:
                     d = items[-1].description
                     if d.value and text_words:
@@ -435,7 +443,18 @@ def extract_line_items(doc: Doc) -> tuple[list[LineItem], int, list[TaxSummaryRo
         i = j
     if not found_header:
         return [], 0, []
+    for it in items:
+        d = it.description
+        if d.value:
+            cleaned = _SPECKS.sub("", d.value)
+            if cleaned and cleaned != d.value:
+                d.value = cleaned  # the raw reading stays in the evidence
     return items, table_end, _tax_summary(doc, table_end)
+
+
+# Specks that scanning or faxing leaves at the ends of a description ("Box 5 Ply:", ": PVC Pipe", "Film.."). They would
+# become part of the stock item's name in Tally. A single trailing full stop is kept: "Misc." is a real name.
+_SPECKS = re.compile(r"^[\s:;,.'`|]+|[\s:;,'`|]+$|(?<=\w)\.{2,}$")
 
 
 def _tax_summary(doc: Doc, start: int) -> list[TaxSummaryRow]:

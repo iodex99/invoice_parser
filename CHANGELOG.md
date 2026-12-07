@@ -105,6 +105,39 @@ All notable changes. Versions follow semantic versioning. Dates are IST.
 - Line-level problems (for example quantity × rate not matching the amount) were reported against paths the
   review screen did not use, so the cells were not marked and "Next to check" skipped them.
 
+- **Damaged scans and photos** (measured on 24 kinds of simulated damage; see `docs/OCR_BENCHMARK.md`):
+  - upside-down pages were read line by line the right way round while their layout stayed inverted, so the
+    title came last and table rows read right to left. The OCR's per-line flip is now off and the whole page is
+    turned instead. The same fix stops sideways pages being turned the wrong way;
+  - while searching for the right orientation, poorly read pages are no longer re-read line by line on every
+    trial rotation (a hard page took several minutes);
+  - a document title glued together by OCR ("TAXINVOICE") or a copy marking is never taken as a party name;
+  - a buyer label whose bracket OCR dropped ("Buyer Bill to)") is no longer read as the buyer's name.
+- **Invoice layouts:** HSN tax summaries and "Output CGST" rows are no longer read as items; "Buyer's Order No."
+  is not a buyer label; an address is never taken as a name; the supplier name falls back to the letterhead
+  (uncertain unless its GSTIN is printed beneath); a bare "Total" counts as the grand total only when the
+  amount in words or the arithmetic agrees.
+- **Engine edge cases:** percentages and dotted dates are never read as amounts; numbers separated by spaces
+  are not merged; glued Dr/Cr and bracketed amounts parse; amounts in words above 99 crore; reference fields
+  ("PO No.", "Delivery Challan No.") no longer override the TAX INVOICE title; zero SGST beside CGST is flagged;
+  words confirm a total only when equal; reverse-charge totals without tax are a warning; tax on a bill of supply
+  is flagged; hex-escaped PDF JavaScript is detected; truncated JPEGs, oversized later TIFF pages and zero-area
+  PDF pages are refused; malformed e-invoice QR payloads no longer crash; invoices split from one file are not
+  reported as identical-file duplicates of each other.
+- **Local API:** amount edits accept only plain or Indian-grouped finite numbers (no NaN, Infinity or
+  exponents); yes/no fields refuse other words; TOTP codes work once and wrong second-factor codes count towards
+  lockout, also for a sign-in already waiting for its code; paging bounds; the audit filter treats `%` and `_`
+  literally; framework errors use the standard error shape; malformed backup manifests no longer crash the
+  backup list; bidi control characters are removed from file names.
+- **Desktop:** confirming an uncertain amount keeps every decimal (12.345 was saved as 12.35); dialogs and
+  approve/reject cannot submit twice; a pending correction is saved before leaving the review screen; Ctrl + K
+  shows results only for the current search; a late "signed out" reply for an old session no longer signs out a
+  new one; the renderer's request filter refuses `file://` network paths.
+- **Control plane:** admin number fields require plain digits; a plan's seat maximum cannot be below its
+  minimum; one TOTP code cannot start two sessions; signed Razorpay events that are not handled are
+  acknowledged, so retries cannot disable the webhook; the pay page does not offer "Pay" again for an authorised
+  payment.
+
 ### Known gaps
 - Tesseract is not benchmarked.
 - No real-invoice benchmark yet; one needs consented, anonymised firm samples.
@@ -120,3 +153,11 @@ All notable changes. Versions follow semantic versioning. Dates are IST.
 - Desktop: drag-and-drop upload was exercised with real files over the DevTools protocol, but the native
   open/save dialogs have not been exercised in an automated run.
 - Production licence signing key, code-signing certificate and EULA text must come from Off Manual.
+- Strongly motion-blurred photos are mostly unreadable (see `docs/OCR_BENCHMARK.md`). They are blocked or sent
+  to review with a "hard to read" warning, never auto-approved, but the values must be typed in or the page
+  photographed again.
+- Control plane, needing a migration or a policy decision: payment links never expire; refunds and disputes are
+  not processed; an amount-mismatch refusal is recorded only on the webhook event; a late `payment.failed` can
+  overwrite an authorised payment; a renewal reactivates a manually suspended subscription; payment fulfilment
+  writes no admin audit row; admin sessions have no idle timeout.
+- Desktop timestamps use the computer's time zone rather than Asia/Kolkata (correct on Indian machines).
