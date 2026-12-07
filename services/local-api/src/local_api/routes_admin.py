@@ -270,31 +270,29 @@ def update_company(company_id: str, body: CompanyPatch, p: CanManageCompanies, d
             "Someone else changed this company. Reload it.",
             current_version=c.version,
         )
-    changed: list[str] = []
+    proposed: dict[str, Any] = {}
     if body.name is not None:
-        c.name = body.name.strip()
-        changed.append("name")
+        proposed["name"] = body.name.strip()
     if body.gstins is not None:
-        c.gstins = _clean_gstins(body.gstins)
-        changed.append("gstins")
+        proposed["gstins"] = _clean_gstins(body.gstins)
     if body.aliases is not None:
-        c.aliases = [a.strip() for a in body.aliases if a.strip()]
-        changed.append("aliases")
+        proposed["aliases"] = [a.strip() for a in body.aliases if a.strip()]
     if body.pans is not None:
-        c.pans = _clean_pans(body.pans)
-        changed.append("pans")
+        proposed["pans"] = _clean_pans(body.pans)
     if body.state_code is not None:
-        c.state_code = body.state_code
-        changed.append("state_code")
+        proposed["state_code"] = body.state_code
     if body.ledger_mapping is not None:
-        c.ledger_mapping = _mapping(body.ledger_mapping)
-        changed.append("ledger_mapping")
+        proposed["ledger_mapping"] = _mapping(body.ledger_mapping)
     if body.settings is not None:
-        c.settings = body.settings.model_dump(mode="json")
-        changed.append("settings")
+        proposed["settings"] = body.settings.model_dump(mode="json")
     if body.archived is not None:
-        c.archived = body.archived
-        changed.append("archived")
+        proposed["archived"] = body.archived
+    # the client sends the whole form; only what actually differs is written and audited
+    changed = [k for k, v in proposed.items() if getattr(c, k) != v]
+    if not changed:
+        return company_out(c)
+    for k in changed:
+        setattr(c, k, proposed[k])
     audit.record(db, "company.updated", user=p.user, entity="company", entity_id=c.id, details={"fields": changed})
     try:
         db.commit()

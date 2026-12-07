@@ -197,6 +197,34 @@ def test_company_validation(client: TestClient) -> None:
     assert r.status_code == 422
 
 
+def test_company_update_audits_only_real_changes(client: TestClient) -> None:
+    admin = setup_admin(client)
+    c = client.post("/api/companies", headers=auth(admin), json={"name": "Acme", "gstins": ["27AAKFS4821M1ZQ"]})
+    assert c.status_code == 201, c.text
+    c = c.json()
+    form = {k: c[k] for k in ("name", "gstins", "aliases", "pans", "state_code", "ledger_mapping", "archived")}
+    form["settings"] = c["settings"]
+
+    def updates() -> list[dict[str, Any]]:
+        items = client.get("/api/audit", headers=auth(admin), params={"action": "company.updated"}).json()
+        return [i for i in items if i["action"] == "company.updated"]
+
+    # saving the form unchanged writes nothing
+    same = client.patch(f"/api/companies/{c['id']}", headers=auth(admin), json={**form, "version": c["version"]})
+    assert same.status_code == 200 and same.json()["version"] == c["version"]
+    assert updates() == []
+    # changing one ledger name records just that field
+    mapping = {**form["ledger_mapping"], "sales_ledger": "Local Sales {rate}%"}
+    r = client.patch(
+        f"/api/companies/{c['id']}",
+        headers=auth(admin),
+        json={**form, "ledger_mapping": mapping, "version": c["version"]},
+    )
+    assert r.status_code == 200 and r.json()["version"] == c["version"] + 1
+    assert r.json()["ledger_mapping"]["sales_ledger"] == "Local Sales {rate}%"
+    assert [u["details"]["fields"] for u in updates()] == [["ledger_mapping"]]
+
+
 def test_upload_review_approve_export(client: TestClient, synth: ModuleType, tmp_path: Path) -> None:
     admin = setup_admin(client)
     company = _company(client, admin, synth)

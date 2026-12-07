@@ -9,7 +9,8 @@ import type {
 } from '@invoice-parser/shared-types';
 import { useId, useState, type FormEvent, type ReactNode } from 'react';
 import { errorMessage, get, post } from '../api';
-import { Button, Empty, ErrorBox, Loading, Notice, PageHeader, TextField } from '../components/ui';
+import { Button, Empty, ErrorBox, Loading, Notice, PageHeader, SelectField, TextField } from '../components/ui';
+import { ACTION_GROUPS, actionLabel, describeDetails } from '../lib/audit';
 import { useLoad } from '../hooks';
 import { formatBytes, formatDate, formatDateTime } from '../lib/format';
 import { useSession } from '../state/session';
@@ -79,17 +80,28 @@ export function AuditScreen(): ReactNode {
           </Notice>
         )
       ) : null}
-      <form
-        className="row gap end"
-        onSubmit={(e) => {
-          e.preventDefault();
-          setApplied(action.trim());
-        }}
-      >
-        <TextField label="Action starts with" value={action} onChange={setAction} placeholder="e.g. document. or auth.login"
-          maxLength={64} />
-        <Button type="submit">Filter</Button>
-      </form>
+      <div className="row gap end">
+        <SelectField
+          label="Show"
+          value={ACTION_GROUPS.some((g) => g.prefix === applied) ? applied : ''}
+          onChange={(v) => {
+            setAction(v);
+            setApplied(v);
+          }}
+          options={ACTION_GROUPS.map((g) => ({ value: g.prefix, label: g.label }))}
+        />
+        <form
+          className="row gap end"
+          onSubmit={(e) => {
+            e.preventDefault();
+            setApplied(action.trim());
+          }}
+        >
+          <TextField label="Or action code starts with" value={action} onChange={setAction} placeholder="e.g. document.approved"
+            maxLength={64} />
+          <Button type="submit">Filter</Button>
+        </form>
+      </div>
       <ErrorBox message={error} />
       {rows.length === 0 && loading ? <Loading /> : null}
       {rows.length === 0 && !loading ? <Empty>No entries.</Empty> : null}
@@ -111,11 +123,13 @@ export function AuditScreen(): ReactNode {
                 <td className="muted">{r.id}</td>
                 <td className="nowrap">{formatDateTime(r.ts)}</td>
                 <td>{r.user ?? '—'}</td>
-                <td className="mono small">{r.action}</td>
+                <td title={r.action}>{actionLabel(r.action)}</td>
                 <td className="small">
                   {r.entity ?? ''} {r.entity_id ? <span className="mono muted">{r.entity_id.slice(0, 8)}</span> : null}
                 </td>
-                <td className="mono small break">{r.details ? JSON.stringify(r.details) : ''}</td>
+                <td className="small break" title={r.details ? JSON.stringify(r.details) : undefined}>
+                  {describeDetails(r.details)}
+                </td>
               </tr>
             ))}
           </tbody>
