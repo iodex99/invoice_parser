@@ -59,6 +59,10 @@ class PrismaWebhookTx implements WebhookTx {
 
   async fulfil(paymentId: string, at: Date): Promise<void> {
     const cfg = getAppConfig();
+    const { firmId } = await this.tx.payment.findUniqueOrThrow({ where: { id: paymentId }, select: { firmId: true } });
+    // Lock the firm's subscription row first: two payments captured at the same time must apply one after the
+    // other, or both would extend the same old term and one renewal would be lost.
+    await this.tx.$queryRaw`SELECT "id" FROM "Subscription" WHERE "firmId" = ${firmId} FOR UPDATE`;
     const payment = await this.tx.payment.findUniqueOrThrow({
       where: { id: paymentId },
       include: { firm: { include: { subscription: { include: { plan: true } } } } },

@@ -1,0 +1,129 @@
+/**
+ * Razorpay webhook processing against a real PostgreSQL database (Prisma repository, raw ON CONFLICT insert,
+ * row-locked invoice numbering, transactions). Runs only when TEST_DATABASE_URL points at a database that has
+ * the committed migrations applied (CI job "control plane database"); every table it uses is emptied first.
+ */
+import { randomBytes } from "node:crypto";
+import { computeGstInvoice } from "@invoice-parser/billing-engine";
+import { PrismaClient } from "@prisma/client";
+import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
+import { hmacSha256Hex } from "@/lib/payments/razorpay-signature";
+import { PrismaWebhookRepo } from "@/lib/payments/prisma-webhook-repo";
+import { handleRazorpayWebhook } from "@/lib/payments/webhook";
+
+const url = process.env.TEST_DATABASE_URL;
+const SECRET = "whsec_db_test_placeholder";
+const NOW = new Date("2026-11-20T06:00:00Z"); // 20-11-2026 IST
+
+describe.skipIf(!url)("Razorpay webhook with PostgreSQL", () => {
+  let db: PrismaClient;
+
+  beforeAll(() => {
+    db = new PrismaClient({ datasourceUrl: url });
+  });
+  afterAll(async () => {
+    await db.$disconnect();
+  });
+  beforeEach(async () => {
+    await db.$executeRawUnsafe(
+      'TRUNCATE "Invoice", "InvoiceSequence", "WebhookEvent", "Payment", "Subscription", "LicenseKey", "Firm", "Plan" CASCADE',
+    );
+  });
+
+  async function seed(orders: string[]): Promise<{ firmId: string; amount: number }> {
+    const plan = await db.plan.create({
+      data: { code: "pro", name: "Pro", perSeatMonthlyPaise: 100_000n, perSeatAnnualPaise: 1_000_000n },
+    });
+    const firm = await db.firm.create({ data: { name: "Test Firm (TEST)", contactEmail: "ops@example.invalid", stateCode: "27" } });
+    await db.subscription.create({
+      data: {
+        firmId: firm.id,
+        planId: plan.id,
+        seats: 3,
+        interval: "month",
+        anchorDay: 1,
+        currentPeriodStart: new Date("2026-11-01T00:00:00Z"),
+        currentPeriodEnd: new Date("2026-12-01T00:00:00Z"),
+      },
+    });
+    const breakdown = computeGstInvoice([{ description: "Invoice Parser Pro, 3 seats, 1 month", taxablePaise: 300_000 }], {
+      supplierStateCode: "27",
+      customerStateCode: "27",
+    });
+    for (const order of orders) {
+      await db.payment.create({
+        data: {
+          firmId: firm.id,
+          purpose: "renewal",
+          amountPaise: BigInt(breakdown.totalPaise),
+          razorpayOrderId: order,
+          payTokenHash: randomBytes(32).toString("hex"),
+          intent: { purpose: "renewal", planId: plan.id, planCode: "pro", seats: 3, interval: "month" },
+          breakdown: JSON.parse(JSON.stringify(breakdown)),
+        },
+      });
+    }
+    return { firmId: firm.id, amount: breakdown.totalPaise };
+  }
+
+  function deliver(eventId: string, order: string, payment: string, amount: number) {
+    const raw = new TextEncoder().encode(
+      JSON.stringify({
+        event: "payment.captured",
+        payload: { payment: { entity: { id: payment, order_id: order, amount, currency: "INR", status: "captured" } } },
+      }),
+    );
+    return handleRazorpayWebhook(
+      { rawBody: raw, signature: hmacSha256Hex(SECRET, raw), eventId },
+      { repo: new PrismaWebhookRepo(db), webhookSecret: SECRET, now: () => NOW },
+    );
+  }
+
+  it("captures once, extends the subscription and issues one numbered GST invoice", async () => {
+    const { firmId, amount } = await seed(["order_DB0001"]);
+    const r = await deliver("evt_db_1", "order_DB0001", "pay_DB0001", amount);
+    expect(r).toEqual({ status: 200, body: { status: "processed", outcome: "captured" } });
+
+    const sub = await db.subscription.findUniqueOrThrow({ where: { firmId } });
+    expect(sub.currentPeriodEnd.toISOString().slice(0, 10)).toBe("2027-01-01");
+    const invoices = await db.invoice.findMany();
+    expect(invoices).toHaveLength(1);
+    expect(invoices[0]!.number).toBe("OM/2026-27/00001");
+    expect(invoices[0]!.totalPaise).toBe(BigInt(amount));
+    expect(invoices[0]!.cgstPaise + invoices[0]!.sgstPaise).toBe(54_000n);
+    const event = await db.webhookEvent.findFirstOrThrow();
+    expect(event.outcome).toBe("captured");
+
+    // the same delivery again is acknowledged and skipped
+    expect((await deliver("evt_db_1", "order_DB0001", "pay_DB0001", amount)).body.status).toBe("duplicate");
+    // a different event for the same payment does not capture twice
+    expect((await deliver("evt_db_2", "order_DB0001", "pay_DB0001", amount)).body.outcome).toBe("already_captured");
+    expect(await db.invoice.count()).toBe(1);
+    const again = await db.subscription.findUniqueOrThrow({ where: { firmId } });
+    expect(again.currentPeriodEnd.toISOString().slice(0, 10)).toBe("2027-01-01");
+  });
+
+  it("rejects an amount that does not match the order", async () => {
+    const { amount } = await seed(["order_DB0002"]);
+    const r = await deliver("evt_db_3", "order_DB0002", "pay_DB0002", amount - 100);
+    expect(r.body.outcome).toBe("amount_mismatch");
+    expect(await db.invoice.count()).toBe(0);
+    expect((await db.payment.findFirstOrThrow()).status).toBe("created");
+  });
+
+  it("handles concurrent deliveries: one capture per event, no lost renewals, gap-free invoice numbers", async () => {
+    const orders = ["order_DB0010", "order_DB0011", "order_DB0012", "order_DB0013"];
+    const { firmId, amount } = await seed(orders);
+    const results = await Promise.all([
+      ...orders.map((o, i) => deliver(`evt_db_c${i}`, o, `pay_DB001${i}`, amount)),
+      deliver("evt_db_c0", "order_DB0010", "pay_DB0010", amount), // duplicate of the first, at the same time
+    ]);
+    const outcomes = results.map((r) => r.body.outcome ?? r.body.status).sort();
+    expect(outcomes).toEqual(["captured", "captured", "captured", "captured", "duplicate"]);
+    const numbers = (await db.invoice.findMany({ orderBy: { sequence: "asc" } })).map((i) => i.number);
+    expect(numbers).toEqual(["OM/2026-27/00001", "OM/2026-27/00002", "OM/2026-27/00003", "OM/2026-27/00004"]);
+    // four paid renewals extend the term by four months; none is lost to a concurrent read-modify-write
+    const sub = await db.subscription.findUniqueOrThrow({ where: { firmId } });
+    expect(sub.currentPeriodEnd.toISOString().slice(0, 10)).toBe("2027-04-01");
+  });
+});

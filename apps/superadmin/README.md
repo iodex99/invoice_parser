@@ -26,13 +26,16 @@ PostgreSQL, zod, `@invoice-parser/billing-engine` (workspace package) for all mo
 pnpm install
 cd apps/superadmin
 cp .env.example .env          # then fill in real values (see below); .env is gitignored
-pnpm prisma:migrate           # prisma migrate dev: creates the schema in DATABASE_URL
+pnpm prisma:deploy            # prisma migrate deploy: applies prisma/migrations to DATABASE_URL
 pnpm dev                      # http://localhost:3000
 ```
 
-There are no committed migrations yet. `pnpm prisma:migrate --name init` (`prisma migrate dev`) creates the
-first one under `prisma/migrations/`; commit that directory. Production applies it with
-`pnpm prisma:deploy` (`prisma migrate deploy`).
+The initial migration (`prisma/migrations/20261207000000_init`) was generated from `schema.prisma` with
+`prisma migrate diff --from-empty`. After a schema change, run `pnpm prisma:migrate --name <change>` against a
+development database and commit the new folder. CI applies the migrations to PostgreSQL 16, checks that the
+result matches `schema.prisma` exactly, and runs the database tests in `tests/db` (webhook idempotency,
+concurrent deliveries, invoice numbering). Locally, set `TEST_DATABASE_URL` to a disposable database to run
+them; they empty the tables they use.
 
 ### First admin user
 
@@ -112,7 +115,7 @@ or a shared store.
 
 | Command | |
 |---|---|
-| `pnpm --filter @invoice-parser/superadmin test` | vitest unit tests (no database needed) |
+| `pnpm --filter @invoice-parser/superadmin test` | vitest unit tests; `tests/db` runs only with `TEST_DATABASE_URL` |
 | `pnpm --filter @invoice-parser/superadmin typecheck` | `prisma generate && tsc --noEmit` |
 | `pnpm --filter @invoice-parser/superadmin build` | `prisma generate && next build` |
 | `pnpm --filter @invoice-parser/superadmin lint` | ESLint |
@@ -125,7 +128,8 @@ or a shared store.
 `test-vectors/license.json` holds a **TEST ONLY** Ed25519 keypair, derived from a public label, so it is not
 secret and must never be used in production. It also holds sample `IPL1` and `IPM1` payloads, the exact
 envelopes, and tokens that must fail verification. `tests/envelope.test.ts` checks that the TypeScript
-signer reproduces these vectors byte for byte. The Python licence agent should verify the same tokens.
+signer reproduces these vectors byte for byte, and `tests/unit/test_licensing.py` checks that the Python licence
+agent accepts them and rejects the invalid ones.
 
 ## Known limitations
 
@@ -135,3 +139,6 @@ signer reproduces these vectors byte for byte. The Python licence agent should v
   manually.
 * `min_supported_version` is published in the manifest, but refresh does not enforce it yet.
 * No customer self-service portal: checkout links are created by staff.
+* Tested against PostgreSQL in CI: the migrations and the webhook path (capture, idempotency, concurrent
+  deliveries, invoice numbering). The admin pages, TOTP sign-in, licence endpoints and checkout page have not
+  yet run against a database or a Razorpay test account.
