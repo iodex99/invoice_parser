@@ -4,6 +4,7 @@ import { loadRazorpayConfig } from "@/lib/config";
 import { prisma } from "@/lib/db";
 import { inr } from "@/lib/format";
 import { sha256Hex } from "@/lib/license-key";
+import { payLinkView } from "@/lib/payments/pay-link";
 import { CheckoutButton } from "./checkout-button";
 
 export const dynamic = "force-dynamic";
@@ -16,6 +17,7 @@ export default async function PayPage({ params }: { params: Promise<{ token: str
   if (!payment) notFound();
   const nonce = (await headers()).get("x-nonce") ?? undefined;
   const rzp = loadRazorpayConfig();
+  const view = payLinkView(payment.status);
   return (
     <main style={{ maxWidth: 520 }}>
       <h1>Invoice Parser by Off Manual</h1>
@@ -24,8 +26,10 @@ export default async function PayPage({ params }: { params: Promise<{ token: str
         <div>{payment.firm.name}</div>
         <div>Purpose: {payment.purpose.replace("_", " ")}</div>
         <div style={{ fontSize: 22, margin: "8px 0" }}>{inr(payment.amountPaise)} (incl. GST)</div>
-        {payment.status === "captured" ? (
+        {view === "paid" ? (
           <div className="notice">This order has been paid. Thank you.</div>
+        ) : view === "processing" ? (
+          <div className="notice">Payment received and being confirmed. Your licence updates within a day (or at the next refresh).</div>
         ) : (
           <CheckoutButton
             nonce={nonce}

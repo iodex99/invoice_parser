@@ -63,7 +63,16 @@ export async function login(_prev: LoginState, fd: FormData): Promise<LoginState
     return { error: GENERIC };
   }
 
-  await prisma.adminUser.update({ where: { id: user.id }, data: { failedLogins: 0, lockedUntil: null, lastTotpStep: step, lastLoginAt: now } });
+  // Claim the TOTP step atomically: two sign-ins racing with the same code both passed the check against the
+  // lastTotpStep they read, so only the one whose conditional update lands may get a session.
+  const claimed = await prisma.adminUser.updateMany({
+    where: { id: user.id, OR: [{ lastTotpStep: null }, { lastTotpStep: { lt: step } }] },
+    data: { failedLogins: 0, lockedUntil: null, lastTotpStep: step, lastLoginAt: now },
+  });
+  if (claimed.count !== 1) {
+    await audit(user.id, "login.failed");
+    return { error: GENERIC };
+  }
   await createSession(user.id);
   await audit(user.id, "login");
   redirect("/admin");

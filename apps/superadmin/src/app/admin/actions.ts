@@ -10,7 +10,7 @@ import { randomBytes } from "node:crypto";
 import { isValidGstin, isValidStateCode, nextPeriodEnd, parseIstDate, toIstDate } from "@invoice-parser/billing-engine";
 import type { Prisma } from "@prisma/client";
 import { revalidatePath } from "next/cache";
-import { redirect } from "next/navigation";
+import { redirect, unstable_rethrow } from "next/navigation";
 import { z } from "zod";
 import { audit } from "@/lib/audit";
 import { destroySession, requireAdmin } from "@/lib/auth/session";
@@ -105,7 +105,9 @@ const planSchema = z
     maxSeats: z.string().regex(/^\d{0,6}$/),
     graceDays: intField(0, 365),
   })
-  .strict();
+  .strict()
+  // The billing engine refuses a plan whose maximum is below its minimum, so such a plan could never be quoted.
+  .refine((p) => p.maxSeats === "" || Number(p.maxSeats) >= p.minSeats, { path: ["maxSeats"], message: "must be empty or at least the minimum seats" });
 
 export async function createPlan(fd: FormData): Promise<void> {
   const admin = await requireAdmin("plans:write");
@@ -289,6 +291,7 @@ export async function createOrder(_prev: OrderState, fd: FormData): Promise<Orde
     revalidatePath(`/admin/firms/${firm.id}`);
     return { payUrl: `${cfg.appOrigin ?? ""}/pay/${payToken}`, amountPaise };
   } catch (e) {
+    unstable_rethrow(e); // the redirect to /login (no session) must propagate, not become an error string
     return { error: (e as Error).message };
   }
 }
@@ -316,6 +319,7 @@ export async function createLicenseKey(_prev: LicenseKeyState, fd: FormData): Pr
     // The plaintext key is returned once to this response and never stored.
     return { key };
   } catch (e) {
+    unstable_rethrow(e); // the redirect to /login (no session) must propagate, not become an error string
     return { error: (e as Error).message };
   }
 }

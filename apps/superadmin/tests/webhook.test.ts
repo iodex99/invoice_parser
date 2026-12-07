@@ -140,6 +140,25 @@ describe("Razorpay webhook handling", () => {
     expect((await deliver(repo, event("refund.created"), "evt_r")).body.outcome).toBe("ignored");
   });
 
+  it("acknowledges signed events it does not handle even when their payload has another shape", async () => {
+    // A 400 makes Razorpay retry for a day and then disable the webhook, which would also stop payment.captured.
+    const repo = newRepo();
+    const raw = Buffer.from(JSON.stringify({ entity: "event", event: "payment.dispute.created", payload: { payment: { entity: { id: "pay_P1", amount: "35364" } }, dispute: { entity: { id: "disp_1" } } } }));
+    expect(await deliver(repo, raw, "evt_d")).toEqual({ status: 200, body: { status: "processed", outcome: "ignored" } });
+    const noPayload = Buffer.from(JSON.stringify({ entity: "event", event: "account.updated", payload: null }));
+    expect((await deliver(repo, noPayload, "evt_n")).body.outcome).toBe("ignored");
+    expect(repo.state.payments.get("p1")?.status).toBe("created");
+  });
+
+  it("still refuses a malformed payload on an event it acts on, and non-JSON bodies", async () => {
+    const repo = newRepo();
+    const raw = Buffer.from(JSON.stringify({ event: "payment.captured", payload: { payment: { entity: { id: "pay_P1", amount: "35364" } } } }));
+    expect((await deliver(repo, raw, "evt_m")).body.status).toBe("malformed_payload");
+    expect((await deliver(repo, Buffer.from("{not json"), "evt_j")).body.status).toBe("malformed_payload");
+    expect((await deliver(repo, Buffer.from([0xff, 0xfe]), "evt_u")).body.status).toBe("malformed_payload");
+    expect(repo.state.events.size).toBe(0);
+  });
+
   it("rejects bad signatures and missing event ids before touching the repo", async () => {
     const repo = newRepo();
     expect((await deliver(repo, event("payment.captured"), "evt_1", "wrong_secret")).status).toBe(400);

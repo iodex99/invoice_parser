@@ -30,17 +30,24 @@ export function CheckoutButton(props: { nonce: string | undefined; keyId: string
       description: "Invoice Parser subscription",
       handler: async (resp: RazorpayResponse) => {
         setStatus("Verifying payment...");
-        const res = await fetch("/api/pay/verify", {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({
-            pay_token: props.payToken,
-            razorpay_order_id: resp.razorpay_order_id,
-            razorpay_payment_id: resp.razorpay_payment_id,
-            razorpay_signature: resp.razorpay_signature,
-          }),
-        });
-        setStatus(res.ok ? "Payment received. Your licence updates within a day (or at the next refresh)." : "We could not verify the payment. Please contact Off Manual.");
+        let ok = false;
+        try {
+          const res = await fetch("/api/pay/verify", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({
+              pay_token: props.payToken,
+              razorpay_order_id: resp.razorpay_order_id,
+              razorpay_payment_id: resp.razorpay_payment_id,
+              razorpay_signature: resp.razorpay_signature,
+            }),
+          });
+          ok = res.ok;
+        } catch {
+          // Network failure: Razorpay still notifies us by webhook, so the payment is not lost.
+          ok = false;
+        }
+        setStatus(ok ? "Payment received. Your licence updates within a day (or at the next refresh)." : "We could not verify the payment. Please contact Off Manual.");
       },
     });
     rzp.open();

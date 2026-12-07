@@ -43,7 +43,16 @@ export const optionalRupeesField = z
     }
   });
 
-export const intField = (min: number, max: number) => z.coerce.number().int().min(min).max(max);
+/**
+ * A whole number typed as plain digits. Not z.coerce: Number() turns "" and " " into 0 and accepts "1e3",
+ * "0x1F", "+5" and "15.0", so a blank field silently became 0.
+ */
+export const intField = (min: number, max: number) =>
+  z
+    .string()
+    .regex(/^\d{1,15}$/, "must be a whole number")
+    .transform(Number)
+    .pipe(z.number().int().min(min).max(max));
 
 export function zodMessage(e: z.ZodError): string {
   return e.issues.map((i) => `${i.path.join(".") || "form"}: ${i.message}`).join("; ");

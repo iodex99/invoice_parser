@@ -78,6 +78,10 @@ const webhookSchema = z.object({
     .default({}),
 });
 
+/** The events processEvent acts on; only their payloads must match webhookSchema. */
+const HANDLED_EVENTS = new Set(["payment.captured", "order.paid", "payment.failed"]);
+const eventNameSchema = z.object({ event: z.string().max(100) });
+
 const EVENT_ID_RE = /^[A-Za-z0-9_-]{1,100}$/;
 
 export async function handleRazorpayWebhook(input: WebhookInput, deps: { repo: WebhookRepo; webhookSecret: string; now: () => Date }): Promise<WebhookResult> {
@@ -89,9 +93,18 @@ export async function handleRazorpayWebhook(input: WebhookInput, deps: { repo: W
   }
   let parsed: z.infer<typeof webhookSchema>;
   try {
-    const result = webhookSchema.safeParse(JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(input.rawBody)));
-    if (!result.success) return { status: 400, body: { status: "malformed_payload" } };
-    parsed = result.data;
+    const value: unknown = JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(input.rawBody));
+    const name = eventNameSchema.safeParse(value);
+    if (!name.success) return { status: 400, body: { status: "malformed_payload" } };
+    if (HANDLED_EVENTS.has(name.data.event)) {
+      const result = webhookSchema.safeParse(value);
+      if (!result.success) return { status: 400, body: { status: "malformed_payload" } };
+      parsed = result.data;
+    } else {
+      // A signed event we do not act on is acknowledged whatever its payload looks like: a 400 would make
+      // Razorpay retry it and eventually disable the webhook, payment.captured included.
+      parsed = { event: name.data.event, payload: {} };
+    }
   } catch {
     return { status: 400, body: { status: "malformed_payload" } };
   }
