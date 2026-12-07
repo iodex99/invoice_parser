@@ -289,7 +289,11 @@ def process_job(db: DbSession, job: Job, settings: Settings, engine: Any = None,
     elif not res.invoices:
         doc.status, doc.status_reason = "needs_review", "No invoice content was found."
     else:
+        from .learning import apply_rules
+
         for i, inv in enumerate(res.invoices):
+            if apply_rules(db, inv, company.id):
+                validate_invoice(inv)  # learned values change what reconciles
             target = (
                 doc
                 if i == 0

@@ -48,7 +48,7 @@ Step "Server bundle (PyInstaller)"
 uv run pyinstaller --noconfirm --clean --distpath (Join-Path $Build "dist") --workpath (Join-Path $Build "work") installer/windows/invoice_parser.spec
 Check "pyinstaller"
 $server = Join-Path $Build "dist\server"
-& (Join-Path $server "invoice-parser-admin.exe") check; Check "bundle self-check"
+& (Join-Path $server "invoice-parser-admin.exe") check --ocr; Check "bundle self-check"
 Copy-Item -Recurse $server (Join-Path $Stage "server")
 
 Step "Service wrappers (WinSW)"

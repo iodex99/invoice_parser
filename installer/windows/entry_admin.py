@@ -9,6 +9,26 @@ invoice-parser-admin check              verify bundled models and Tally template
 import sys
 
 
+def _ocr_selftest() -> bool:
+    """Render a known line of text and read it back with the bundled OCR engine."""
+    import numpy as np
+    from invoice_engine.ocr import run_ocr
+    from PIL import Image, ImageDraw, ImageFont
+
+    expected = "TAX INVOICE 27AAKFS4821M1Z5 GRAND TOTAL 12345"
+    img = Image.new("L", (1400, 120), 255)
+    try:
+        font = ImageFont.truetype("arial.ttf", 40)
+    except OSError:
+        font = ImageFont.load_default(size=40)
+    ImageDraw.Draw(img).text((20, 35), expected, fill=0, font=font)
+    res = run_ocr(np.asarray(img), detect_orientation=False)
+    text = " ".join(w.text for w in res.words)
+    good = "INVOICE" in text.upper() and "12345" in text
+    print(f"OCR self-test ({res.engine}): {'OK' if good else 'FAILED'}: read {text!r}")
+    return good
+
+
 def main() -> int:
     args = sys.argv[1:]
     if not args:
@@ -53,6 +73,8 @@ def main() -> int:
             except Exception as e:  # report every problem, then fail
                 print(f"Template PROBLEM: {t['file']}: {e}")
                 ok = False
+        if "--ocr" in rest:
+            ok &= _ocr_selftest()
         return 0 if ok else 1
     print(__doc__)
     return 2

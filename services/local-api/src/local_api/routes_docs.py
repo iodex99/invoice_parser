@@ -19,7 +19,7 @@ from tally_templates.package import ExportItem, PackageVerificationError, build_
 from tally_templates.vouchers import BuildIssue, LedgerMapping, build_voucher
 
 from . import audit
-from .db import Batch, Company, Document, Export, Job, new_id, utcnow
+from .db import Batch, Company, Document, Export, Job, LearningRule, new_id, utcnow
 from .deps import (
     CanApprove,
     CanExport,
@@ -31,6 +31,7 @@ from .deps import (
     api_error,
     aware,
 )
+from .learning import learn_from, rule_out
 from .processing import (
     EditError,
     UploadRejected,
@@ -462,13 +463,14 @@ def approve(doc_id: str, body: DecisionIn, p: CanApprove, db: DbDep) -> dict[str
     d.status, d.status_reason = "approved", None
     d.reviewed_by, d.reviewed_at = p.user.id, utcnow()
     d.locked_by = d.locked_at = None
+    learned = learn_from(db, load_invoice(d), _company(db, d.company_id), p.user, d.id) if d.extraction else 0
     audit.record(
         db,
         "document.approved",
         user=p.user,
         entity="document",
         entity_id=d.id,
-        details={"route": d.route, "score": d.score},
+        details={"route": d.route, "score": d.score, "rules_learned": learned},
     )
     _commit(db, d)
     return doc_summary(d)
@@ -725,3 +727,23 @@ def download_export(export_id: str, p: CanExport, db: DbDep, state: StateDep) ->
     c = db.get(Company, e.company_id)
     safe = "".join(ch if ch.isalnum() else "_" for ch in (c.name if c else "export"))[:60]
     return FileResponse(path, media_type="application/zip", filename=f"Tally_{safe}_{e.created_at:%Y%m%d_%H%M}.zip")
+
+
+# ------------------------------------------------------------------------------------------ learned rules
+@router.get("/companies/{company_id}/rules")
+def list_rules(company_id: str, p: CanView, db: DbDep, include_inactive: bool = False) -> list[dict[str, Any]]:
+    q = select(LearningRule).where(LearningRule.company_id == company_id).order_by(LearningRule.created_at.desc())
+    if not include_inactive:
+        q = q.where(LearningRule.active.is_(True))
+    return [rule_out(r) for r in db.execute(q.limit(1000)).scalars()]
+
+
+@router.post("/rules/{rule_id}/deactivate")
+def deactivate_rule(rule_id: str, p: CanApprove, db: DbDep) -> dict[str, Any]:
+    r = db.get(LearningRule, rule_id)
+    if r is None:
+        raise api_error(status.HTTP_404_NOT_FOUND, "not_found", "Rule not found.")
+    r.active = False
+    audit.record(db, "learning.rule_deactivated", user=p.user, entity="learning_rule", entity_id=r.id)
+    db.commit()
+    return rule_out(r)

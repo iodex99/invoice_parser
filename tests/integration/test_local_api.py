@@ -450,3 +450,59 @@ def test_read_only_without_licence(tmp_path: Path, license_kit: Any) -> None:
         )
         lic = c.app.state.ip.license.status(fresh=True)  # type: ignore[attr-defined]
         assert lic.state.value == "expired" and lic.read_only
+
+
+# ------------------------------------------------------------------------------------------ learning
+def test_learning_from_corrections(client: TestClient, synth: ModuleType, tmp_path: Path) -> None:
+    admin = setup_admin(client)
+    company = _company(client, admin, synth)
+    seller = synth.SELLERS[0]
+    specs = [
+        s
+        for s in synth.build_corpus(40, 4242)
+        if s.seller is seller and s.title == "TAX INVOICE" and not s.extra_pages_of_items
+    ]
+    buyer = specs[0].buyer
+    same_buyer = [s for s in specs if s.buyer is buyer][:3]
+    assert len(same_buyer) == 3, "corpus needs three invoices from one seller to one buyer"
+    paths = []
+    for s in same_buyer:
+        p = tmp_path / f"{s.slug}.pdf"
+        synth.render(s, p)
+        paths.append(p)
+
+    def upload(p: Path) -> dict[str, Any]:
+        b = client.post(f"/api/companies/{company['id']}/batches", headers=auth(admin), json={"name": p.stem}).json()
+        client.post(
+            f"/api/batches/{b['id']}/files",
+            headers=auth(admin),
+            files=[("files", (p.name, p.read_bytes(), "application/pdf"))],
+        )
+        drain(client)
+        doc = client.get("/api/documents", headers=auth(admin), params={"batch_id": b["id"]}).json()["items"][0]
+        return client.get(f"/api/documents/{doc['id']}", headers=auth(admin)).json()
+
+    first = upload(paths[0])
+    original = first["extraction"]["buyer"]["legal_name"]["value"]
+    corrected = f"{original} (Camp Branch)"
+    r = client.patch(
+        f"/api/documents/{first['id']}",
+        headers=auth(admin),
+        json={"version": first["version"], "changes": {"buyer.legal_name": corrected}},
+    )
+    assert r.status_code == 200, r.text
+    r = client.post(f"/api/documents/{first['id']}/approve", headers=auth(admin), json={"version": r.json()["version"]})
+    assert r.status_code == 200, r.text
+    rules = client.get(f"/api/companies/{company['id']}/rules", headers=auth(admin)).json()
+    assert [(x["field"], x["original"], x["value"]) for x in rules] == [("buyer.legal_name", original, corrected)]
+
+    second = upload(paths[1])
+    f = second["extraction"]["buyer"]["legal_name"]
+    assert f["value"] == corrected and f["evidence"]["method"] == "learned"
+    assert f["evidence"]["raw_text"] == original  # the document's own reading is kept as evidence
+
+    client.post(f"/api/rules/{rules[0]['id']}/deactivate", headers=auth(admin))
+    third = upload(paths[2])
+    assert third["extraction"]["buyer"]["legal_name"]["value"] == original
+    actions = {a["action"] for a in client.get("/api/audit", headers=auth(admin)).json()}
+    assert {"learning.rule_learned", "learning.rule_deactivated"} <= actions
