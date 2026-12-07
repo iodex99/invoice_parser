@@ -26,6 +26,9 @@ box below is checked.
 - [ ] The `smoke-test` job of the Windows build passed: silent install, services running under virtual
       accounts, `/api/health`, API bound to loopback only, outbound-block firewall rules, data ACLs, upgrade in
       place, silent uninstall keeping firm data (`installer/windows/smoke-test.ps1`; can also be run on a VM).
+      On failure it prints the install transcript, the service logs and the API's start-up output. To re-test an
+      installer that was already built (for example after changing the test), run the *Installer smoke test*
+      workflow with that build's run id.
       It does not sign in, process invoices or check Tally: the next items stay manual.
 - [ ] Clean install on a fresh Windows VM: services start, desktop app signs in, a sample invoice goes through
       upload → review → export.
