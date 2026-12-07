@@ -32,6 +32,9 @@ uv run pytest -m slow                     # OCR on simulated scans
 python tests/synthetic-invoices/generate.py OUT --count 60 --seed 777 --raster
 python tests/synthetic-invoices/evaluate.py OUT [--scans]
 pnpm install && pnpm -r run typecheck && pnpm -r run test     # TypeScript apps
+pnpm audit --prod --audit-level high                          # CI fails on high advisories
+# control plane against PostgreSQL (disposable database; tables are emptied):
+cd apps/superadmin && DATABASE_URL=... pnpm prisma:deploy && TEST_DATABASE_URL=... pnpm exec vitest run tests/db
 ```
 
 Run the API locally:
@@ -45,6 +48,8 @@ licence signed with a test key, or construct `Settings(enforce_license=False)` i
 
 ## Conventions
 
+* Control plane schema changes need a committed Prisma migration (`pnpm prisma:migrate --name <change>`); CI
+  fails on drift between `prisma/migrations` and `schema.prisma`.
 * Python: ruff (line length 120), strict mypy, pydantic v2, SQLAlchemy 2 typed models. Every schema change needs
   an Alembic revision: `python -m local_api.migrate "message"`. `test_migrations_match_models` fails otherwise.
 * API errors: `{"detail": {"code", "message", ...}}`. Request models use `extra="forbid"`. Mutating document
