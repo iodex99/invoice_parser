@@ -93,8 +93,11 @@ def test_upside_down_scans_are_turned_upright(corpus: Path, synth_eval: ModuleTy
     shutil.copy(corpus / "syn_001.golden.json", tmp_path / "syn_001.golden.json")
     rep = synth_eval.evaluate(tmp_path, scans=True)
     assert rep["files"] == 1
-    assert rep["overall"] >= 0.95, rep["failures"]
-    for key in ("supplier_gstin", "buyer_gstin", "grand_total"):
+    # Read upright, the page scores like an upright scan; read inverted it scored about 0.3 and no line item was
+    # right. One page is a small sample: a single OCR misread ("KAV/" read as "KAVI") costs about 5 points.
+    assert rep["overall"] >= 0.9, rep["failures"]
+    assert rep["field_accuracy"]["line_items"] >= 0.75, rep["failures"]
+    for key in ("supplier_gstin", "buyer_gstin", "grand_total", "taxable_amount"):
         assert rep["field_accuracy"][key] == 1.0, rep["failures"]
 
 
