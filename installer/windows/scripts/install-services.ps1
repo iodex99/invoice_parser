@@ -37,6 +37,16 @@ function Write-Step($msg) { Write-Host "==> $msg" }
 foreach ($d in @($Root, $Data, $Config, $Logs, (Join-Path $Data "license"))) {
   if (-not (Test-Path $d)) { New-Item -ItemType Directory -Path $d | Out-Null }
 }
+# A silent install shows nothing: keep a transcript next to the service logs (no secrets are printed below).
+Start-Transcript -Path (Join-Path $Logs "install-$(Get-Date -Format yyyyMMdd-HHmmss).log") -Append | Out-Null
+
+function Show-ServiceLog($svc) {
+  $dir = Join-Path $Logs $svc
+  Get-ChildItem $dir -File -ErrorAction SilentlyContinue | Sort-Object LastWriteTime | Select-Object -Last 3 | ForEach-Object {
+    Write-Host "----- $($_.Name)"
+    Get-Content $_.FullName -Tail 40
+  }
+}
 
 # ---------------------------------------------------------------------------------------------- configuration
 $envFile = Join-Path $Config "service.env"
@@ -108,6 +118,18 @@ if ($LASTEXITCODE -ne 0) { throw "Database migration failed. The previous versio
 if ($LASTEXITCODE -ne 0) { throw "Bundled OCR models or Tally templates failed verification." }
 
 if (-not $NoStart) {
-  foreach ($svc in $Services) { Write-Step "Starting $svc"; Start-Service -Name $svc }
+  foreach ($svc in $Services) {
+    Write-Step "Starting $svc"
+    try {
+      Start-Service -Name $svc
+      (Get-Service $svc).WaitForStatus("Running", "00:01:00")
+    } catch {
+      Write-Host "$svc did not start: $($_.Exception.Message)"
+      Show-ServiceLog $svc
+      Stop-Transcript | Out-Null
+      throw "The $svc service did not start. See $Logs."
+    }
+  }
 }
 Write-Step "Done. Installation id: $(& $Admin installation-id)"
+Stop-Transcript | Out-Null

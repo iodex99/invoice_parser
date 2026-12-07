@@ -44,17 +44,43 @@ function Wait-Health {
 }
 
 function Show-Logs {
+  # install transcript and WinSW logs (one sub-folder per service)
   $logs = Join-Path $DataRoot "logs"
   if (Test-Path $logs) {
-    Get-ChildItem $logs -File | Sort-Object LastWriteTime | Select-Object -Last 6 | ForEach-Object {
-      Write-Host "`n----- $($_.Name) (last 60 lines)"
+    Get-ChildItem $logs -File -Recurse | Sort-Object LastWriteTime | Select-Object -Last 10 | ForEach-Object {
+      Write-Host "`n----- $($_.FullName) (last 60 lines)"
       Get-Content $_.FullName -Tail 60
     }
+  } else {
+    Write-Host "`n(no $logs folder)"
   }
-  Get-ChildItem (Join-Path $InstallDir "services") -Filter "*.log" -ErrorAction SilentlyContinue | ForEach-Object {
-    Write-Host "`n----- $($_.Name) (last 40 lines)"
-    Get-Content $_.FullName -Tail 40
-  }
+  Write-Host "`n----- Service Control Manager events"
+  Get-WinEvent -FilterHashtable @{ LogName = "System"; ProviderName = "Service Control Manager"; StartTime = $Started } `
+    -MaxEvents 30 -ErrorAction SilentlyContinue | Where-Object { $_.Message -match "Invoice Parser" } |
+    ForEach-Object { Write-Host "  $($_.TimeCreated.ToString('HH:mm:ss')) $($_.Message)" }
+  Write-Host "`n----- Application errors"
+  Get-WinEvent -FilterHashtable @{ LogName = "Application"; Level = 2; StartTime = $Started } -MaxEvents 10 `
+    -ErrorAction SilentlyContinue | ForEach-Object { Write-Host "  $($_.TimeCreated.ToString('HH:mm:ss')) $($_.ProviderName): $($_.Message)" }
+  Get-Service -Name "InvoiceParser*" -ErrorAction SilentlyContinue | ForEach-Object { Write-Host "  service $($_.Name): $($_.Status)" }
+}
+
+function Show-ApiStartup {
+  # Run the API in the foreground for a few seconds to capture a start-up error the service hides.
+  $exe = Join-Path $InstallDir "server\invoice-parser-api.exe"
+  if (-not (Test-Path $exe)) { Write-Host "(no $exe)"; return }
+  $out = Join-Path $env:TEMP "ip-api-out.txt"
+  $err = Join-Path $env:TEMP "ip-api-err.txt"
+  $env:IP_DATA_DIR = Join-Path $DataRoot "data"
+  $env:IP_RUN_WORKER = "0"
+  $env:IP_PORT = "8799"
+  $p = Start-Process -FilePath $exe -WorkingDirectory (Split-Path $exe) -RedirectStandardOutput $out `
+    -RedirectStandardError $err -PassThru -NoNewWindow
+  Start-Sleep -Seconds 25
+  if (-not $p.HasExited) { Stop-Process -Id $p.Id -Force; Write-Host "`n(API ran for 25 s in the foreground without exiting)" }
+  else { Write-Host "`n(API exited with code $($p.ExitCode))" }
+  Write-Host "----- API stdout"; Get-Content $out -Tail 40 -ErrorAction SilentlyContinue
+  Write-Host "----- API stderr"; Get-Content $err -Tail 60 -ErrorAction SilentlyContinue
+  Remove-Item Env:IP_PORT, Env:IP_RUN_WORKER, Env:IP_DATA_DIR -ErrorAction SilentlyContinue
 }
 
 function Test-Installed([string] $label) {
@@ -109,6 +135,7 @@ if (Get-Service -Name "InvoiceParserApi" -ErrorAction SilentlyContinue) {
   throw "Invoice Parser is already installed here. Run this test only on a disposable machine."
 }
 $Installer = (Resolve-Path $Installer).Path
+$Started = Get-Date
 
 try {
   Step "Silent install"
@@ -130,7 +157,7 @@ try {
 } catch {
   Fail "unexpected error: $($_.Exception.Message)"
 } finally {
-  if ($failures.Count) { Show-Logs }
+  if ($failures.Count) { Show-Logs; Show-ApiStartup }
   Step "Silent uninstall (keeps data by default)"
   $uninstaller = Join-Path $InstallDir "Uninstall.exe"
   if (Test-Path $uninstaller) {

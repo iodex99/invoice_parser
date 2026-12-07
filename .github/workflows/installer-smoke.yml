@@ -1,0 +1,45 @@
+name: Installer smoke test
+
+# Re-run the installer smoke test against an installer already built by a "Windows build" run, with the current
+# smoke-test script. Saves the 15-minute build while the test or its diagnostics are being worked on. The
+# installer itself (and the scripts inside it) come from that earlier run.
+
+on:
+  workflow_dispatch:
+    inputs:
+      build_run_id:
+        description: "Run id of a successful 'Windows build' run"
+        required: true
+        type: string
+
+permissions:
+  contents: read
+  actions: read
+
+jobs:
+  smoke-test:
+    runs-on: windows-2022
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          sparse-checkout: installer/windows
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: invoice-parser-windows-*
+          merge-multiple: true
+          run-id: ${{ inputs.build_run_id }}
+          github-token: ${{ github.token }}
+          path: dist
+      - name: Verify the checksum
+        shell: pwsh
+        run: |
+          $exe = Get-ChildItem dist/build -Filter "InvoiceParser-Server-Setup-*.exe" | Select-Object -First 1
+          $want = (Select-String -Path dist/build/SHA256SUMS.txt -Pattern ([regex]::Escape($exe.Name))).Line.Split(" ")[0]
+          $got = (Get-FileHash $exe.FullName -Algorithm SHA256).Hash.ToLower()
+          if ($got -ne $want) { throw "checksum mismatch: $got vs $want" }
+          "INSTALLER=$($exe.FullName)" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+      - name: Install, upgrade and uninstall
+        shell: pwsh
+        run: ./installer/windows/smoke-test.ps1 -Installer $env:INSTALLER
