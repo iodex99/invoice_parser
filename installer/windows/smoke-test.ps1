@@ -93,7 +93,7 @@ function Test-Installed([string] $label) {
       $s.WaitForStatus("Running", [TimeSpan]::FromSeconds(60))
       Expect ((Get-Service $svc).Status -eq "Running") "$svc is running"
       $cim = Get-CimInstance Win32_Service -Filter "Name='$svc'"
-      Expect ($cim.StartName -notmatch "^(LocalSystem|\.\\Administrator)$") "$svc does not run as LocalSystem ($($cim.StartName))"
+      Expect ($cim.StartName -eq "NT SERVICE\$svc") "$svc runs as its virtual account ($($cim.StartName))"
     }
   }
 

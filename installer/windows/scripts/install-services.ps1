@@ -75,8 +75,12 @@ foreach ($svc in $Services) {
     if ($LASTEXITCODE -ne 0) { throw "Could not register $svc" }
   }
   # virtual service account: unique SID per service, no password, no interactive logon
-  & sc.exe config $svc obj= "NT SERVICE\$svc" password= "" | Out-Null
-  if ($LASTEXITCODE -ne 0) { throw "Could not set the logon account of $svc" }
+  # A virtual account has no password, so none is passed (Windows PowerShell 5.1 would drop an empty "" argument
+  # and sc.exe would then reject the command line).
+  $out = & sc.exe config $svc obj= "NT SERVICE\$svc"
+  if ($LASTEXITCODE -ne 0) { throw "Could not set the logon account of ${svc}: $out" }
+  $account = (Get-CimInstance Win32_Service -Filter "Name='$svc'").StartName
+  if ($account -ne "NT SERVICE\$svc") { throw "$svc runs as '$account', expected NT SERVICE\$svc" }
   & sc.exe failure $svc reset= 3600 actions= restart/10000/restart/60000// | Out-Null
 }
 $licXml = Join-Path $ServiceDir "InvoiceParserLicense.xml"
