@@ -1,0 +1,116 @@
+import { financialYearOf, formatInvoiceNumber, toIstDate, type InvoiceBreakdown } from "@invoice-parser/billing-engine";
+import { Prisma, type PrismaClient } from "@prisma/client";
+import { getAppConfig } from "../config";
+import { paise } from "../db";
+import { istToDbDate } from "../ist";
+import { applyPurchase, purchaseIntentSchema } from "./intent";
+import { subscriptionState } from "../billing";
+import type { PaymentRecord, WebhookRepo, WebhookTx } from "./webhook";
+
+type Tx = Prisma.TransactionClient;
+
+/** Allocates the next invoice number in the financial year's series (row-locked by the upsert). */
+export async function allocateInvoiceNumber(tx: Tx, issueDate: string, prefix: string): Promise<{ number: string; fy: string; sequence: number }> {
+  const fy = financialYearOf(issueDate);
+  const row = await tx.invoiceSequence.upsert({
+    where: { fy: fy.label },
+    create: { fy: fy.label, lastNumber: 1 },
+    update: { lastNumber: { increment: 1 } },
+  });
+  return { number: formatInvoiceNumber(prefix, fy, row.lastNumber), fy: fy.label, sequence: row.lastNumber };
+}
+
+class PrismaWebhookTx implements WebhookTx {
+  constructor(private readonly tx: Tx) {}
+
+  async insertEvent(e: { provider: "razorpay"; eventId: string; eventType: string; payloadSha256: string; receivedAt: Date }): Promise<"inserted" | "duplicate"> {
+    // ON CONFLICT DO NOTHING keeps the transaction usable when the event id already exists.
+    const n = await this.tx.$executeRaw`
+      INSERT INTO "WebhookEvent" ("id", "provider", "eventId", "eventType", "payloadSha256", "receivedAt")
+      VALUES (${`whe_${e.eventId}`}, ${e.provider}, ${e.eventId}, ${e.eventType}, ${e.payloadSha256}, ${e.receivedAt})
+      ON CONFLICT ("provider", "eventId") DO NOTHING`;
+    return n === 1 ? "inserted" : "duplicate";
+  }
+
+  async markEventProcessed(eventId: string, outcome: string, at: Date): Promise<void> {
+    await this.tx.webhookEvent.update({ where: { provider_eventId: { provider: "razorpay", eventId } }, data: { outcome, processedAt: at } });
+  }
+
+  async findPaymentByOrderId(orderId: string): Promise<PaymentRecord | null> {
+    const p = await this.tx.payment.findUnique({ where: { razorpayOrderId: orderId } });
+    if (!p) return null;
+    return { id: p.id, firmId: p.firmId, status: p.status, amountPaise: paise(p.amountPaise), currency: p.currency, razorpayOrderId: p.razorpayOrderId };
+  }
+
+  async markPaymentCaptured(paymentId: string, razorpayPaymentId: string, at: Date): Promise<boolean> {
+    const r = await this.tx.payment.updateMany({
+      where: { id: paymentId, status: { not: "captured" } },
+      data: { status: "captured", razorpayPaymentId, capturedAt: at, failureCode: null },
+    });
+    return r.count === 1;
+  }
+
+  async markPaymentFailed(paymentId: string, razorpayPaymentId: string, failureCode: string | null): Promise<void> {
+    await this.tx.payment.updateMany({
+      where: { id: paymentId, status: { not: "captured" } },
+      data: { status: "failed", razorpayPaymentId, failureCode: failureCode?.slice(0, 100) ?? null },
+    });
+  }
+
+  async fulfil(paymentId: string, at: Date): Promise<void> {
+    const cfg = getAppConfig();
+    const payment = await this.tx.payment.findUniqueOrThrow({
+      where: { id: paymentId },
+      include: { firm: { include: { subscription: { include: { plan: true } } } } },
+    });
+    const sub = payment.firm.subscription;
+    if (!sub) throw new Error(`payment ${paymentId}: firm has no subscription`);
+    const intent = purchaseIntentSchema.parse(payment.intent);
+    const today = toIstDate(at);
+    const graceDays = payment.firm.graceDaysOverride ?? sub.plan.graceDays;
+    const next = applyPurchase(subscriptionState(sub), intent, today, graceDays);
+    await this.tx.subscription.update({
+      where: { id: sub.id },
+      data: {
+        planId: next.planId,
+        seats: next.seats,
+        interval: next.interval,
+        status: next.status,
+        anchorDay: next.anchorDay,
+        currentPeriodStart: istToDbDate(next.periodStart),
+        currentPeriodEnd: istToDbDate(next.periodEnd),
+        pendingSeats: next.pendingSeats,
+      },
+    });
+    const breakdown = payment.breakdown as unknown as InvoiceBreakdown;
+    const num = await allocateInvoiceNumber(this.tx, today, cfg.invoicePrefix);
+    await this.tx.invoice.create({
+      data: {
+        number: num.number,
+        fy: num.fy,
+        sequence: num.sequence,
+        firmId: payment.firmId,
+        paymentId: payment.id,
+        issueDate: istToDbDate(today),
+        customerName: payment.firm.name,
+        customerGstin: payment.firm.gstin,
+        supplierStateCode: breakdown.supplierStateCode,
+        customerStateCode: breakdown.customerStateCode,
+        taxablePaise: BigInt(breakdown.taxablePaise),
+        cgstPaise: BigInt(breakdown.cgstPaise),
+        sgstPaise: BigInt(breakdown.sgstPaise),
+        igstPaise: BigInt(breakdown.igstPaise),
+        totalPaise: BigInt(breakdown.totalPaise),
+        breakdown: payment.breakdown as Prisma.InputJsonValue,
+      },
+    });
+  }
+}
+
+export class PrismaWebhookRepo implements WebhookRepo {
+  constructor(private readonly db: PrismaClient) {}
+
+  transaction<T>(fn: (tx: WebhookTx) => Promise<T>): Promise<T> {
+    return this.db.$transaction((tx) => fn(new PrismaWebhookTx(tx)), { timeout: 15_000 });
+  }
+}

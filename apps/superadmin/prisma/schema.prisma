@@ -1,0 +1,343 @@
+// Off Manual control plane database (PostgreSQL).
+//
+// Privacy: this database holds Off Manual's own customer accounts (CA firms), what they bought and
+// which installations hold their licences. It never holds anything from inside a firm's installation:
+// no invoices, clients, GSTINs of the firm's clients, ledgers, users or usage beyond the peak seat count.
+//
+// Money is integer paise in BigInt columns. Billing days are IST calendar dates in DATE columns
+// (read back as UTC-midnight Date objects; convert with src/lib/dates.ts).
+
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
+
+enum FirmStatus {
+  active
+  suspended
+  closed
+}
+
+enum BillingInterval {
+  month
+  year
+}
+
+enum SubscriptionStatus {
+  active
+  past_due
+  suspended
+  cancelled
+}
+
+enum LicenseKeyStatus {
+  active
+  revoked
+}
+
+enum PaymentStatus {
+  created
+  authorized
+  captured
+  failed
+}
+
+enum PaymentPurpose {
+  renewal
+  seat_increase
+  plan_change
+}
+
+enum ReleaseChannel {
+  stable
+  beta
+}
+
+enum AdminRole {
+  superadmin
+  support
+  finance
+}
+
+enum NotificationSeverity {
+  info
+  warning
+  critical
+}
+
+model Firm {
+  id                String     @id @default(cuid())
+  name              String
+  contactEmail      String
+  contactPhone      String?
+  /// The firm's own GSTIN (Off Manual's customer), used on Off Manual's tax invoices.
+  gstin             String?
+  /// GST state code (place of supply), e.g. "27" for Maharashtra.
+  stateCode         String     @db.Char(2)
+  billingAddress    String?
+  status            FirmStatus @default(active)
+  /// Overrides the plan's grace days for this firm when set.
+  graceDaysOverride Int?
+  createdAt         DateTime   @default(now())
+  updatedAt         DateTime   @updatedAt
+
+  subscription  Subscription?
+  licenseKeys   LicenseKey[]
+  payments      Payment[]
+  invoices      Invoice[]
+  notifications Notification[]
+
+  @@index([name])
+}
+
+model Plan {
+  id                  String   @id @default(cuid())
+  code                String   @unique
+  name                String
+  perSeatMonthlyPaise BigInt
+  perSeatAnnualPaise  BigInt
+  baseFeeMonthlyPaise BigInt   @default(0)
+  baseFeeAnnualPaise  BigInt   @default(0)
+  minSeats            Int      @default(1)
+  maxSeats            Int?
+  graceDays           Int      @default(15)
+  active              Boolean  @default(true)
+  createdAt           DateTime @default(now())
+  updatedAt           DateTime @updatedAt
+
+  subscriptions Subscription[]
+}
+
+model Subscription {
+  id                 String             @id @default(cuid())
+  firmId             String             @unique
+  firm               Firm               @relation(fields: [firmId], references: [id])
+  planId             String
+  plan               Plan               @relation(fields: [planId], references: [id])
+  seats              Int
+  interval           BillingInterval
+  status             SubscriptionStatus @default(active)
+  /// Day of month the subscription renews on (1-31, clamped to month end).
+  anchorDay          Int
+  /// IST date, inclusive.
+  currentPeriodStart DateTime           @db.Date
+  /// IST date, exclusive. The licence's valid_until is 00:00 IST on this date.
+  currentPeriodEnd   DateTime           @db.Date
+  /// Seat decrease scheduled for the next renewal (no refund).
+  pendingSeats       Int?
+
+  // Per-firm custom price (overrides the plan list price when set).
+  customPerSeatMonthlyPaise BigInt?
+  customPerSeatAnnualPaise  BigInt?
+  customBaseFeeMonthlyPaise BigInt?
+  customBaseFeeAnnualPaise  BigInt?
+  // Discount: at most one of these is set.
+  discountPercentBp         Int?
+  discountFixedPaise        BigInt?
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+}
+
+model LicenseKey {
+  /// Stable licence id sent in tokens as license_id, e.g. "lic_...".
+  id          String           @id
+  firmId      String
+  firm        Firm             @relation(fields: [firmId], references: [id])
+  /// sha256 (hex) of the normalised human key XXXX-XXXX-XXXX-XXXX. The key itself is never stored.
+  keyHash     String           @unique
+  last4       String           @db.Char(4)
+  status      LicenseKeyStatus @default(active)
+  createdAt   DateTime         @default(now())
+  createdById String?
+  revokedAt   DateTime?
+
+  installation Installation?
+  issuedTokens IssuedToken[]
+
+  @@index([firmId])
+}
+
+/// One firm-local installation. Holds exactly what the licence agent sends, nothing else.
+model Installation {
+  id             String      @id @default(cuid())
+  installationId String      @unique
+  licenseKeyId   String?     @unique
+  licenseKey     LicenseKey? @relation(fields: [licenseKeyId], references: [id])
+  appVersion     String
+  lastSeenAt     DateTime
+  /// Peak concurrent seats reported at the last refresh.
+  seatsInUsePeak Int         @default(0)
+  /// Highest peak ever reported (for seat-upgrade suggestions).
+  seatsInUseMax  Int         @default(0)
+  createdAt      DateTime    @default(now())
+}
+
+/// Audit of every signed licence token.
+model IssuedToken {
+  id             String     @id @default(cuid())
+  licenseKeyId   String
+  licenseKey     LicenseKey @relation(fields: [licenseKeyId], references: [id])
+  installationId String
+  reason         String // activate | refresh
+  keyId          String
+  status         String // active | suspended
+  seats          Int
+  issuedAt       DateTime
+  validFrom      DateTime
+  validUntil     DateTime
+  tokenSha256    String
+
+  @@index([licenseKeyId, issuedAt])
+}
+
+/// A Razorpay order and its payment. Only Razorpay ids, amounts and status are stored:
+/// never card, UPI, bank or wallet details.
+model Payment {
+  id                String         @id @default(cuid())
+  firmId            String
+  firm              Firm           @relation(fields: [firmId], references: [id])
+  purpose           PaymentPurpose
+  status            PaymentStatus  @default(created)
+  amountPaise       BigInt
+  currency          String         @default("INR")
+  razorpayOrderId   String         @unique
+  razorpayPaymentId String?        @unique
+  /// sha256 of the unguessable token in the checkout link /pay/<token>.
+  payTokenHash      String         @unique
+  /// What is being bought: { planId, seats, interval, period? } (see src/lib/payments/intent.ts).
+  intent            Json
+  /// billing-engine InvoiceBreakdown computed when the order was created.
+  breakdown         Json
+  /// Short Razorpay error code on failure (no free text from the customer).
+  failureCode       String?
+  createdById       String?
+  createdAt         DateTime       @default(now())
+  capturedAt        DateTime?
+  invoice           Invoice?
+
+  @@index([firmId, createdAt])
+}
+
+/// Webhook idempotency: one row per provider event id.
+model WebhookEvent {
+  id            String    @id @default(cuid())
+  provider      String
+  eventId       String
+  eventType     String
+  payloadSha256 String
+  receivedAt    DateTime  @default(now())
+  processedAt   DateTime?
+  outcome       String?
+
+  @@unique([provider, eventId])
+}
+
+model InvoiceSequence {
+  /// Financial year label, e.g. "2026-27".
+  fy         String @id
+  lastNumber Int    @default(0)
+}
+
+model Invoice {
+  id                String   @id @default(cuid())
+  number            String   @unique
+  fy                String
+  sequence          Int
+  firmId            String
+  firm              Firm     @relation(fields: [firmId], references: [id])
+  paymentId         String?  @unique
+  payment           Payment? @relation(fields: [paymentId], references: [id])
+  issueDate         DateTime @db.Date
+  customerName      String
+  customerGstin     String?
+  supplierStateCode String   @db.Char(2)
+  customerStateCode String   @db.Char(2)
+  taxablePaise      BigInt
+  cgstPaise         BigInt
+  sgstPaise         BigInt
+  igstPaise         BigInt
+  totalPaise        BigInt
+  /// billing-engine InvoiceBreakdown (lines with per-line tax).
+  breakdown         Json
+  createdAt         DateTime @default(now())
+
+  @@unique([fy, sequence])
+  @@index([firmId])
+}
+
+model Release {
+  id                  String         @id @default(cuid())
+  version             String
+  channel             ReleaseChannel
+  minSupportedVersion String
+  /// [{ name, url, sha256, size }]
+  artifacts           Json
+  notes               String
+  releasedAt          DateTime
+  rolledBack          Boolean        @default(false)
+  rolledBackAt        DateTime?
+  createdById         String?
+  createdAt           DateTime       @default(now())
+
+  @@unique([channel, version])
+}
+
+model Notification {
+  id          String               @id @default(cuid())
+  /// null = all firms
+  firmId      String?
+  firm        Firm?                @relation(fields: [firmId], references: [id])
+  title       String
+  body        String
+  severity    NotificationSeverity @default(info)
+  createdAt   DateTime             @default(now())
+  expiresAt   DateTime?
+  createdById String?
+}
+
+model AdminUser {
+  id              String        @id @default(cuid())
+  email           String        @unique
+  passwordHash    String
+  role            AdminRole
+  /// AES-256-GCM encrypted base32 TOTP secret (key: TOTP_ENCRYPTION_KEY).
+  totpSecretEnc   String
+  /// Last accepted TOTP time step, to refuse code replay.
+  lastTotpStep    Int?
+  failedLogins    Int           @default(0)
+  lockedUntil     DateTime?
+  disabled        Boolean       @default(false)
+  lastLoginAt     DateTime?
+  createdAt       DateTime      @default(now())
+  sessions        AdminSession[]
+  auditLogs       AdminAuditLog[]
+}
+
+model AdminSession {
+  id          String    @id @default(cuid())
+  /// sha256 of the session cookie value.
+  tokenHash   String    @unique
+  adminUserId String
+  adminUser   AdminUser @relation(fields: [adminUserId], references: [id], onDelete: Cascade)
+  createdAt   DateTime  @default(now())
+  expiresAt   DateTime
+  lastSeenAt  DateTime  @default(now())
+}
+
+model AdminAuditLog {
+  id          String     @id @default(cuid())
+  adminUserId String?
+  adminUser   AdminUser? @relation(fields: [adminUserId], references: [id])
+  action      String
+  targetType  String?
+  targetId    String?
+  details     Json?
+  at          DateTime   @default(now())
+
+  @@index([at])
+}

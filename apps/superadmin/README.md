@@ -1,0 +1,137 @@
+# Off Manual control plane (`apps/superadmin`)
+
+Off Manual's cloud control plane for Invoice Parser. Staff use it to manage customer firms, plans,
+subscriptions, licence keys, Razorpay payments (test mode), GST invoices, notifications and releases.
+It also serves the public licensing/update API that firm installations call
+(contract: [`docs/LICENSING_PROTOCOL.md`](../../docs/LICENSING_PROTOCOL.md)).
+
+Stack: Next.js 15 (App Router, server components and server actions), TypeScript strict, Prisma 6 +
+PostgreSQL, zod, `@invoice-parser/billing-engine` (workspace package) for all money and date maths.
+
+## Privacy boundary
+
+* The public API accepts only the fields in the protocol. Every request schema is zod `.strict()`, so an
+  unknown field is rejected with `400`. No endpoint accepts invoice, client or usage data.
+* An installation row holds only `installation_id`, the bound licence, `app_version`, last-seen time and
+  the reported peak `seats_in_use`.
+* Payments store only Razorpay ids, amounts, status and Razorpay's short error code, never card, UPI or bank
+  details. Webhook payloads are stored only as a sha256 hash.
+* Licence keys are stored as `sha256(normalised key)` plus the last 4 characters. The plaintext appears once,
+  when it is created.
+
+## Setup
+
+```bash
+# from the repository root
+pnpm install
+cd apps/superadmin
+cp .env.example .env          # then fill in real values (see below); .env is gitignored
+pnpm prisma:migrate           # prisma migrate dev: creates the schema in DATABASE_URL
+pnpm dev                      # http://localhost:3000
+```
+
+There are no committed migrations yet. `pnpm prisma:migrate --name init` (`prisma migrate dev`) creates the
+first one under `prisma/migrations/`; commit that directory. Production applies it with
+`pnpm prisma:deploy` (`prisma migrate deploy`).
+
+### First admin user
+
+```bash
+# TOTP_ENCRYPTION_KEY and DATABASE_URL must be set
+ADMIN_PASSWORD='a long passphrase' node scripts/create-admin.mjs you@offmanual.example superadmin
+```
+
+The script prints the TOTP secret and `otpauth://` URI once. Add it to an authenticator app. Sign-in needs the
+email, the password and the 6-digit code. After 5 failures the account locks for 15 minutes. Roles:
+`superadmin` (everything), `support` (firms, licence keys, notifications), `finance` (plans, billing,
+payments, invoices).
+
+### Signing key
+
+```bash
+node scripts/gen-signing-key.mjs k2026a
+```
+
+The script prints a new Ed25519 keypair. The **private** key goes to stdout only, with a warning on stderr.
+Put it straight into the secret store as `LICENSE_SIGNING_KEY_K2026A` (base64 of the raw 32-byte seed) and
+set `LICENSE_SIGNING_KEY_ID=k2026a`. Put the **public** key (raw 32 bytes, base64) in the desktop app's
+keyring. Ship that release *before* you switch the control plane to the new key id. The same key signs
+licences (`IPL1`) and release manifests (`IPM1`). A base64 48-byte PKCS#8 DER private key is also accepted.
+
+### Razorpay (TEST MODE ONLY)
+
+1. In the Razorpay dashboard, switch to **Test Mode** and create API keys (`rzp_test_...`). Set
+   `RAZORPAY_KEY_ID` and `RAZORPAY_KEY_SECRET`.
+2. Turn on automatic capture (Settings → Payment capture) so captured payments raise `payment.captured`.
+3. Add a webhook to `https://<APP_ORIGIN>/api/webhooks/razorpay` with the events `payment.captured`,
+   `payment.failed` and `order.paid`, and a secret. Set the same secret as `RAZORPAY_WEBHOOK_SECRET`.
+4. The flow: an admin opens a firm and picks a renewal, a seat increase or a plan change. The amount is
+   computed server-side with the billing engine, including GST. The server creates a Razorpay order
+   (`POST https://api.razorpay.com/v1/orders`) and shows a one-time checkout link (`/pay/<token>`) to send to
+   the firm. The checkout callback is verified with `HMAC-SHA256(order_id|payment_id, key_secret)`. Only the
+   signed webhook (`HMAC-SHA256(raw body, webhook secret)`, idempotent on `x-razorpay-event-id`) extends the
+   subscription and issues the tax invoice.
+5. Test cards and UPI ids are listed in Razorpay's test-mode documentation.
+
+**Live payments are refused.** If `RAZORPAY_KEY_ID` starts with `rzp_live_`, the server will not start
+unless `ALLOW_LIVE_PAYMENTS=true`. Do not set `ALLOW_LIVE_PAYMENTS` without the business owner's
+explicit written authorisation.
+
+## Public API
+
+| Endpoint | Notes |
+|---|---|
+| `POST /api/v1/licenses/activate` | `{license_key, installation_id, app_version}`. `200 {token, server_time}`. `400` for a malformed body or unknown field, `404` for an unknown or revoked key, `409` if the key is bound to another installation, `403` if the firm has no subscription yet, `429` when rate limited. |
+| `POST /api/v1/licenses/refresh` | `{license_id, installation_id, app_version, seats_in_use}`. Records the app version and peak seats, then reissues the licence: `active`, or `suspended` if the key is revoked, the firm is suspended or the subscription is suspended or cancelled. `409` if the licence is bound to a different installation. |
+| `GET /api/v1/releases/manifest?channel=stable&current=0.1.0` | `200 {manifest: "IPM1..."}` for the newest release on the channel that is not rolled back. If the newest release was rolled back, `rollback_to` names the version to return to. `404` if the channel has no release. |
+| `POST /api/webhooks/razorpay` | Razorpay webhooks. Signature-verified over the raw bytes. |
+| `POST /api/pay/verify` | Checkout success callback from `/pay/<token>`. |
+
+Licence `valid_from` / `valid_until` are 00:00 IST on the start and (exclusive) end of the paid term,
+expressed in UTC (`...T18:30:00Z` on the previous day). `grace_days` comes from the firm override, else the
+plan, else `DEFAULT_GRACE_DAYS` (15). Payload JSON is emitted with sorted keys and no whitespace.
+
+Rate limiting is an **in-memory token bucket per client IP**, so it is only correct on a **single instance**.
+Behind a reverse proxy, set `TRUST_PROXY=true`. With more than one instance, move rate limiting to the proxy
+or a shared store.
+
+## Security
+
+* Admin sessions use a random 256-bit token in a `__Host-om_admin` cookie (`HttpOnly`, `Secure`,
+  `SameSite=Strict`, 8 h). Only its sha256 is stored. TOTP is RFC 6238 with ±1 step and replay protection.
+  TOTP secrets are encrypted with AES-256-GCM (`TOTP_ENCRYPTION_KEY`).
+* CSRF protection has three layers: SameSite=Strict cookies, a same-origin check in `src/middleware.ts` on
+  every non-GET request outside `/api/v1` and `/api/webhooks` (`Origin` must equal `APP_ORIGIN`), and Next's
+  built-in Server Action origin check.
+* Headers: a CSP with a per-request nonce (middleware); `X-Frame-Options: DENY`, `nosniff`,
+  `Referrer-Policy: no-referrer`, HSTS and `Permissions-Policy` (`next.config.ts`). Razorpay script and
+  frame sources are allowed on `/pay/*` only.
+* Every admin mutation is checked against the role server-side and written to `AdminAuditLog`.
+
+## Scripts
+
+| Command | |
+|---|---|
+| `pnpm --filter @invoice-parser/superadmin test` | vitest unit tests (no database needed) |
+| `pnpm --filter @invoice-parser/superadmin typecheck` | `prisma generate && tsc --noEmit` |
+| `pnpm --filter @invoice-parser/superadmin build` | `prisma generate && next build` |
+| `pnpm --filter @invoice-parser/superadmin lint` | ESLint |
+| `node scripts/gen-signing-key.mjs <key_id>` | new Ed25519 signing keypair (private key on stdout) |
+| `node scripts/gen-test-vectors.mjs` | regenerates `test-vectors/license.json` |
+| `node scripts/create-admin.mjs <email> <role>` | first admin user |
+
+## Cross-language test vectors
+
+`test-vectors/license.json` holds a **TEST ONLY** Ed25519 keypair, derived from a public label, so it is not
+secret and must never be used in production. It also holds sample `IPL1` and `IPM1` payloads, the exact
+envelopes, and tokens that must fail verification. `tests/envelope.test.ts` checks that the TypeScript
+signer reproduces these vectors byte for byte. The Python licence agent should verify the same tokens.
+
+## Known limitations
+
+* Renewing early extends the paid term (`currentPeriodEnd`). Proration for a later seat increase covers only
+  the current one-interval billing period, not the prepaid extra period.
+* A plan change with a net credit is not applied automatically. The UI shows the credit, and staff record it
+  manually.
+* `min_supported_version` is published in the manifest, but refresh does not enforce it yet.
+* No customer self-service portal: checkout links are created by staff.

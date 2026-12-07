@@ -1,0 +1,41 @@
+{
+  "name": "@invoice-parser/superadmin",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Off Manual control plane: firms, plans, licences, payments, invoices, releases and the public licensing API",
+  "type": "module",
+  "scripts": {
+    "dev": "next dev",
+    "build": "prisma generate && next build",
+    "start": "next start",
+    "prisma:generate": "prisma generate",
+    "prisma:migrate": "prisma migrate dev",
+    "prisma:deploy": "prisma migrate deploy",
+    "typecheck": "prisma generate && tsc --noEmit",
+    "test": "vitest run",
+    "lint": "eslint .",
+    "gen-signing-key": "node scripts/gen-signing-key.mjs",
+    "gen-test-vectors": "node scripts/gen-test-vectors.mjs",
+    "create-admin": "node scripts/create-admin.mjs"
+  },
+  "dependencies": {
+    "@invoice-parser/billing-engine": "workspace:*",
+    "@prisma/client": "6.19.3",
+    "bcryptjs": "3.0.3",
+    "next": "15.5.29",
+    "react": "19.1.10",
+    "react-dom": "19.1.10",
+    "zod": "3.25.76"
+  },
+  "devDependencies": {
+    "@eslint/js": "9.39.5",
+    "@types/node": "22.20.7",
+    "@types/react": "19.1.17",
+    "@types/react-dom": "19.1.11",
+    "eslint": "9.39.5",
+    "prisma": "6.19.3",
+    "typescript": "5.9.3",
+    "typescript-eslint": "8.74.0",
+    "vitest": "3.2.7"
+  }
+}

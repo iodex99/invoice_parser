@@ -227,16 +227,42 @@ def test_update_manifest_verified_and_artifact_hash_checked(tmp_path: Path, lice
         agent.check_updates()
 
 
-def test_cross_language_vector_from_control_plane() -> None:
-    """The control plane (TypeScript) publishes a test vector; the Python verifier must accept it."""
+def test_cross_language_vectors_from_control_plane() -> None:
+    """Tokens signed by the control plane (TypeScript) must verify and parse here, and tampered ones must not."""
+    from license_agent.agent import ManifestPayload
+    from license_agent.licence import LicensePayload
+
     vec = ROOT / "apps/superadmin/test-vectors/license.json"
     if not vec.exists():
         pytest.skip("control plane test vector not generated yet")
-    data = json.loads(vec.read_text())
-    key_id = data.get("key_id") or data["payload"]["key_id"]
-    keyring = {key_id: public_key_from_b64(data["public_key"])}
-    payload = verify(data["token"], "IPL1", keyring)
-    assert payload == data["payload"]
+    data = json.loads(vec.read_text(encoding="utf-8"))
+    kp = data["test_keypair"]
+    keyring = {kp["key_id"]: public_key_from_b64(kp["public_key_raw_b64"])}
+
+    lic = data["license"]
+    payload = verify(lic["token"], "IPL1", keyring)
+    assert payload == lic["payload"]
+    p = LicensePayload.model_validate(payload)
+    assert p.firm_name.endswith("₹") and p.valid_until == datetime(2027, 3, 31, 18, 30, tzinfo=UTC)
+    status, _ = evaluate(lic["token"], keyring, p.installation_id or "", datetime(2026, 6, 1, tzinfo=UTC), None)
+    assert status.state == State.ACTIVE and status.seats == 5
+    status, _ = evaluate(lic["token"], keyring, "inst_other", datetime(2026, 6, 1, tzinfo=UTC), None)
+    assert status.state == State.INVALID
+
+    sus = data["license_suspended"]
+    status, _ = evaluate(sus["token"], keyring, "inst_test_0001", datetime(2026, 6, 2, tzinfo=UTC), None)
+    assert status.state == State.SUSPENDED and status.read_only
+
+    man = data["manifest"]
+    m = ManifestPayload.model_validate(verify(man["token"], "IPM1", keyring))
+    assert m.version == man["payload"]["version"] and len(m.artifacts) == 1
+    with pytest.raises(EnvelopeError):
+        verify(man["token"], "IPL1", keyring)  # a manifest is never accepted as a licence
+
+    for bad in data["invalid_tokens"]:
+        prefix = bad["token"].split(".", 1)[0]  # checked against its own prefix: fails on its defect, not the prefix
+        with pytest.raises(EnvelopeError):
+            verify(bad["token"], prefix if prefix in {"IPL1", "IPM1"} else "IPL1", keyring)
 
 
 def test_service_config_file(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:

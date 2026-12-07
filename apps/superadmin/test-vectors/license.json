@@ -1,0 +1,88 @@
+{
+  "WARNING": "TEST ONLY. This keypair is derived from a public label and is NOT secret. Never use it in production or ship it in a release keyring.",
+  "description": "Cross-language vectors for docs/LICENSING_PROTOCOL.md envelopes. Regenerate with: node apps/superadmin/scripts/gen-test-vectors.mjs",
+  "algorithm": "Ed25519 (RFC 8032) over the ASCII bytes '<prefix>.<payload>'; payload = base64url(no padding) of UTF-8 JSON with sorted keys and no whitespace",
+  "test_keypair": {
+    "key_id": "test-2026",
+    "derivation": "seed = sha256(utf8(\"Invoice Parser by Off Manual / TEST ONLY licence signing key / never use in production / v1\"))",
+    "private_seed_b64": "3rWnuW6s18iRVATOwDWJVPKqcDf44btxyAAT7zKwuL0=",
+    "public_key_raw_b64": "gzH9GtX43pGfnguuWevhpF32IRRQbHUsAhpuu0C9YEs="
+  },
+  "license": {
+    "payload": {
+      "format": 1,
+      "key_id": "test-2026",
+      "license_id": "lic_testvector0000000000001",
+      "firm_id": "firm_test_0001",
+      "firm_name": "Sharma & Associates (TEST) — ₹",
+      "plan": "pro",
+      "seats": 5,
+      "installation_id": "inst_test_0001",
+      "issued_at": "2026-04-01T04:30:00Z",
+      "valid_from": "2026-03-31T18:30:00Z",
+      "valid_until": "2027-03-31T18:30:00Z",
+      "grace_days": 15,
+      "status": "active"
+    },
+    "payload_json": "{\"firm_id\":\"firm_test_0001\",\"firm_name\":\"Sharma & Associates (TEST) — ₹\",\"format\":1,\"grace_days\":15,\"installation_id\":\"inst_test_0001\",\"issued_at\":\"2026-04-01T04:30:00Z\",\"key_id\":\"test-2026\",\"license_id\":\"lic_testvector0000000000001\",\"plan\":\"pro\",\"seats\":5,\"status\":\"active\",\"valid_from\":\"2026-03-31T18:30:00Z\",\"valid_until\":\"2027-03-31T18:30:00Z\"}",
+    "token": "IPL1.eyJmaXJtX2lkIjoiZmlybV90ZXN0XzAwMDEiLCJmaXJtX25hbWUiOiJTaGFybWEgJiBBc3NvY2lhdGVzIChURVNUKSDigJQg4oK5IiwiZm9ybWF0IjoxLCJncmFjZV9kYXlzIjoxNSwiaW5zdGFsbGF0aW9uX2lkIjoiaW5zdF90ZXN0XzAwMDEiLCJpc3N1ZWRfYXQiOiIyMDI2LTA0LTAxVDA0OjMwOjAwWiIsImtleV9pZCI6InRlc3QtMjAyNiIsImxpY2Vuc2VfaWQiOiJsaWNfdGVzdHZlY3RvcjAwMDAwMDAwMDAwMDEiLCJwbGFuIjoicHJvIiwic2VhdHMiOjUsInN0YXR1cyI6ImFjdGl2ZSIsInZhbGlkX2Zyb20iOiIyMDI2LTAzLTMxVDE4OjMwOjAwWiIsInZhbGlkX3VudGlsIjoiMjAyNy0wMy0zMVQxODozMDowMFoifQ.Xj9AKxKsJVkn98TFVZkCKhp0WMx3xqtVxt86kBgFncQbi7Uhl3-JJ3iStHPoDiS10YHEYwFUzdGrzg1YvdozAQ"
+  },
+  "license_suspended": {
+    "payload": {
+      "format": 1,
+      "key_id": "test-2026",
+      "license_id": "lic_testvector0000000000001",
+      "firm_id": "firm_test_0001",
+      "firm_name": "Sharma & Associates (TEST) — ₹",
+      "plan": "pro",
+      "seats": 5,
+      "installation_id": "inst_test_0001",
+      "issued_at": "2026-06-01T00:00:00Z",
+      "valid_from": "2026-03-31T18:30:00Z",
+      "valid_until": "2027-03-31T18:30:00Z",
+      "grace_days": 15,
+      "status": "suspended"
+    },
+    "token": "IPL1.eyJmaXJtX2lkIjoiZmlybV90ZXN0XzAwMDEiLCJmaXJtX25hbWUiOiJTaGFybWEgJiBBc3NvY2lhdGVzIChURVNUKSDigJQg4oK5IiwiZm9ybWF0IjoxLCJncmFjZV9kYXlzIjoxNSwiaW5zdGFsbGF0aW9uX2lkIjoiaW5zdF90ZXN0XzAwMDEiLCJpc3N1ZWRfYXQiOiIyMDI2LTA2LTAxVDAwOjAwOjAwWiIsImtleV9pZCI6InRlc3QtMjAyNiIsImxpY2Vuc2VfaWQiOiJsaWNfdGVzdHZlY3RvcjAwMDAwMDAwMDAwMDEiLCJwbGFuIjoicHJvIiwic2VhdHMiOjUsInN0YXR1cyI6InN1c3BlbmRlZCIsInZhbGlkX2Zyb20iOiIyMDI2LTAzLTMxVDE4OjMwOjAwWiIsInZhbGlkX3VudGlsIjoiMjAyNy0wMy0zMVQxODozMDowMFoifQ.msuZbBUr-DjbI7uf8q4sJhCgsioRbzticQWoVFZ1aMCt2C-pLqGjw_3LR4SG9rxVl9sgjV5ZSpm6buoTIKk-Bw"
+  },
+  "manifest": {
+    "payload": {
+      "format": 1,
+      "key_id": "test-2026",
+      "channel": "stable",
+      "version": "0.2.0",
+      "released_at": "2026-05-01T06:00:00Z",
+      "min_supported_version": "0.1.0",
+      "artifacts": [
+        {
+          "name": "InvoiceParserSetup-0.2.0.exe",
+          "url": "https://releases.example.invalid/0.2.0/InvoiceParserSetup-0.2.0.exe",
+          "sha256": "0000000000000000000000000000000000000000000000000000000000000000",
+          "size": 123456789
+        }
+      ],
+      "notes": "TEST manifest",
+      "rollback_to": null
+    },
+    "payload_json": "{\"artifacts\":[{\"name\":\"InvoiceParserSetup-0.2.0.exe\",\"sha256\":\"0000000000000000000000000000000000000000000000000000000000000000\",\"size\":123456789,\"url\":\"https://releases.example.invalid/0.2.0/InvoiceParserSetup-0.2.0.exe\"}],\"channel\":\"stable\",\"format\":1,\"key_id\":\"test-2026\",\"min_supported_version\":\"0.1.0\",\"notes\":\"TEST manifest\",\"released_at\":\"2026-05-01T06:00:00Z\",\"rollback_to\":null,\"version\":\"0.2.0\"}",
+    "token": "IPM1.eyJhcnRpZmFjdHMiOlt7Im5hbWUiOiJJbnZvaWNlUGFyc2VyU2V0dXAtMC4yLjAuZXhlIiwic2hhMjU2IjoiMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMCIsInNpemUiOjEyMzQ1Njc4OSwidXJsIjoiaHR0cHM6Ly9yZWxlYXNlcy5leGFtcGxlLmludmFsaWQvMC4yLjAvSW52b2ljZVBhcnNlclNldHVwLTAuMi4wLmV4ZSJ9XSwiY2hhbm5lbCI6InN0YWJsZSIsImZvcm1hdCI6MSwia2V5X2lkIjoidGVzdC0yMDI2IiwibWluX3N1cHBvcnRlZF92ZXJzaW9uIjoiMC4xLjAiLCJub3RlcyI6IlRFU1QgbWFuaWZlc3QiLCJyZWxlYXNlZF9hdCI6IjIwMjYtMDUtMDFUMDY6MDA6MDBaIiwicm9sbGJhY2tfdG8iOm51bGwsInZlcnNpb24iOiIwLjIuMCJ9.LIq7bybvRPxXLNSynMI_EeARaefiGar8J-vCpXsq4NLjWe6CqtR2_CsQXCav0i1mKDatOKypXyODe_2uCYNXAA"
+  },
+  "invalid_tokens": [
+    {
+      "reason": "payload changed after signing",
+      "token": "IPL1.eyJmaXJtX2lkIjoiZmlybV90ZXN0XzAwMDEiLCJmaXJtX25hbWUiOiJTaGFybWEgJiBBc3NvY2lhdGVzIChURVNUKSDigJQg4oK5IiwiZm9ybWF0IjoxLCJncmFjZV9kYXlzIjoxNSwiaW5zdGFsbGF0aW9uX2lkIjoiaW5zdF90ZXN0XzAwMDEiLCJpc3N1ZWRfYXQiOiIyMDI2LTA0LTAxVDA0OjMwOjAwWiIsImtleV9pZCI6InRlc3QtMjAyNiIsImxpY2Vuc2VfaWQiOiJsaWNfdGVzdHZlY3RvcjAwMDAwMDAwMDAwMDEiLCJwbGFuIjoicHJvIiwic2VhdHMiOjUwLCJzdGF0dXMiOiJhY3RpdmUiLCJ2YWxpZF9mcm9tIjoiMjAyNi0wMy0zMVQxODozMDowMFoiLCJ2YWxpZF91bnRpbCI6IjIwMjctMDMtMzFUMTg6MzA6MDBaIn0.Xj9AKxKsJVkn98TFVZkCKhp0WMx3xqtVxt86kBgFncQbi7Uhl3-JJ3iStHPoDiS10YHEYwFUzdGrzg1YvdozAQ"
+    },
+    {
+      "reason": "wrong prefix (IPM1 for a licence)",
+      "token": "IPM1.eyJmaXJtX2lkIjoiZmlybV90ZXN0XzAwMDEiLCJmaXJtX25hbWUiOiJTaGFybWEgJiBBc3NvY2lhdGVzIChURVNUKSDigJQg4oK5IiwiZm9ybWF0IjoxLCJncmFjZV9kYXlzIjoxNSwiaW5zdGFsbGF0aW9uX2lkIjoiaW5zdF90ZXN0XzAwMDEiLCJpc3N1ZWRfYXQiOiIyMDI2LTA0LTAxVDA0OjMwOjAwWiIsImtleV9pZCI6InRlc3QtMjAyNiIsImxpY2Vuc2VfaWQiOiJsaWNfdGVzdHZlY3RvcjAwMDAwMDAwMDAwMDEiLCJwbGFuIjoicHJvIiwic2VhdHMiOjUsInN0YXR1cyI6ImFjdGl2ZSIsInZhbGlkX2Zyb20iOiIyMDI2LTAzLTMxVDE4OjMwOjAwWiIsInZhbGlkX3VudGlsIjoiMjAyNy0wMy0zMVQxODozMDowMFoifQ.Xj9AKxKsJVkn98TFVZkCKhp0WMx3xqtVxt86kBgFncQbi7Uhl3-JJ3iStHPoDiS10YHEYwFUzdGrzg1YvdozAQ"
+    },
+    {
+      "reason": "signature truncated",
+      "token": "IPL1.eyJmaXJtX2lkIjoiZmlybV90ZXN0XzAwMDEiLCJmaXJtX25hbWUiOiJTaGFybWEgJiBBc3NvY2lhdGVzIChURVNUKSDigJQg4oK5IiwiZm9ybWF0IjoxLCJncmFjZV9kYXlzIjoxNSwiaW5zdGFsbGF0aW9uX2lkIjoiaW5zdF90ZXN0XzAwMDEiLCJpc3N1ZWRfYXQiOiIyMDI2LTA0LTAxVDA0OjMwOjAwWiIsImtleV9pZCI6InRlc3QtMjAyNiIsImxpY2Vuc2VfaWQiOiJsaWNfdGVzdHZlY3RvcjAwMDAwMDAwMDAwMDEiLCJwbGFuIjoicHJvIiwic2VhdHMiOjUsInN0YXR1cyI6ImFjdGl2ZSIsInZhbGlkX2Zyb20iOiIyMDI2LTAzLTMxVDE4OjMwOjAwWiIsInZhbGlkX3VudGlsIjoiMjAyNy0wMy0zMVQxODozMDowMFoifQ.Xj9AKxKsJVkn98TFVZkCKhp0WMx3xqtVxt86kBgFncQbi7Uhl3-JJ3iStHPoDiS10YHEYwFUzdGrzg1Yvd"
+    },
+    {
+      "reason": "padded base64",
+      "token": "IPL1.eyJmaXJtX2lkIjoiZmlybV90ZXN0XzAwMDEiLCJmaXJtX25hbWUiOiJTaGFybWEgJiBBc3NvY2lhdGVzIChURVNUKSDigJQg4oK5IiwiZm9ybWF0IjoxLCJncmFjZV9kYXlzIjoxNSwiaW5zdGFsbGF0aW9uX2lkIjoiaW5zdF90ZXN0XzAwMDEiLCJpc3N1ZWRfYXQiOiIyMDI2LTA0LTAxVDA0OjMwOjAwWiIsImtleV9pZCI6InRlc3QtMjAyNiIsImxpY2Vuc2VfaWQiOiJsaWNfdGVzdHZlY3RvcjAwMDAwMDAwMDAwMDEiLCJwbGFuIjoicHJvIiwic2VhdHMiOjUsInN0YXR1cyI6ImFjdGl2ZSIsInZhbGlkX2Zyb20iOiIyMDI2LTAzLTMxVDE4OjMwOjAwWiIsInZhbGlkX3VudGlsIjoiMjAyNy0wMy0zMVQxODozMDowMFoifQ=.Xj9AKxKsJVkn98TFVZkCKhp0WMx3xqtVxt86kBgFncQbi7Uhl3-JJ3iStHPoDiS10YHEYwFUzdGrzg1YvdozAQ"
+    }
+  ]
+}
