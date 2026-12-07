@@ -1,0 +1,44 @@
+# Windows packaging for the firm server (staff run the app over RDP on that machine).
+# Unsigned: code signing is configured by the release pipeline, not here. No auto-update feed:
+# updates are delivered by the server-side agent, so `publish` is disabled.
+appId: in.offmanual.invoiceparser.desktop
+productName: Invoice Parser
+copyright: Copyright (c) Off Manual
+directories:
+  output: release
+  buildResources: build
+files:
+  - dist/**/*
+  - package.json
+  - "!**/*.map"
+asar: true
+electronLanguages:
+  - en-US
+  - en-GB
+publish: null
+# Harden the Electron binary: no ELECTRON_RUN_AS_NODE, no NODE_OPTIONS / --inspect, app code only from the asar.
+electronFuses:
+  runAsNode: false
+  enableCookieEncryption: true
+  enableNodeOptionsEnvironmentVariable: false
+  enableNodeCliInspectArguments: false
+  enableEmbeddedAsarIntegrityValidation: true
+  onlyLoadAppFromAsar: true
+win:
+  target:
+    - target: nsis
+      arch: [x64]
+    - target: portable
+      arch: [x64]
+  artifactName: InvoiceParser-${version}-${arch}.${ext}
+  signAndEditExecutable: true
+nsis:
+  oneClick: false
+  perMachine: true
+  allowToChangeInstallationDirectory: true
+  createDesktopShortcut: true
+  createStartMenuShortcut: true
+  shortcutName: Invoice Parser
+  artifactName: InvoiceParser-Setup-${version}-${arch}.${ext}
+portable:
+  artifactName: InvoiceParser-Portable-${version}-${arch}.${ext}

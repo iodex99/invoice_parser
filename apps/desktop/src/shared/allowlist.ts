@@ -1,0 +1,191 @@
+/**
+ * Which API calls the renderer may ask the main process to make, and validation of every IPC argument.
+ *
+ * Endpoints that return or accept a session secret (setup, login, MFA) and binary endpoints (page images, export
+ * downloads, original files) are NOT reachable through the generic request channel; they have dedicated IPC
+ * handlers so the token never reaches the renderer.
+ */
+
+export type HttpMethod = 'GET' | 'POST' | 'PATCH' | 'DELETE';
+
+const ID = '[A-Za-z0-9_-]{1,64}';
+
+interface Rule {
+  method: HttpMethod;
+  pattern: RegExp;
+}
+
+function rule(method: HttpMethod, path: string): Rule {
+  return { method, pattern: new RegExp(`^${path.replaceAll('{id}', ID)}$`) };
+}
+
+export const ROUTES: readonly Rule[] = [
+  rule('GET', '/api/health'),
+  // own account
+  rule('GET', '/api/auth/me'),
+  rule('POST', '/api/auth/change-password'),
+  rule('POST', '/api/auth/totp/setup'),
+  rule('POST', '/api/auth/totp/enable'),
+  rule('POST', '/api/auth/totp/disable'),
+  // users
+  rule('GET', '/api/users'),
+  rule('POST', '/api/users'),
+  rule('PATCH', '/api/users/{id}'),
+  rule('POST', '/api/users/{id}/reset-password'),
+  rule('POST', '/api/users/{id}/reset-totp'),
+  // companies, batches, exports
+  rule('GET', '/api/companies'),
+  rule('POST', '/api/companies'),
+  rule('GET', '/api/companies/{id}'),
+  rule('PATCH', '/api/companies/{id}'),
+  rule('GET', '/api/companies/{id}/batches'),
+  rule('POST', '/api/companies/{id}/batches'),
+  rule('GET', '/api/companies/{id}/exports'),
+  rule('POST', '/api/companies/{id}/exports'),
+  rule('DELETE', '/api/exports/{id}'),
+  rule('GET', '/api/companies/{id}/rules'),
+  rule('POST', '/api/rules/{id}/deactivate'),
+  rule('GET', '/api/batches/{id}'),
+  rule('POST', '/api/batches/{id}/(pause|resume|cancel)'),
+  // documents
+  rule('GET', '/api/documents'),
+  rule('POST', '/api/documents/bulk-approve'),
+  rule('GET', '/api/documents/{id}'),
+  rule('PATCH', '/api/documents/{id}'),
+  rule('DELETE', '/api/documents/{id}'),
+  rule('POST', '/api/documents/{id}/lock'),
+  rule('DELETE', '/api/documents/{id}/lock'),
+  rule('POST', '/api/documents/{id}/(approve|reject|exclude|mark-duplicate|reopen|retry)'),
+  // administration
+  rule('GET', '/api/dashboard'),
+  rule('GET', '/api/audit'),
+  rule('GET', '/api/audit/verify'),
+  rule('GET', '/api/backups'),
+  rule('POST', '/api/backups'),
+  rule('GET', '/api/privacy'),
+  // licence and updates (updates are installed by the server-side agent; the client only shows status)
+  rule('GET', '/api/license'),
+  rule('POST', '/api/license/(activate|import|refresh)'),
+  rule('GET', '/api/updates'),
+  rule('POST', '/api/updates/check'),
+];
+
+const METHODS: ReadonlySet<string> = new Set(['GET', 'POST', 'PATCH', 'DELETE']);
+const QUERY_KEY = /^[a-z_]{1,32}$/;
+const MAX_BODY_BYTES = 256 * 1024;
+const MAX_QUERY_VALUE = 200;
+
+export type QueryValue = string | number | boolean;
+export type Query = Record<string, QueryValue | QueryValue[]>;
+
+export interface ValidRequest {
+  method: HttpMethod;
+  path: string;
+  query: [string, string][];
+  body: unknown;
+}
+
+export class IpcValidationError extends Error {}
+
+export function isAllowedRoute(method: string, path: string): method is HttpMethod {
+  if (!METHODS.has(method)) return false;
+  if (typeof path !== 'string' || path.length > 200) return false;
+  return ROUTES.some((r) => r.method === method && r.pattern.test(path));
+}
+
+function isPlainObject(v: unknown): v is Record<string, unknown> {
+  if (v === null || typeof v !== 'object' || Array.isArray(v)) return false;
+  const proto = Object.getPrototypeOf(v) as unknown;
+  return proto === Object.prototype || proto === null;
+}
+
+/** JSON-safe: plain objects, arrays, strings, finite numbers, booleans and null only (depth limited). */
+export function isJsonValue(v: unknown, depth = 0): boolean {
+  if (depth > 12) return false;
+  if (v === null || typeof v === 'string' || typeof v === 'boolean') return true;
+  if (typeof v === 'number') return Number.isFinite(v);
+  if (Array.isArray(v)) return v.every((x) => isJsonValue(x, depth + 1));
+  if (isPlainObject(v)) {
+    return Object.entries(v).every(
+      ([k, x]) => k !== '__proto__' && k !== 'constructor' && k !== 'prototype' && isJsonValue(x, depth + 1),
+    );
+  }
+  return false;
+}
+
+function queryValue(v: unknown): string {
+  if (typeof v === 'string' && v.length <= MAX_QUERY_VALUE) return v;
+  if (typeof v === 'number' && Number.isFinite(v)) return String(v);
+  if (typeof v === 'boolean') return v ? 'true' : 'false';
+  throw new IpcValidationError('invalid query value');
+}
+
+/** Validates the generic request channel's arguments as received from the renderer (untrusted). */
+export function validateRequest(method: unknown, path: unknown, body: unknown, query: unknown): ValidRequest {
+  if (typeof method !== 'string' || typeof path !== 'string') throw new IpcValidationError('invalid request');
+  if (path.includes('?') || path.includes('#') || path.includes('..') || path.includes('\\')) {
+    throw new IpcValidationError('invalid path');
+  }
+  if (!isAllowedRoute(method, path)) throw new IpcValidationError(`${method} ${path} is not allowed`);
+  const pairs: [string, string][] = [];
+  if (query !== undefined && query !== null) {
+    if (!isPlainObject(query)) throw new IpcValidationError('invalid query');
+    const entries = Object.entries(query);
+    if (entries.length > 20) throw new IpcValidationError('too many query parameters');
+    for (const [k, v] of entries) {
+      if (!QUERY_KEY.test(k)) throw new IpcValidationError('invalid query key');
+      if (v === undefined || v === null || v === '') continue;
+      if (Array.isArray(v)) {
+        if (v.length > 20) throw new IpcValidationError('too many query values');
+        for (const x of v) pairs.push([k, queryValue(x)]);
+      } else {
+        pairs.push([k, queryValue(v)]);
+      }
+    }
+  }
+  if (body !== undefined && body !== null) {
+    if (method === 'GET' || method === 'DELETE') throw new IpcValidationError('unexpected body');
+    if (!isPlainObject(body) || !isJsonValue(body)) throw new IpcValidationError('invalid body');
+    if (JSON.stringify(body).length > MAX_BODY_BYTES) throw new IpcValidationError('body too large');
+  }
+  return { method, path, query: pairs, body: body ?? undefined };
+}
+
+const DOC_ID = new RegExp(`^${ID}$`);
+
+export function validateId(v: unknown): string {
+  if (typeof v !== 'string' || !DOC_ID.test(v)) throw new IpcValidationError('invalid id');
+  return v;
+}
+
+export function validateInt(v: unknown, min: number, max: number): number {
+  if (typeof v !== 'number' || !Number.isInteger(v) || v < min || v > max) {
+    throw new IpcValidationError('invalid number');
+  }
+  return v;
+}
+
+export function validateString(v: unknown, maxLength: number, minLength = 0): string {
+  if (typeof v !== 'string' || v.length > maxLength || v.length < minLength) {
+    throw new IpcValidationError('invalid text');
+  }
+  return v;
+}
+
+export function validateSha256(v: unknown): string | null {
+  if (v === undefined || v === null) return null;
+  if (typeof v !== 'string' || !/^[0-9a-f]{64}$/.test(v)) throw new IpcValidationError('invalid checksum');
+  return v;
+}
+
+/** Response keys that carry session secrets; stripped from anything returned to the renderer. */
+export const SECRET_KEYS: ReadonlySet<string> = new Set(['token', 'mfa_token']);
+
+export function stripSecrets<T>(data: T): T {
+  if (!isPlainObject(data)) return data;
+  const out: Record<string, unknown> = {};
+  for (const [k, v] of Object.entries(data)) {
+    if (!SECRET_KEYS.has(k)) out[k] = v;
+  }
+  return out as T;
+}

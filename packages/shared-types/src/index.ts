@@ -1,0 +1,456 @@
+/**
+ * Types for the firm-local API (services/local-api). The Python source is the contract; these types mirror
+ * routes_auth.py, routes_admin.py, routes_docs.py, routes_license.py and invoice_engine/models.py.
+ * Money values arrive as JSON strings (Decimal) or numbers; never do arithmetic on them as floats for totals.
+ */
+
+// ------------------------------------------------------------------------------------------ errors
+export interface ApiErrorDetail {
+  code: string;
+  message: string;
+  /** extra keys: current_version (stale), locked_by (locked), errors (has_errors / invalid_request), license_state */
+  [extra: string]: unknown;
+}
+
+// ------------------------------------------------------------------------------------------ health / licence
+export type LicenseState =
+  | 'unlicensed'
+  | 'invalid'
+  | 'clock_error'
+  | 'not_yet_valid'
+  | 'active'
+  | 'grace'
+  | 'expired'
+  | 'suspended';
+
+export interface Health {
+  status: string;
+  version: string;
+  setup_required: boolean;
+  license?: { state: LicenseState; read_only: boolean };
+}
+
+export interface License {
+  state: LicenseState;
+  read_only: boolean;
+  message: string | null;
+  detail?: string | null;
+  firm_name: string | null;
+  plan: string | null;
+  seats: number | null;
+  license_id?: string | null;
+  valid_until: string | null;
+  grace_until: string | null;
+  installation_id: string | null;
+  server_configured?: boolean;
+  last_refresh_at: string | null;
+  last_refresh_error: string | null;
+}
+
+export interface UpdatesInfo {
+  current_version: string;
+  update: { version?: string; notes?: string; [k: string]: unknown } | null;
+  last_check_at: string | null;
+  last_error: string | null;
+}
+
+// ------------------------------------------------------------------------------------------ users / auth
+export type Role = 'firm_admin' | 'reviewer' | 'user';
+export type Permission =
+  | 'manage_users'
+  | 'manage_companies'
+  | 'manage_settings'
+  | 'view_audit'
+  | 'upload'
+  | 'review'
+  | 'approve'
+  | 'export'
+  | 'backup'
+  | 'view';
+
+export interface User {
+  id: string;
+  username: string;
+  display_name: string;
+  role: Role;
+  active: boolean;
+  totp_enabled: boolean;
+  must_change_password: boolean;
+  permissions: Permission[];
+  last_login_at: string | null;
+  recovery_codes_left: number | null;
+}
+
+export interface TotpSetup {
+  secret: string;
+  uri: string;
+}
+
+// ------------------------------------------------------------------------------------------ companies
+export type VoucherCategory = 'sales' | 'purchase' | 'credit_note' | 'debit_note';
+
+export interface CompanySettings {
+  received_credit_note_as: VoucherCategory;
+}
+
+export interface Company {
+  id: string;
+  name: string;
+  gstins: string[];
+  aliases: string[];
+  pans: string[];
+  state_code: string | null;
+  ledger_mapping: Record<string, unknown>;
+  settings: CompanySettings;
+  archived: boolean;
+  version: number;
+}
+
+export interface CompanyInput {
+  name: string;
+  gstins: string[];
+  aliases: string[];
+  pans: string[];
+  state_code: string | null;
+  ledger_mapping: Record<string, unknown> | null;
+  settings: CompanySettings | null;
+}
+
+// ------------------------------------------------------------------------------------------ batches
+export type BatchStatus = 'open' | 'paused' | 'cancelled' | 'done';
+
+export interface Batch {
+  id: string;
+  company_id: string;
+  name: string;
+  status: BatchStatus;
+  created_at: string;
+  documents_by_status: Partial<Record<DocumentStatus, number>>;
+  documents: number;
+}
+
+export interface UploadResult {
+  accepted: DocumentSummary[];
+  rejected: { name: string; reason: string }[];
+}
+
+// ------------------------------------------------------------------------------------------ documents
+export type DocumentStatus =
+  | 'queued'
+  | 'processing'
+  | 'needs_review'
+  | 'auto_ready'
+  | 'blocked'
+  | 'approved'
+  | 'rejected'
+  | 'duplicate'
+  | 'excluded'
+  | 'exported'
+  | 'failed'
+  | 'password_required'
+  | 'unsupported';
+
+export interface DocumentSummary {
+  id: string;
+  batch_id: string;
+  company_id: string;
+  original_name: string;
+  part_index: number;
+  pages: [number | null, number | null];
+  page_count: number | null;
+  status: DocumentStatus;
+  status_reason: string | null;
+  route: string | null;
+  score: number | null;
+  category: VoucherCategory | null;
+  invoice_number: string | null;
+  invoice_date: string | null;
+  grand_total: string | null;
+  supplier: string | null;
+  buyer: string | null;
+  duplicates: number;
+  version: number;
+  locked_by: string | null;
+  updated_at: string | null;
+}
+
+export interface DocumentList {
+  total: number;
+  items: DocumentSummary[];
+}
+
+export interface Classification {
+  category: VoucherCategory | null;
+  detected_category: VoucherCategory | null;
+  override_category: VoucherCategory | null;
+  perspective: 'supplier' | 'buyer' | null;
+  confidence: number;
+  evidence: string[];
+  needs_review: boolean;
+  reason: string | null;
+  suggested_category: VoucherCategory | null;
+}
+
+export interface DuplicateCandidate {
+  kind: string;
+  document_id: string;
+  score: number;
+  detail: string;
+}
+
+export interface DocumentDetail extends DocumentSummary {
+  extraction: ExtractedInvoice | null;
+  classification: Classification | null;
+  duplicate_candidates: DuplicateCandidate[] | null;
+  duplicate_of: string | null;
+  file_kind: string | null;
+  sha256: string;
+  engine_version: string | null;
+  processing_seconds: number | null;
+  reviewed_by: string | null;
+  reviewed_at: string | null;
+  exported_in: string | null;
+}
+
+export interface BulkApproveResult {
+  approved: string[];
+  skipped: string[];
+}
+
+// ------------------------------------------------------------------------------------------ extraction
+export type Method = 'pdf_text' | 'ocr' | 'qr' | 'derived' | 'learned' | 'config' | 'user';
+export type FieldStatus = 'ok' | 'uncertain' | 'missing' | 'invalid' | 'conflict' | 'corrected';
+export type Severity = 'error' | 'warning' | 'info';
+
+export interface BBox {
+  x0: number;
+  y0: number;
+  x1: number;
+  y1: number;
+}
+
+export interface Evidence {
+  method: Method;
+  page: number | null;
+  bbox: BBox | null;
+  confidence: number | null;
+  raw_text: string | null;
+  rule: string | null;
+}
+
+export type FieldValue = string | number | boolean | null;
+
+export interface Field<T extends FieldValue = FieldValue> {
+  value: T | null;
+  raw: string | null;
+  evidence: Evidence | null;
+  status: FieldStatus;
+  messages: string[];
+  candidates: unknown[];
+  user_value: T | null;
+}
+
+export interface Party {
+  legal_name: Field<string>;
+  trade_name: Field<string>;
+  gstin: Field<string>;
+  pan: Field<string>;
+  address_lines: string[];
+  address_evidence: Evidence | null;
+  shipping_address_lines: string[];
+  state: Field<string>;
+  state_code: Field<string>;
+  pincode: Field<string>;
+  country: Field<string>;
+  phone: Field<string>;
+  email: Field<string>;
+  bank_account: Field<string>;
+  bank_ifsc: Field<string>;
+}
+
+export interface LineItem {
+  index: number;
+  description: Field<string>;
+  product_code: Field<string>;
+  hsn_sac: Field<string>;
+  quantity: Field<string>;
+  uom: Field<string>;
+  rate: Field<string>;
+  gross_amount: Field<string>;
+  discount: Field<string>;
+  taxable_value: Field<string>;
+  gst_rate: Field<string>;
+  cgst: Field<string>;
+  sgst: Field<string>;
+  utgst: Field<string>;
+  igst: Field<string>;
+  cess: Field<string>;
+  line_total: Field<string>;
+  page: number | null;
+  bbox: BBox | null;
+}
+
+export interface Totals {
+  subtotal: Field<string>;
+  gross_amount: Field<string>;
+  total_discount: Field<string>;
+  taxable_amount: Field<string>;
+  cgst: Field<string>;
+  sgst: Field<string>;
+  utgst: Field<string>;
+  igst: Field<string>;
+  cess: Field<string>;
+  freight: Field<string>;
+  packing: Field<string>;
+  other_charges: Field<string>;
+  tds: Field<string>;
+  tcs: Field<string>;
+  round_off: Field<string>;
+  grand_total: Field<string>;
+  amount_in_words: Field<string>;
+  amount_in_words_value: Field<string>;
+  advance_received: Field<string>;
+  amount_paid: Field<string>;
+  outstanding: Field<string>;
+}
+
+export interface DocumentInfo {
+  document_type: Field<string>;
+  invoice_number: Field<string>;
+  invoice_date: Field<string>;
+  due_date: Field<string>;
+  reference_number: Field<string>;
+  po_number: Field<string>;
+  po_date: Field<string>;
+  sales_order_number: Field<string>;
+  challan_number: Field<string>;
+  eway_bill_number: Field<string>;
+  irn: Field<string>;
+  ack_number: Field<string>;
+  ack_date: Field<string>;
+  original_invoice_number: Field<string>;
+  original_invoice_date: Field<string>;
+  note_reason: Field<string>;
+  currency: Field<string>;
+  exchange_rate: Field<string>;
+  place_of_supply: Field<string>;
+  place_of_supply_code: Field<string>;
+  reverse_charge: Field<boolean>;
+  copy_marking: Field<string>;
+  cancelled: Field<boolean>;
+}
+
+export interface Issue {
+  code: string;
+  severity: Severity;
+  message: string;
+  fields: string[];
+  expected: string | null;
+  actual: string | null;
+}
+
+export interface ExtractedInvoice {
+  schema_version: number;
+  document: DocumentInfo;
+  supplier: Party;
+  buyer: Party;
+  consignee: Party;
+  items: LineItem[];
+  tax_summary: unknown[];
+  totals: Totals;
+  issues: Issue[];
+  page_range: [number, number];
+  text_source: string;
+  ocr_mean_confidence: number | null;
+  qr_payload: Record<string, unknown> | null;
+  engine_version: string;
+}
+
+// ------------------------------------------------------------------------------------------ exports
+export interface ExportSummary {
+  workbooks: { name: string; vouchers: number; rows: number }[];
+  warnings: string[];
+  masters: Record<string, string[]>;
+  excluded: { document_id: string; name: string; reasons: string[] }[];
+  tally_import_verified: boolean;
+}
+
+export interface ExportRecord {
+  id: string;
+  company_id: string;
+  created_at: string;
+  exported: number;
+  excluded: number;
+  sha256: string;
+  summary: ExportSummary;
+}
+
+// ------------------------------------------------------------------------------------------ admin
+export interface AuditEntry {
+  id: number;
+  ts: string;
+  user: string | null;
+  action: string;
+  entity: string | null;
+  entity_id: string | null;
+  details: Record<string, unknown> | null;
+}
+
+export interface AuditVerify {
+  intact: boolean;
+  first_broken_id: number | null;
+}
+
+export interface Dashboard {
+  documents_by_status: Partial<Record<DocumentStatus, number>>;
+  queue: { queued: number; running: number; failed: number };
+  average_processing_seconds: number;
+  recent_batches: { id: string; name: string; status: BatchStatus; company_id: string; created_at: string }[];
+}
+
+export interface BackupInfo {
+  name: string;
+  created_at: string;
+  size_bytes: number;
+  files: number;
+  schema_revision: string | null;
+}
+
+export interface BackupList {
+  folder: string;
+  automatic_every_hours: number;
+  keep_automatic: number;
+  backups: BackupInfo[];
+}
+
+export interface OutboundEndpoint {
+  purpose: string;
+  url: string | null;
+  sends: string[];
+  never_sends: string[];
+}
+
+export interface Privacy {
+  processing: string;
+  data_location: string;
+  database: string;
+  api_bind_address: string;
+  outbound_endpoints: OutboundEndpoint[];
+  telemetry: string;
+  ai_services: string;
+  retention: { days: number; policy: string; backups: string };
+}
+
+/** A correction remembered for one supplier (GET /api/companies/{id}/rules). */
+export interface LearnedRule {
+  id: string;
+  supplier_gstin: string;
+  field: string;
+  original: string;
+  value: string;
+  confirmations: number;
+  version: number;
+  active: boolean;
+  created_at: string;
+  created_by: string;
+}

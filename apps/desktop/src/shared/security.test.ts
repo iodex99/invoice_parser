@@ -1,0 +1,159 @@
+import { describe, expect, it } from 'vitest';
+import {
+  isAllowedRoute,
+  isJsonValue,
+  IpcValidationError,
+  stripSecrets,
+  validateId,
+  validateInt,
+  validateRequest,
+  validateSha256,
+} from './allowlist';
+import { ApiBaseError, DEFAULT_API_URL, resolveApiBase } from './api-base';
+import { filenameFromDisposition } from './filename';
+
+const ID = '0123456789abcdef0123456789abcdef';
+
+describe('API base URL', () => {
+  it('defaults to the loopback service', () => {
+    expect(resolveApiBase(undefined)).toBe(DEFAULT_API_URL);
+    expect(resolveApiBase('  ')).toBe(DEFAULT_API_URL);
+  });
+  it.each(['http://127.0.0.1:9000', 'http://localhost:8765/', 'http://[::1]:8765'])('accepts %s', (u) =>
+    expect(() => resolveApiBase(u)).not.toThrow(),
+  );
+  it.each([
+    'https://127.0.0.1:8765',
+    'http://10.0.0.5:8765',
+    'http://example.com',
+    'http://127.0.0.1.example.com:8765',
+    'http://user:pw@127.0.0.1:8765',
+    'http://127.0.0.1:8765/api',
+    'http://127.0.0.1:8765/?x=1',
+    'file:///c:/x',
+    'not a url',
+  ])('refuses %s', (u) => expect(() => resolveApiBase(u)).toThrow(ApiBaseError));
+});
+
+describe('route allowlist', () => {
+  it.each([
+    ['GET', '/api/health'],
+    ['GET', '/api/documents'],
+    ['PATCH', `/api/documents/${ID}`],
+    ['POST', `/api/documents/${ID}/approve`],
+    ['DELETE', `/api/documents/${ID}/lock`],
+    ['POST', `/api/batches/${ID}/pause`],
+    ['POST', '/api/license/import'],
+    ['GET', `/api/companies/${ID}/exports`],
+    ['DELETE', `/api/documents/${ID}`],
+    ['DELETE', `/api/exports/${ID}`],
+    ['GET', `/api/companies/${ID}/rules`],
+    ['POST', `/api/rules/${ID}/deactivate`],
+  ])('allows %s %s', (m, p) => expect(isAllowedRoute(m, p)).toBe(true));
+
+  it.each([
+    // session secrets and binaries go through dedicated handlers only
+    ['POST', '/api/auth/login'],
+    ['POST', '/api/auth/mfa'],
+    ['POST', '/api/setup'],
+    ['GET', `/api/exports/${ID}/download`],
+    ['GET', `/api/documents/${ID}/pages/0`],
+    ['GET', `/api/documents/${ID}/file`],
+    // wrong method / unknown / traversal
+    ['DELETE', `/api/companies/${ID}`],
+    ['DELETE', `/api/users/${ID}`],
+    ['GET', '/api/documents/../auth/login'],
+    ['GET', '/api/documents/a/b'],
+    ['TRACE', '/api/health'],
+    ['GET', 'http://evil.example/api/health'],
+    ['GET', '/api/health/'],
+    ['POST', `/api/documents/${ID}/delete`],
+  ])('refuses %s %s', (m, p) => expect(isAllowedRoute(m, p)).toBe(false));
+});
+
+describe('request validation', () => {
+  it('builds query pairs from primitives and arrays', () => {
+    const v = validateRequest('GET', '/api/documents', undefined, {
+      status: ['needs_review', 'blocked'],
+      limit: 100,
+      company_id: ID,
+      batch_id: '',
+    });
+    expect(v.query).toEqual([
+      ['status', 'needs_review'],
+      ['status', 'blocked'],
+      ['limit', '100'],
+      ['company_id', ID],
+    ]);
+  });
+  it('rejects bad input shapes', () => {
+    const bad: [unknown, unknown, unknown, unknown][] = [
+      ['GET', '/api/documents?status=x', undefined, undefined],
+      ['GET', '/api/documents', { a: 1 }, undefined],
+      ['POST', '/api/companies', [1, 2], undefined],
+      ['POST', '/api/companies', { a: () => 1 }, undefined],
+      ['POST', '/api/companies', { a: Number.NaN }, undefined],
+      ['GET', '/api/documents', undefined, { 'Bad-Key': 'x' }],
+      ['GET', '/api/documents', undefined, { status: { nested: true } }],
+      ['GET', '/api/documents', undefined, { status: 'x'.repeat(201) }],
+      [1, '/api/health', undefined, undefined],
+      ['GET', 42, undefined, undefined],
+    ];
+    for (const [m, p, b, q] of bad) expect(() => validateRequest(m, p, b, q)).toThrow(IpcValidationError);
+  });
+  it('rejects oversized bodies', () => {
+    expect(() => validateRequest('POST', '/api/license/import', { token: 'x'.repeat(300_000) }, undefined)).toThrow(
+      IpcValidationError,
+    );
+  });
+  it('accepts a normal edit', () => {
+    const body = { version: 3, changes: { 'items.0.quantity': '2', 'supplier.address_lines': ['a'] }, category: null };
+    expect(validateRequest('PATCH', `/api/documents/${ID}`, body, undefined).body).toEqual(body);
+  });
+  it('json value check refuses prototype keys and deep nesting', () => {
+    expect(isJsonValue(JSON.parse('{"__proto__": {"x": 1}}'))).toBe(false);
+    let deep: unknown = 1;
+    for (let i = 0; i < 20; i++) deep = [deep];
+    expect(isJsonValue(deep)).toBe(false);
+    expect(isJsonValue(new Date())).toBe(false);
+  });
+});
+
+describe('argument validators', () => {
+  it('ids', () => {
+    expect(validateId(ID)).toBe(ID);
+    for (const bad of ['', '../x', 'a/b', 'x'.repeat(65), 5, null]) expect(() => validateId(bad)).toThrow();
+  });
+  it('integers', () => {
+    expect(validateInt(110, 50, 200)).toBe(110);
+    for (const bad of [49, 201, 1.5, '110', Number.NaN]) expect(() => validateInt(bad, 50, 200)).toThrow();
+  });
+  it('checksums', () => {
+    expect(validateSha256(undefined)).toBeNull();
+    expect(validateSha256('a'.repeat(64))).toBe('a'.repeat(64));
+    expect(() => validateSha256('A'.repeat(64))).toThrow();
+    expect(() => validateSha256('abc')).toThrow();
+  });
+  it('strips session secrets from responses', () => {
+    expect(stripSecrets({ token: 't', mfa_token: 'm', user: { id: '1' } })).toEqual({ user: { id: '1' } });
+    expect(stripSecrets([1, 2])).toEqual([1, 2]);
+  });
+});
+
+describe('export file names', () => {
+  it('uses the server name when safe', () => {
+    expect(filenameFromDisposition('attachment; filename="Tally_Acme_20240401_1200.zip"', 'x.zip')).toBe(
+      'Tally_Acme_20240401_1200.zip',
+    );
+    expect(filenameFromDisposition("attachment; filename*=utf-8''Tally%20A.zip", 'x.zip')).toBe('Tally A.zip');
+  });
+  it('neutralises paths and odd names', () => {
+    expect(filenameFromDisposition('attachment; filename="..\\..\\evil.zip"', 'x.zip')).toBe('evil.zip');
+    expect(filenameFromDisposition('attachment; filename="a:b?.exe"', 'x.zip')).toBe('a_b_.exe.zip');
+    expect(filenameFromDisposition(null, 'fallback.zip')).toBe('fallback.zip');
+    expect(filenameFromDisposition('attachment; filename=".zip"', 'fallback.zip')).toBe('fallback.zip');
+    const long = filenameFromDisposition(`attachment; filename="${'a'.repeat(300)}.zip"`, 'x.zip');
+    expect(long.length).toBeLessThanOrEqual(120);
+    expect(long.endsWith('.zip')).toBe(true);
+  });
+});

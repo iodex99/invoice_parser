@@ -1,0 +1,171 @@
+import type { ExtractedInvoice, Field, Issue } from '@invoice-parser/shared-types';
+import { describe, expect, it } from 'vitest';
+import {
+  bboxStyle,
+  effectiveMethod,
+  effectiveValue,
+  evidenceBoxes,
+  fromEditText,
+  getAtPath,
+  getField,
+  isEditablePath,
+  isVisible,
+  issuesByPath,
+  issuesFor,
+  issueTarget,
+  kindOf,
+  sortIssues,
+  toEditText,
+  worstSeverity,
+} from './fields';
+
+function field<T extends string | boolean>(value: T | null, extra: Partial<Field> = {}): Field {
+  return {
+    value,
+    raw: value === null ? null : String(value),
+    evidence: { method: 'pdf_text', page: 0, bbox: { x0: 0.1, y0: 0.2, x1: 0.3, y1: 0.25 }, confidence: 0.9, raw_text: null, rule: null },
+    status: value === null ? 'missing' : 'ok',
+    messages: [],
+    candidates: [],
+    user_value: null,
+    ...extra,
+  };
+}
+
+const inv = {
+  document: { invoice_number: field('INV-1'), invoice_date: field('2024-04-01'), reverse_charge: field(false) },
+  supplier: { legal_name: field('Acme Traders'), gstin: field('27AAKFS4821M1Z5'), address_lines: ['Line 1'] },
+  buyer: { legal_name: field(null) },
+  totals: { grand_total: field('1180.00', { user_value: '1190.00', status: 'corrected' }) },
+  items: [{ index: 0, quantity: field('2'), description: field('Widget') }],
+  issues: [],
+} as unknown as ExtractedInvoice;
+
+const issue = (severity: Issue['severity'], fields: string[], message: string = severity): Issue => ({
+  code: 'x',
+  severity,
+  message,
+  fields,
+  expected: null,
+  actual: null,
+});
+
+describe('paths', () => {
+  it('reads nested paths including list indices', () => {
+    expect(getField(inv, 'document.invoice_number')?.value).toBe('INV-1');
+    expect(getField(inv, 'items.0.quantity')?.value).toBe('2');
+    expect(getField(inv, 'items.5.quantity')).toBeNull();
+    expect(getAtPath(inv, 'supplier.address_lines')).toEqual(['Line 1']);
+    expect(getAtPath(inv, 'supplier.__proto__')).toBeUndefined();
+    expect(getField(inv, 'supplier.address_lines')).toBeNull();
+  });
+  it('knows which paths the server accepts', () => {
+    expect(isEditablePath('document.invoice_number')).toBe(true);
+    expect(isEditablePath('items.3.quantity')).toBe(true);
+    expect(isEditablePath('issues.0.message')).toBe(false);
+    expect(isEditablePath('document..x')).toBe(false);
+    expect(isEditablePath('__class__.x')).toBe(false);
+    expect(isEditablePath('document')).toBe(false);
+  });
+  it('classifies field kinds', () => {
+    expect(kindOf('document.invoice_date')).toBe('date');
+    expect(kindOf('items.0.rate')).toBe('amount');
+    expect(kindOf('items.0.quantity')).toBe('number');
+    expect(kindOf('items.0.gst_rate')).toBe('rate');
+    expect(kindOf('supplier.gstin')).toBe('gstin');
+    expect(kindOf('document.reverse_charge')).toBe('bool');
+    expect(kindOf('supplier.address_lines')).toBe('lines');
+    expect(kindOf('supplier.legal_name')).toBe('text');
+  });
+});
+
+describe('effective value', () => {
+  it('prefers the correction', () => {
+    const f = getField(inv, 'totals.grand_total');
+    expect(effectiveValue(f)).toBe('1190.00');
+    expect(effectiveMethod(f)).toBe('user');
+    expect(effectiveValue(getField(inv, 'document.invoice_number'))).toBe('INV-1');
+    expect(effectiveMethod(getField(inv, 'document.invoice_number'))).toBe('pdf_text');
+    expect(effectiveValue(null)).toBeNull();
+  });
+  it('keeps false as a real value', () => {
+    expect(effectiveValue(getField(inv, 'document.reverse_charge'))).toBe(false);
+  });
+});
+
+describe('edit conversions', () => {
+  it('round-trips dates and amounts in Indian formats', () => {
+    expect(toEditText('2024-04-01', 'date')).toBe('01-04-2024');
+    expect(fromEditText('01-04-2024', 'date')).toEqual({ ok: true, value: '2024-04-01' });
+    expect(fromEditText('31-02-2024', 'date').ok).toBe(false);
+    expect(toEditText('1234567.5', 'amount')).toBe('12,34,567.50');
+    expect(fromEditText('12,34,567.50', 'amount')).toEqual({ ok: true, value: '1234567.50' });
+    expect(fromEditText('12%', 'rate')).toEqual({ ok: true, value: '12' });
+    expect(fromEditText('twelve', 'amount').ok).toBe(false);
+  });
+  it('empty input clears the correction', () => {
+    expect(fromEditText('  ', 'text')).toEqual({ ok: true, value: null });
+    expect(fromEditText('', 'amount')).toEqual({ ok: true, value: null });
+  });
+  it('normalises GSTINs and checks their shape', () => {
+    expect(fromEditText('27aakfs4821m1z5', 'gstin')).toEqual({ ok: true, value: '27AAKFS4821M1Z5' });
+    expect(fromEditText('27AAKF', 'gstin').ok).toBe(false);
+  });
+  it('splits address lines', () => {
+    expect(fromEditText('a\n\n b \r\nc', 'lines')).toEqual({ ok: true, value: ['a', 'b', 'c'] });
+    expect(toEditText(['a', 'b'], 'lines')).toBe('a\nb');
+  });
+  it('booleans and document types', () => {
+    expect(fromEditText('true', 'bool')).toEqual({ ok: true, value: 'true' });
+    expect(fromEditText('credit_note', 'doctype')).toEqual({ ok: true, value: 'credit_note' });
+    expect(fromEditText('banana', 'doctype').ok).toBe(false);
+  });
+});
+
+describe('issue mapping', () => {
+  const issues = [
+    issue('warning', ['totals.grand_total']),
+    issue('error', ['totals.grand_total', 'totals.taxable_amount'], 'mismatch'),
+    issue('info', ['items.0']),
+  ];
+  const map = issuesByPath(issues);
+  it('maps issues to every referenced path', () => {
+    expect(map.get('totals.grand_total')).toHaveLength(2);
+    expect(map.get('totals.taxable_amount')).toHaveLength(1);
+    expect(worstSeverity(map.get('totals.grand_total'))).toBe('error');
+    expect(worstSeverity(undefined)).toBeNull();
+  });
+  it('row-level item issues apply to each cell', () => {
+    expect(issuesFor(map, 'items.0.quantity').map((i) => i.severity)).toEqual(['info']);
+    expect(issuesFor(map, 'items.1.quantity')).toEqual([]);
+  });
+  it('sorts errors first and finds a focus target', () => {
+    expect(sortIssues(issues).map((i) => i.severity)).toEqual(['error', 'warning', 'info']);
+    expect(issueTarget(issues[1]!, inv)).toBe('totals.grand_total');
+    expect(issueTarget(issues[2]!, inv)).toBe('items.0.description');
+    expect(issueTarget(issue('error', ['nowhere.x']), inv)).toBeNull();
+  });
+});
+
+describe('layout helpers', () => {
+  it('hides empty secondary fields unless they have issues', () => {
+    const def = { key: 'pan', label: 'PAN', secondary: true };
+    expect(isVisible(def, null, [], false)).toBe(false);
+    expect(isVisible(def, null, [issue('warning', [])], false)).toBe(true);
+    expect(isVisible(def, 'X', [], false)).toBe(true);
+    expect(isVisible(def, null, [], true)).toBe(true);
+    expect(isVisible({ key: 'a', label: 'A' }, null, [], false)).toBe(true);
+  });
+  it('collects evidence boxes for a page and converts them to CSS', () => {
+    const boxes = evidenceBoxes(inv, 0);
+    expect(boxes.map((b) => b.path)).toContain('document.invoice_number');
+    expect(boxes.map((b) => b.path)).toContain('items.0.quantity');
+    expect(evidenceBoxes(inv, 1)).toEqual([]);
+    expect(bboxStyle({ x0: 0.3, y0: 0.2, x1: 0.1, y1: 1.4 })).toEqual({
+      left: '10.000%',
+      top: '20.000%',
+      width: '20.000%',
+      height: '80.000%',
+    });
+  });
+});

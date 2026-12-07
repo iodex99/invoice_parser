@@ -1,0 +1,145 @@
+import type { BBox } from '@invoice-parser/shared-types';
+import { useEffect, useRef, useState, type ReactNode } from 'react';
+import { errorMessage, unwrap } from '../api';
+import { bboxStyle } from '../lib/fields';
+import { Button, ErrorBox, Loading } from './ui';
+
+export const ZOOMS = [0, 0.75, 1, 1.25, 1.5, 2, 3] as const; // 0 = fit to width
+const DPI = 110;
+
+/** Small LRU of rendered pages (data URLs) so paging back and forth does not re-fetch. */
+const cache = new Map<string, string>();
+const CACHE_MAX = 24;
+
+async function loadPage(docId: string, page: number): Promise<string> {
+  const key = `${docId}:${page}:${DPI}`;
+  const hit = cache.get(key);
+  if (hit) {
+    cache.delete(key);
+    cache.set(key, hit);
+    return hit;
+  }
+  const url = unwrap(await window.ip.pageImage(docId, page, DPI));
+  cache.set(key, url);
+  while (cache.size > CACHE_MAX) cache.delete(cache.keys().next().value as string);
+  return url;
+}
+
+export function PageViewer({
+  docId,
+  pages,
+  page,
+  onPage,
+  zoom,
+  onZoom,
+  focusBox,
+  focusLabel,
+  boxes,
+  showBoxes,
+  onToggleBoxes,
+  onBoxClick,
+}: {
+  docId: string;
+  pages: number[];
+  page: number;
+  onPage: (p: number) => void;
+  zoom: number;
+  onZoom: (z: number) => void;
+  focusBox: BBox | null;
+  focusLabel: string | null;
+  boxes: { path: string; bbox: BBox }[];
+  showBoxes: boolean;
+  onToggleBoxes: () => void;
+  onBoxClick: (path: string) => void;
+}): ReactNode {
+  const [src, setSrc] = useState<string | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  const [natural, setNatural] = useState<{ w: number; h: number } | null>(null);
+  const [attempt, setAttempt] = useState(0);
+  const hlRef = useRef<HTMLDivElement>(null);
+
+  useEffect(() => {
+    let live = true;
+    setSrc(null);
+    setError(null);
+    loadPage(docId, page)
+      .then((u) => live && setSrc(u))
+      .catch((e: unknown) => live && setError(errorMessage(e)));
+    // prefetch the next page in the background
+    const idx = pages.indexOf(page);
+    const next = pages[idx + 1];
+    if (next !== undefined) void loadPage(docId, next).catch(() => undefined);
+    return () => {
+      live = false;
+    };
+  }, [docId, page, pages, attempt]);
+
+  useEffect(() => {
+    if (focusBox && src) hlRef.current?.scrollIntoView({ block: 'center', inline: 'center', behavior: 'smooth' });
+  }, [focusBox, src]);
+
+  const idx = pages.indexOf(page);
+  const zi = ZOOMS.indexOf(zoom as (typeof ZOOMS)[number]);
+  const width = zoom === 0 || !natural ? '100%' : `${Math.round(natural.w * zoom)}px`;
+
+  return (
+    <div className="viewer">
+      <div className="viewer-bar" role="toolbar" aria-label="Page image">
+        <Button small disabled={idx <= 0} onClick={() => onPage(pages[idx - 1]!)} aria-label="Previous page">
+          ‹
+        </Button>
+        <span className="small" aria-live="polite">
+          Page {idx + 1} of {pages.length}
+        </span>
+        <Button small disabled={idx >= pages.length - 1} onClick={() => onPage(pages[idx + 1]!)} aria-label="Next page">
+          ›
+        </Button>
+        <span className="sep" />
+        <Button small disabled={zi <= 0} onClick={() => onZoom(ZOOMS[Math.max(0, zi - 1)]!)} aria-label="Zoom out">
+          −
+        </Button>
+        <Button small onClick={() => onZoom(0)} aria-pressed={zoom === 0}>
+          {zoom === 0 ? 'Fit' : `${Math.round(zoom * 100)}%`}
+        </Button>
+        <Button small disabled={zi >= ZOOMS.length - 1} onClick={() => onZoom(ZOOMS[Math.min(ZOOMS.length - 1, zi + 1)]!)}
+          aria-label="Zoom in">
+          +
+        </Button>
+        <span className="sep" />
+        <label className="check small">
+          <input type="checkbox" checked={showBoxes} onChange={onToggleBoxes} /> All boxes
+        </label>
+        {focusLabel ? <span className="small muted ellipsis">Showing: {focusLabel}</span> : null}
+      </div>
+      <div className="viewer-scroll">
+        {error ? <ErrorBox message={error} onRetry={() => setAttempt((a) => a + 1)} /> : null}
+        {!src && !error ? <Loading label="Rendering page…" /> : null}
+        {src ? (
+          <div className="page" style={{ width }}>
+            <img
+              src={src}
+              alt={`Page ${idx + 1} of the document`}
+              draggable={false}
+              onLoad={(e) => setNatural({ w: e.currentTarget.naturalWidth, h: e.currentTarget.naturalHeight })}
+            />
+            {showBoxes
+              ? boxes.map((b) => (
+                  <button
+                    key={b.path}
+                    type="button"
+                    tabIndex={-1}
+                    className="box"
+                    style={bboxStyle(b.bbox)}
+                    title={b.path}
+                    aria-label={`Go to field ${b.path}`}
+                    onClick={() => onBoxClick(b.path)}
+                  />
+                ))
+              : null}
+            {focusBox ? <div ref={hlRef} className="highlight" style={bboxStyle(focusBox)} aria-hidden /> : null}
+          </div>
+        ) : null}
+      </div>
+    </div>
+  );
+}

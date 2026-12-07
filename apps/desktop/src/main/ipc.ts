@@ -1,0 +1,188 @@
+/** IPC handlers. Every argument from the renderer is treated as untrusted and validated here. */
+import { createHash } from 'node:crypto';
+import { openAsBlob } from 'node:fs';
+import { stat, writeFile } from 'node:fs/promises';
+import { basename, extname, join } from 'node:path';
+import { app, BrowserWindow, dialog, ipcMain, type IpcMainInvokeEvent } from 'electron';
+import type { UploadResult } from '@invoice-parser/shared-types';
+import {
+  IpcValidationError,
+  validateId,
+  validateInt,
+  validateRequest,
+  validateSha256,
+  validateString,
+} from '../shared/allowlist';
+import { CH, type AppInfo, type Result, type SaveOutcome, type UploadOutcome } from '../shared/ipc';
+import { filenameFromDisposition } from '../shared/filename';
+import { ApiClient, failure } from './api-client';
+
+const UPLOAD_EXTENSIONS = ['pdf', 'png', 'jpg', 'jpeg', 'tif', 'tiff', 'bmp', 'webp'];
+const MIME: Record<string, string> = {
+  '.pdf': 'application/pdf',
+  '.png': 'image/png',
+  '.jpg': 'image/jpeg',
+  '.jpeg': 'image/jpeg',
+  '.tif': 'image/tiff',
+  '.tiff': 'image/tiff',
+  '.bmp': 'image/bmp',
+  '.webp': 'image/webp',
+};
+const MAX_FILES = 1000;
+const FILES_PER_REQUEST = 10;
+const MAX_PAGE_IMAGE_BYTES = 40 * 1024 * 1024;
+const MAX_EXPORT_BYTES = 1024 * 1024 * 1024;
+
+export interface IpcContext {
+  api: ApiClient;
+  getWindow: () => BrowserWindow | null;
+  isTrustedUrl: (url: string) => boolean;
+}
+
+/** Only the app's own page in the main window may call in; anything else (a stray frame, devtools) is refused. */
+function trusted(ctx: IpcContext, e: IpcMainInvokeEvent): boolean {
+  const win = ctx.getWindow();
+  const frameUrl = e.senderFrame?.url ?? '';
+  return !!win && e.sender === win.webContents && e.senderFrame === win.webContents.mainFrame && ctx.isTrustedUrl(frameUrl);
+}
+
+type Handler = (e: IpcMainInvokeEvent, ...args: unknown[]) => Promise<unknown>;
+
+function handle(ctx: IpcContext, channel: string, fn: Handler): void {
+  ipcMain.handle(channel, async (e, ...args: unknown[]) => {
+    if (!trusted(ctx, e)) return failure(0, 'forbidden_sender', 'Request refused.');
+    try {
+      return await fn(e, ...args);
+    } catch (err) {
+      if (err instanceof IpcValidationError) return failure(0, 'invalid_ipc', err.message);
+      console.error(`[ipc] ${channel} failed:`, err instanceof Error ? err.message : err);
+      return failure(0, 'client_error', 'Something went wrong in the app. Try again.');
+    }
+  });
+}
+
+async function upload(ctx: IpcContext, batchId: string): Promise<Result<UploadOutcome>> {
+  const win = ctx.getWindow();
+  if (!win) return failure(0, 'no_window', 'No window.');
+  const pick = await dialog.showOpenDialog(win, {
+    title: 'Add invoices to the batch',
+    properties: ['openFile', 'multiSelections', 'dontAddToRecent'],
+    filters: [{ name: 'Invoices (PDF or image)', extensions: UPLOAD_EXTENSIONS }],
+  });
+  const outcome: UploadOutcome = { cancelled: pick.canceled, accepted: 0, rejected: [], failed: [] };
+  if (pick.canceled || pick.filePaths.length === 0) return { ok: true, status: 200, data: { ...outcome, cancelled: true } };
+  const paths = pick.filePaths.slice(0, MAX_FILES);
+  for (const p of pick.filePaths.slice(MAX_FILES)) {
+    outcome.failed.push({ name: basename(p), reason: `Only ${MAX_FILES} files can be added at a time.` });
+  }
+  const total = paths.length;
+  let sent = 0;
+  const progress = (): void => win.webContents.send(CH.uploadProgress, { batchId, sent, total });
+  progress();
+  for (let i = 0; i < paths.length; i += FILES_PER_REQUEST) {
+    const group = paths.slice(i, i + FILES_PER_REQUEST);
+    const form = new FormData();
+    for (const p of group) {
+      const ext = extname(p).toLowerCase();
+      const info = await stat(p);
+      if (!info.isFile()) {
+        outcome.failed.push({ name: basename(p), reason: 'Not a file.' });
+        continue;
+      }
+      // file-backed blob: read lazily while streaming, not loaded into memory up front
+      form.append('files', await openAsBlob(p, { type: MIME[ext] ?? 'application/octet-stream' }), basename(p));
+    }
+    if (![...form.keys()].length) continue;
+    const r = await ctx.api.raw('POST', `/api/batches/${batchId}/files`, { rawBody: form, timeoutMs: 15 * 60_000 });
+    if (!r.ok) {
+      if (outcome.accepted === 0 && outcome.rejected.length === 0) return r;
+      for (const p of paths.slice(i)) outcome.failed.push({ name: basename(p), reason: r.error.message });
+      break;
+    }
+    const data = (await r.res.json()) as UploadResult;
+    outcome.accepted += data.accepted.length;
+    outcome.rejected.push(...data.rejected);
+    sent += group.length;
+    progress();
+  }
+  return { ok: true, status: 200, data: outcome };
+}
+
+async function saveExport(ctx: IpcContext, exportId: string, sha256: string | null): Promise<Result<SaveOutcome>> {
+  const win = ctx.getWindow();
+  if (!win) return failure(0, 'no_window', 'No window.');
+  const r = await ctx.api.raw('GET', `/api/exports/${exportId}/download`, { timeoutMs: 10 * 60_000 });
+  if (!r.ok) return r;
+  const len = Number(r.res.headers.get('content-length') ?? '0');
+  if (len > MAX_EXPORT_BYTES) return failure(0, 'too_large', 'The export is too large to download.');
+  const buf = Buffer.from(await r.res.arrayBuffer());
+  if (sha256) {
+    const got = createHash('sha256').update(buf).digest('hex');
+    if (got !== sha256) {
+      return failure(0, 'checksum_mismatch', 'The downloaded file does not match the export checksum. Try again.');
+    }
+  }
+  const name = filenameFromDisposition(r.res.headers.get('content-disposition'), `Tally_export_${exportId.slice(0, 8)}.zip`);
+  const choice = await dialog.showSaveDialog(win, {
+    title: 'Save Tally import package',
+    defaultPath: join(app.getPath('downloads'), name),
+    filters: [{ name: 'Zip package', extensions: ['zip'] }],
+    properties: ['showOverwriteConfirmation', 'dontAddToRecent'],
+  });
+  if (choice.canceled || !choice.filePath) return { ok: true, status: 200, data: { cancelled: true } };
+  await writeFile(choice.filePath, buf);
+  return { ok: true, status: 200, data: { cancelled: false, path: choice.filePath } };
+}
+
+async function pageImage(ctx: IpcContext, docId: string, page: number, dpi: number): Promise<Result<string>> {
+  const r = await ctx.api.raw('GET', `/api/documents/${docId}/pages/${page}`, {
+    query: [['dpi', String(dpi)]],
+    timeoutMs: 120_000,
+  });
+  if (!r.ok) return r;
+  const type = (r.res.headers.get('content-type') ?? '').split(';')[0]?.trim();
+  if (type !== 'image/png') return failure(r.res.status, 'bad_response', 'The page image could not be read.');
+  const buf = Buffer.from(await r.res.arrayBuffer());
+  if (buf.length > MAX_PAGE_IMAGE_BYTES) return failure(0, 'too_large', 'The page image is too large.');
+  return { ok: true, status: 200, data: `data:image/png;base64,${buf.toString('base64')}` };
+}
+
+export function registerIpc(ctx: IpcContext): void {
+  const { api } = ctx;
+
+  handle(ctx, CH.request, async (_e, method, path, body, query) => {
+    const v = validateRequest(method, path, body, query);
+    const slow = v.method === 'POST' && /\/(exports|backups|license\/|updates\/check)/.test(v.path);
+    return api.json(v.method, v.path, { body: v.body, query: v.query, timeoutMs: slow ? 10 * 60_000 : 60_000 });
+  });
+
+  handle(ctx, CH.health, async () => api.json('GET', '/api/health', { auth: false, timeoutMs: 10_000 }));
+
+  handle(ctx, CH.setup, async (_e, username, displayName, password) =>
+    api.setup(validateString(username, 64, 1), validateString(displayName, 128, 1), validateString(password, 256, 1)),
+  );
+
+  handle(ctx, CH.login, async (_e, username, password) =>
+    api.login(validateString(username, 64, 1), validateString(password, 256, 1)),
+  );
+
+  handle(ctx, CH.loginMfa, async (_e, code) => api.loginMfa(validateString(code, 32, 1)));
+
+  handle(ctx, CH.logout, async () => api.logout());
+
+  handle(ctx, CH.pageImage, async (_e, docId, page, dpi) =>
+    pageImage(ctx, validateId(docId), validateInt(page, 0, 10_000), validateInt(dpi, 50, 200)),
+  );
+
+  handle(ctx, CH.upload, async (_e, batchId) => upload(ctx, validateId(batchId)));
+
+  handle(ctx, CH.saveExport, async (_e, exportId, sha256) =>
+    saveExport(ctx, validateId(exportId), validateSha256(sha256)),
+  );
+
+  handle(ctx, CH.appInfo, async (): Promise<AppInfo> => ({
+    version: app.getVersion(),
+    apiBase: api.base,
+    packaged: app.isPackaged,
+  }));
+}

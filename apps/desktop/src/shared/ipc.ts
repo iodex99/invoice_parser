@@ -1,0 +1,65 @@
+/** The typed bridge between renderer and main. The renderer only ever sees `window.ip` (see preload). */
+import type { ApiErrorDetail, User } from '@invoice-parser/shared-types';
+import type { HttpMethod, Query } from './allowlist';
+
+export const CH = {
+  request: 'ip:request',
+  health: 'ip:health',
+  setup: 'ip:setup',
+  login: 'ip:login',
+  loginMfa: 'ip:login-mfa',
+  logout: 'ip:logout',
+  pageImage: 'ip:page-image',
+  upload: 'ip:upload',
+  saveExport: 'ip:save-export',
+  appInfo: 'ip:app-info',
+  // main -> renderer events
+  sessionExpired: 'ip:session-expired',
+  uploadProgress: 'ip:upload-progress',
+} as const;
+
+/** Results never throw across IPC; failures carry the API's error detail. */
+export type Result<T> =
+  | { ok: true; status: number; data: T }
+  | { ok: false; status: number; error: ApiErrorDetail };
+
+export type LoginResult = { mfaRequired: true } | { mfaRequired: false; user: User };
+
+export interface UploadProgress {
+  batchId: string;
+  sent: number;
+  total: number;
+}
+
+export interface UploadOutcome {
+  cancelled: boolean;
+  accepted: number;
+  rejected: { name: string; reason: string }[];
+  failed: { name: string; reason: string }[];
+}
+
+export interface SaveOutcome {
+  cancelled: boolean;
+  path?: string;
+}
+
+export interface AppInfo {
+  version: string;
+  apiBase: string;
+  packaged: boolean;
+}
+
+export interface IpBridge {
+  request<T = unknown>(method: HttpMethod, path: string, body?: unknown, query?: Query): Promise<Result<T>>;
+  health(): Promise<Result<unknown>>;
+  setup(username: string, displayName: string, password: string): Promise<Result<User>>;
+  login(username: string, password: string): Promise<Result<LoginResult>>;
+  loginMfa(code: string): Promise<Result<User>>;
+  logout(): Promise<Result<null>>;
+  pageImage(docId: string, page: number, dpi: number): Promise<Result<string>>;
+  chooseAndUploadFiles(batchId: string): Promise<Result<UploadOutcome>>;
+  saveExport(exportId: string, sha256?: string): Promise<Result<SaveOutcome>>;
+  appInfo(): Promise<AppInfo>;
+  onSessionExpired(cb: (reason: string) => void): () => void;
+  onUploadProgress(cb: (p: UploadProgress) => void): () => void;
+}
