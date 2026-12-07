@@ -112,7 +112,29 @@ All notable changes. Versions follow semantic versioning. Dates are IST.
   - while searching for the right orientation, poorly read pages are no longer re-read line by line on every
     trial rotation (a hard page took several minutes);
   - a document title glued together by OCR ("TAXINVOICE") or a copy marking is never taken as a party name;
-  - a buyer label whose bracket OCR dropped ("Buyer Bill to)") is no longer read as the buyer's name.
+  - a buyer label whose bracket OCR dropped ("Buyer Bill to)") is no longer read as the buyer's name;
+  - an invoice number whose slash OCR read as "I" or "l" ("KAVI25-26/0054") is marked uncertain with a note,
+    never silently corrected;
+  - a stamp across the end of the item table no longer becomes an extra item (it had doubled the taxable
+    amount) or runs into the last item's description; speck punctuation at the ends of descriptions is dropped
+    (the raw reading stays as evidence);
+  - the ruled frame of a Tally-style invoice was taken for the edge of a photographed page, and "perspective
+    correction" cropped off the title and letterhead outside it. A page outline now counts only when what lies
+    outside it is darker than the paper;
+  - a dark header band at the top of a photographed page was cropped off with the desk, losing the title,
+    invoice number, date, GSTIN and supplier name. The outline is now extended over bands holding white text;
+  - white text on a coloured header band lost characters ("13 May" read as "3 May"); such bands are inverted
+    to dark text on a light ground before OCR;
+  - a quantity glued to its unit ("5KGS") fell into the Rate column, and Tally's narrow "per" header merged into
+    "Amount" and lost every rate.
+- **Wrong values marked OK on faxed, faded and crumpled scans** (found by the damage scoring):
+  - an amount whose separator OCR read as ";" or ":" was cut to its tail ("91;214.00" became a grand total of
+    214.00). Such a number is now left for review;
+  - the taxable value was computed from misread lines although the printed sub-total disagreed. When they
+    disagree nothing is computed and the mismatch is reported;
+  - a credit note whose own number label ("Note #") was not recognised took the original invoice's number and
+    date. "Original Invoice No./Date" never fills the document's own number or date;
+  - an invoice number and date that OCR placed beside the seller's name were taken as the name.
 - **Invoice layouts:** HSN tax summaries and "Output CGST" rows are no longer read as items; "Buyer's Order No."
   is not a buyer label; an address is never taken as a name; the supplier name falls back to the letterhead
   (uncertain unless its GSTIN is printed beneath); a bare "Total" counts as the grand total only when the
