@@ -59,7 +59,12 @@ const CATEGORIES: { value: VoucherCategory; label: string }[] = [
   { value: 'debit_note', label: 'Debit note' },
 ];
 
-type LockState = { k: 'none' } | { k: 'pending' } | { k: 'mine' } | { k: 'other'; holder: string };
+function lockedBy(e: ApiError): LockState {
+  const name = e.detail.locked_by_name;
+  return { k: 'other', holder: String(e.detail.locked_by ?? ''), ...(typeof name === 'string' ? { name } : {}) };
+}
+
+type LockState = { k: 'none' } | { k: 'pending' } | { k: 'mine' } | { k: 'other'; holder: string; name?: string };
 type SaveState = 'idle' | 'pending' | 'saving' | 'saved' | 'error';
 type Dialog = null | 'reject' | 'exclude' | 'duplicate' | 'retry' | 'delete' | 'help';
 
@@ -255,7 +260,7 @@ export function ReviewScreen({ docId, queue }: { docId: string; queue: string[] 
       await post<DocumentSummary>(`/api/documents/${docId}/lock`);
       setLock({ k: 'mine' });
     } catch (e) {
-      if (e instanceof ApiError && e.status === 423) setLock({ k: 'other', holder: String(e.detail.locked_by ?? '') });
+      if (e instanceof ApiError && e.status === 423) setLock(lockedBy(e));
       else setLock({ k: 'none' });
     }
   }, [docId]);
@@ -322,7 +327,7 @@ export function ReviewScreen({ docId, queue }: { docId: string; queue: string[] 
     } catch (e) {
       const msg = errorMessage(e);
       if (e instanceof ApiError && (e.code === 'stale' || e.code === 'not_editable')) setConflict(msg);
-      else if (e instanceof ApiError && e.status === 423) setLock({ k: 'other', holder: String(e.detail.locked_by ?? '') });
+      else if (e instanceof ApiError && e.status === 423) setLock(lockedBy(e));
       else if (e instanceof ApiError && e.code === 'invalid_edit') {
         const path = Object.keys(changes).find((p) => msg.includes(p));
         if (path) setFieldErrors((f) => ({ ...f, [path]: msg }));
@@ -588,7 +593,12 @@ export function ReviewScreen({ docId, queue }: { docId: string; queue: string[] 
   const cls = doc.classification;
   const dupes = doc.duplicate_candidates ?? [];
   const pendingCount = Object.keys(drafts).length;
-  const holder = lock.k === 'other' ? (lock.holder === user.id ? 'you (another window)' : users[lock.holder] ?? 'another user') : null;
+  const holder =
+    lock.k === 'other'
+      ? lock.holder === user.id
+        ? 'you (another window)'
+        : (lock.name ?? users[lock.holder] ?? 'another user')
+      : null;
   const editorProps = (path: string, label: string, compact = false): EditorProps => ({
     path,
     field: getField(inv, path),

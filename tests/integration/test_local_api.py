@@ -589,3 +589,42 @@ def test_delete_document_and_retention(client: TestClient, synth: ModuleType, tm
         assert apply_retention(db, st.settings, 30) == {"documents": 1, "exports": 0}
     assert not stored[other["id"]].exists()
     assert client.get("/api/privacy", headers=auth(admin)).json()["retention"]["days"] == 0
+
+
+def test_review_lock_names_the_holder(client: TestClient, synth: ModuleType, tmp_path: Path) -> None:
+    admin = setup_admin(client)
+    company = _company(client, admin, synth)
+    pdf = _invoices(synth, tmp_path, 1)[0]
+    batch = client.post(f"/api/companies/{company['id']}/batches", headers=auth(admin), json={"name": "L"}).json()
+    client.post(
+        f"/api/batches/{batch['id']}/files",
+        headers=auth(admin),
+        files=[("files", (pdf.name, pdf.read_bytes(), "application/pdf"))],
+    )
+    drain(client)
+    doc = client.get("/api/documents", headers=auth(admin), params={"batch_id": batch["id"]}).json()["items"][0]
+    client.post(
+        "/api/users",
+        headers=auth(admin),
+        json={"username": "asha", "display_name": "Asha K", "role": "user", "password": "Temp-Pass-991"},
+    )
+    tok = client.post("/api/auth/login", json={"username": "asha", "password": "Temp-Pass-991"}).json()["token"]
+    client.post(
+        "/api/auth/change-password",
+        headers=auth(tok),
+        json={"current_password": "Temp-Pass-991", "new_password": "Kite-Run-Pass-7"},
+    )
+    assert client.post(f"/api/documents/{doc['id']}/lock", headers=auth(admin)).status_code == 200
+    r = client.post(f"/api/documents/{doc['id']}/lock", headers=auth(tok))
+    assert r.status_code == 423
+    detail = r.json()["detail"]
+    assert detail["code"] == "locked" and detail["locked_by_name"] == "Firm Admin"
+    assert "Firm Admin is reviewing" in detail["message"]
+    r = client.patch(
+        f"/api/documents/{doc['id']}",
+        headers=auth(tok),
+        json={"version": doc["version"], "changes": {"document.po_number": "PO-9"}},
+    )
+    assert r.status_code == 423  # edits are refused while someone else holds the lock
+    client.delete(f"/api/documents/{doc['id']}/lock", headers=auth(admin))
+    assert client.post(f"/api/documents/{doc['id']}/lock", headers=auth(tok)).status_code == 200

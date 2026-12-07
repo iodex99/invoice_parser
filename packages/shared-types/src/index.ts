@@ -8,7 +8,7 @@
 export interface ApiErrorDetail {
   code: string;
   message: string;
-  /** extra keys: current_version (stale), locked_by (locked), errors (has_errors / invalid_request), license_state */
+  /** extra keys: current_version (stale), locked_by and locked_by_name (locked), errors (has_errors / invalid_request), license_state */
   [extra: string]: unknown;
 }
 

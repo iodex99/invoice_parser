@@ -14,12 +14,13 @@ from invoice_engine import __version__ as ENGINE_VERSION
 from invoice_engine.classify import VoucherCategory
 from pydantic import Field
 from sqlalchemy import func, select, update
+from sqlalchemy.orm import object_session
 from sqlalchemy.orm.exc import StaleDataError
 from tally_templates.package import ExportItem, PackageVerificationError, build_export_package
 from tally_templates.vouchers import BuildIssue, LedgerMapping, build_voucher
 
 from . import audit
-from .db import Batch, Company, Document, Export, Job, LearningRule, new_id, utcnow
+from .db import Batch, Company, Document, Export, Job, LearningRule, User, new_id, utcnow
 from .deps import (
     CanApprove,
     CanExport,
@@ -110,7 +111,16 @@ def _lock_holder(d: Document) -> str | None:
 def _check_lock(d: Document, user_id: str) -> None:
     holder = _lock_holder(d)
     if holder and holder != user_id:
-        raise api_error(status.HTTP_423_LOCKED, "locked", "Another user is reviewing this document.", locked_by=holder)
+        # colleagues may see who is reviewing (display name only), so they can coordinate
+        session = object_session(d)
+        u = session.get(User, holder) if session is not None else None
+        raise api_error(
+            status.HTTP_423_LOCKED,
+            "locked",
+            f"{u.display_name if u else 'Another user'} is reviewing this document.",
+            locked_by=holder,
+            locked_by_name=u.display_name if u else None,
+        )
 
 
 def doc_summary(d: Document) -> dict[str, Any]:
