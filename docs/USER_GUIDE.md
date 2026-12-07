@@ -38,6 +38,8 @@ The **Dashboard** shows a getting-started checklist. Work through it top to bott
    - Press **N** to jump to the next field that still needs a look (uncertain, missing, invalid or flagged).
      The button *Next to check* shows how many are left.
    - Type a correction, or press **Enter** to confirm an uncertain value that is right.
+   - A line that is not an item (a sub-total, a note) can be removed with **×**; it stays under *Removed lines*
+     and can be restored. **Add line** types in a line the reader missed (marked **+**).
    - **A** approves, **J / K** move to the next / previous document, **?** lists every shortcut.
    - The app never guesses: if a value could not be read with confidence, it is flagged for you, not filled in.
 3. **Approve.** *Auto-ready* documents (every key field read with high confidence, nothing flagged) can be

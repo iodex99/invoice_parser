@@ -201,6 +201,12 @@ export function HelpScreen(): ReactNode {
                 its point of view.
               </li>
               <li>
+                <strong>A line is wrong or missing:</strong> under Line items, use × to remove a line that is not an
+                item (a sub-total or a note read as one); it is kept under “Removed lines” and can be restored. Use
+                “Add line” to type in a line the reader missed. Added lines are marked + and are checked like the
+                others.
+              </li>
+              <li>
                 <strong>Tally refuses the import:</strong> create the masters listed in the package first, then import
                 again. The exceptions report lists anything left out.
               </li>

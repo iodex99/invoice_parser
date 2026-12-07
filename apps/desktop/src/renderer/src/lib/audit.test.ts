@@ -21,4 +21,13 @@ describe('audit entries for people', () => {
     expect(describeDetails({ fields: [] })).toBe('');
     expect(describeDetails({ fields: ['gstins', 'pans'], category: null })).toBe('Changed: GSTINs, PANs');
   });
+
+  it('describes line changes by the line number the review screen shows', () => {
+    expect(describeDetails({ fields: ['items.4.description', 'items.0.gst_rate'], lines_added: 1 })).toBe(
+      'Changed: Line 5 Description, Line 1 GST % · Lines added: 1',
+    );
+    expect(describeDetails({ fields: [], lines_removed: [2, 3], lines_restored: [1] })).toBe(
+      'Lines removed: 2, 3 · Lines restored: 1',
+    );
+  });
 });

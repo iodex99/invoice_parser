@@ -1,4 +1,7 @@
 /** Readable audit entries: action names and details for people, not developers (pure, unit-tested). */
+import { ITEM_COLUMNS } from './fields';
+
+const ITEM_LABEL: Record<string, string> = Object.fromEntries(ITEM_COLUMNS.map((c) => [c.key, c.label]));
 
 export const ACTION_LABEL: Record<string, string> = {
   'setup.first_admin': 'First administrator created',
@@ -76,6 +79,9 @@ const KEY_LABEL: Record<string, string> = {
   with_password: 'With password',
   file: 'File removed',
   cached_pages: 'Page images removed',
+  lines_added: 'Lines added',
+  lines_removed: 'Lines removed',
+  lines_restored: 'Lines restored',
 };
 
 /** Ids and hashes are noise for a person; the raw entry stays available as a tooltip. */
@@ -85,6 +91,8 @@ const FIELD_LABEL: Record<string, string> = { gstins: 'GSTINs', pans: 'PANs', st
 
 function humanizeField(v: string): string {
   if (FIELD_LABEL[v]) return FIELD_LABEL[v];
+  const line = /^items\.(\d+)\.(.+)$/.exec(v); // list position -> the line number the review screen shows
+  if (line) return `Line ${Number(line[1]) + 1} ${ITEM_LABEL[line[2]!] ?? line[2]!.replace(/_/g, ' ')}`;
   const s = v.replace(/^(document|supplier|buyer|consignee|totals)\./, '$1 ').replace(/[._]/g, ' ');
   return s.charAt(0).toUpperCase() + s.slice(1);
 }

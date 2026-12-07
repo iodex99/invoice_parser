@@ -49,6 +49,9 @@ All notable changes. Versions follow semantic versioning. Dates are IST.
   - Upload by dragging files onto the Batches screen. Paths come only from real dropped files (resolved in
     the preload), and the main process re-checks each one. A dated batch is created when none is open.
   - Review: "Next to check" (N / Shift+N) steps through the fields that still need a look.
+  - Review: add a line the reader missed, or remove one that is not an item (a sub-total, a note). A removed
+    line keeps what was read and its evidence, can be restored, and is ignored by checks, exports and learning.
+    Each change is audited.
   - Tally ledger names are edited in a form, with a preview of rate patterns; raw JSON remains as an
     advanced view.
   - A Help & glossary screen; a readable audit log, with filters by area.
@@ -85,6 +88,11 @@ All notable changes. Versions follow semantic versioning. Dates are IST.
 - Control plane: two concurrent activations from the same installation no longer report "bound to another
   installation", and concurrent refreshes cannot lower the recorded peak seat use.
 - A silent install that fails now exits instead of waiting on an error dialog.
+- The installer could not set the services' virtual accounts: Windows PowerShell 5.1 drops an empty `""`
+  argument, so `sc.exe config … password= ""` was rejected and the install stopped after the first service.
+  Found by the installer smoke test. The install now keeps a transcript in `%ProgramData%\InvoiceParser\logs`.
+- Line-level problems (for example quantity × rate not matching the amount) were reported against paths the
+  review screen did not use, so the cells were not marked and "Next to check" skipped them.
 
 ### Known gaps
 - Tesseract is not benchmarked.
@@ -99,6 +107,5 @@ All notable changes. Versions follow semantic versioning. Dates are IST.
 - Control plane: refresh does not enforce `min_supported_version`; a plan change that nets to a credit is shown
   but not applied; a seat increase after an early renewal is prorated for the current period only.
 - Desktop: drag-and-drop upload was exercised with real files over the DevTools protocol, but the native
-  open/save dialogs have not been exercised in an automated run. Line items can be edited but not added or
-  removed.
+  open/save dialogs have not been exercised in an automated run.
 - Production licence signing key, code-signing certificate and EULA text must come from Off Manual.
