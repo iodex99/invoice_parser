@@ -268,6 +268,12 @@ def validate_invoice(inv: ExtractedInvoice, cfg: ValidationConfig | None = None,
         line_sgst += s or ZERO
         line_igst += i_ or ZERO
         line_cess += ce or ZERO
+        if rate is None and tv > 0 and (c is not None or i_ is not None):
+            # no rate printed on the line: the rate its own tax shows, for the charges check below only
+            line_tax = (i_ or ZERO) + (c or ZERO) + (s if s is not None else c or ZERO)
+            line_rates.update(
+                r for r in cfg.standard_gst_rates if r > 0 and _close(tv * r / 100, line_tax, cfg.tax_tolerance)
+            )
         if rate is not None:
             expected_tax = (tv * rate / 100).quantize(Decimal("0.01"))
             actual = (c or ZERO) + (s or ZERO) + (i_ or ZERO)

@@ -129,7 +129,8 @@ All notable changes. Versions follow semantic versioning. Dates are IST.
   documents read with different invoice numbers and different totals are no longer shown as visual duplicates; a
   re-scan whose number OCR misread keeps its total and is still shown.
 - **GST on freight and other charges:** a tax total above the sum of the line taxes by exactly the GST on the
-  printed freight, packing or other charges, at one of the invoice's line rates, is no longer warned about.
+  printed freight, packing or other charges, at one of the invoice's line rates (printed, or shown by a line's own
+  tax where the layout has no rate column), is no longer warned about.
 - **Party names containing a contact word** ("Galaxy Mobile Distributors", "Vision Contact Lenses"): the word was
   taken for a "Mobile:" or "Contact:" label and the name was skipped. Such a word now counts as a label only at the
   start of the line or before a number, a separator or "No"/"Code"/"Name".

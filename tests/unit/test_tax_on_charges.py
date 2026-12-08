@@ -60,3 +60,15 @@ def test_a_gap_that_is_not_tax_on_the_charges_is_still_flagged() -> None:
     t.taxable_amount, t.igst, t.grand_total = _f("1000.00"), _f("225.00"), _f("1225.00")
     validate_invoice(no_charges)
     assert "igst_sum_mismatch" in _codes(no_charges)
+
+
+def test_line_rate_shown_only_by_the_line_tax_still_explains_the_freight_tax() -> None:
+    """Layouts with no rate column: 180.00 on 1000.00 is 18%, so 45.00 more IGST is 18% of the 250.00 freight."""
+    no_rate = _line(1, "1000.00", "18", igst="180.00")
+    no_rate.gst_rate = Field()
+    inv = ExtractedInvoice(items=[no_rate])
+    t = inv.totals
+    t.taxable_amount, t.freight, t.igst, t.grand_total = _f("1000.00"), _f("250.00"), _f("225.00"), _f("1475.00")
+    validate_invoice(inv)
+    assert "igst_sum_mismatch" not in _codes(inv)
+    assert inv.items[0].gst_rate.value is None  # nothing is filled in from it
