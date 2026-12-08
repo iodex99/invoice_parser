@@ -339,3 +339,13 @@ def test_a_workbook_that_fails_verification_is_not_released(tmp_path: Path, monk
     with pytest.raises(PackageVerificationError):
         build_export_workbook(items, tmp_path / "Tally.xlsx")
     assert list(tmp_path.iterdir()) == []
+
+
+@pytest.mark.parametrize("printed", ["29-Karnataka", "Karnataka (29)", "29"])
+def test_place_of_supply_is_the_state_name_tally_expects(printed: str) -> None:
+    inv = make_invoice(igst="180.00")
+    inv.document.place_of_supply = f(printed)
+    inv.document.place_of_supply_code = Field.found("29", printed, Method.DERIVED, rule="pos_state")
+    r = build_voucher(inv, classify(inv, SELLER), LedgerMapping())
+    assert r.voucher.party.place_of_supply == "Karnataka"
+    assert inv.document.place_of_supply.value == printed  # the reading itself is kept as printed

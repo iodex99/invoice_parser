@@ -17,6 +17,7 @@ from decimal import ROUND_HALF_UP, Decimal
 from typing import Literal
 
 from invoice_engine.classify import Classification, VoucherCategory
+from invoice_engine.gstin import STATE_CODES
 from invoice_engine.models import ExtractedInvoice, LineItem, Party
 from pydantic import BaseModel
 from pydantic import Field as PField
@@ -219,7 +220,9 @@ def _line_rate(it: LineItem, interstate: bool) -> Decimal | None:
 
 def _party_details(p: Party, inv: ExtractedInvoice) -> PartyDetails:
     g = p.gstin.effective
-    pos = inv.document.place_of_supply.effective or p.state.effective
+    # Tally wants the state's name; the page may print "29-Karnataka" or "Karnataka (29)"
+    code = inv.document.place_of_supply_code.effective
+    pos = STATE_CODES.get(code or "") or inv.document.place_of_supply.effective or p.state.effective
     return PartyDetails(
         mailing_name=p.legal_name.effective,
         address_lines=[a for a in p.address_lines if a][:5],

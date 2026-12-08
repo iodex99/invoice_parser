@@ -124,6 +124,8 @@ All notable changes. Versions follow semantic versioning. Dates are IST.
   still works.
 
 ### Fixed
+- **Place of supply in the Tally export** was copied as printed ("29-Karnataka", "Karnataka (29)"). It is now the
+  state's name for the code read from it, as Tally expects; the reading itself is unchanged.
 - **Export file name time:** the downloaded workbook was named with the UTC time on a server whose clock is set to
   IST (stored times come back from SQLite without a zone and were taken as local). It is now the IST time.
 - **False "possible duplicate" on bills printed from one template:** the visual check compares a 16x16 thumbnail
