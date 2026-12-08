@@ -826,7 +826,7 @@ def download_export(export_id: str, p: CanExport, db: DbDep, state: StateDep) ->
     db.commit()
     c = db.get(Company, e.company_id)
     safe = "".join(ch if ch.isalnum() else "_" for ch in (c.name if c else "export"))[:60]
-    stamp = e.created_at.astimezone(IST)
+    stamp = (aware(e.created_at) or utcnow()).astimezone(IST)  # stored UTC; SQLite gives it back without a zone
     if path.suffix == ".zip":  # made before exports became a single workbook
         return FileResponse(path, media_type="application/zip", filename=f"Tally_{safe}_{stamp:%Y%m%d_%H%M}.zip")
     return FileResponse(path, media_type=XLSX_MEDIA_TYPE, filename=f"Tally_{safe}_{stamp:%d-%m-%Y_%H%M}.xlsx")

@@ -7,9 +7,11 @@ import hashlib
 import io
 import json
 from collections.abc import Iterator
+from datetime import UTC, datetime
 from pathlib import Path
 from types import ModuleType
 from typing import Any
+from zoneinfo import ZoneInfo
 
 import pyotp
 import pytest
@@ -378,6 +380,8 @@ def test_upload_review_approve_export(client: TestClient, synth: ModuleType, tmp
         assert z.status_code == 200
         assert z.headers["content-type"].startswith("application/vnd.openxmlformats-officedocument.spreadsheetml")
         assert '.xlsx"' in z.headers["content-disposition"]
+        made = datetime.fromisoformat(exp["created_at"]).replace(tzinfo=UTC).astimezone(ZoneInfo("Asia/Kolkata"))
+        assert f"_{made:%d-%m-%Y_%H%M}.xlsx" in z.headers["content-disposition"]  # named in IST, not UTC
         assert hashlib.sha256(z.content).hexdigest() == exp["sha256"]
         assert load_workbook(io.BytesIO(z.content))["Accounting Voucher"].max_row > 1
     exported = client.get("/api/documents", headers=auth(admin), params={"status": "exported"}).json()
