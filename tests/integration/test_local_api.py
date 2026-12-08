@@ -2,9 +2,9 @@
 
 from __future__ import annotations
 
+import hashlib
 import io
 import json
-import zipfile
 from collections.abc import Iterator
 from pathlib import Path
 from types import ModuleType
@@ -13,6 +13,7 @@ from typing import Any
 import pyotp
 import pytest
 from fastapi.testclient import TestClient
+from openpyxl import load_workbook
 
 pytest.importorskip("local_api")
 
@@ -118,9 +119,28 @@ def test_roles_and_forced_password_change(client: TestClient) -> None:
     )
     assert r.status_code == 204
     assert client.get("/api/companies", headers=auth(tok)).status_code == 200
-    # a standard user cannot manage users, approve or export
+    # staff do the daily work, including adding client companies; running the installation stays with the admin
+    assert client.post("/api/companies", headers=auth(tok), json={"name": "X"}).status_code == 201
     assert client.get("/api/users", headers=auth(tok)).status_code == 403
-    assert client.post("/api/companies", headers=auth(tok), json={"name": "X"}).status_code == 403
+    assert client.post("/api/backups", headers=auth(tok)).status_code == 403
+    assert client.get("/api/audit", headers=auth(tok)).status_code == 403
+    assert set(client.get("/api/auth/me", headers=auth(tok)).json()["permissions"]) == {
+        "upload",
+        "review",
+        "approve",
+        "export",
+        "view",
+        "manage_companies",
+    }
+    # staff see whether payment is due, but not the licence's identifiers
+    assert set(client.get("/api/license", headers=auth(tok)).json()) == {
+        "state",
+        "read_only",
+        "message",
+        "valid_until",
+        "grace_until",
+    }
+    assert "installation_id" in client.get("/api/license", headers=auth(admin)).json()
     # the last Firm Admin cannot be demoted or deactivated
     admin_id = client.get("/api/auth/me", headers=auth(admin)).json()["id"]
     r = client.patch(f"/api/users/{admin_id}", headers=auth(admin), json={"role": "reviewer"})
@@ -128,6 +148,57 @@ def test_roles_and_forced_password_change(client: TestClient) -> None:
     # deactivating a user ends their sessions
     assert client.patch(f"/api/users/{uid}", headers=auth(admin), json={"active": False}).status_code == 200
     assert client.get("/api/auth/me", headers=auth(tok)).status_code == 401
+
+
+def test_deleting_users(client: TestClient) -> None:
+    admin = setup_admin(client)
+
+    def make(username: str) -> str:
+        r = client.post(
+            "/api/users",
+            headers=auth(admin),
+            json={"username": username, "display_name": username.title(), "role": "user", "password": "Temp-Pass-991"},
+        )
+        assert r.status_code == 201, r.text
+        return str(r.json()["id"])
+
+    # an account with no work recorded against it is removed outright, and its sessions end
+    unused = make("ravi")
+    tok = client.post("/api/auth/login", json={"username": "ravi", "password": "Temp-Pass-991"}).json()["token"]
+    r = client.delete(f"/api/users/{unused}", headers=auth(admin))
+    assert r.status_code == 200 and r.json()["kept_for_history"] is False
+    assert client.get("/api/auth/me", headers=auth(tok)).status_code == 401
+    assert all(u["id"] != unused for u in client.get("/api/users", headers=auth(admin)).json())
+
+    # one that made a batch is kept for that history under its name, but cannot sign in, is not listed, and its
+    # username can be used again
+    used = make("asha")
+    tok = client.post("/api/auth/login", json={"username": "asha", "password": "Temp-Pass-991"}).json()["token"]
+    client.post(
+        "/api/auth/change-password",
+        headers=auth(tok),
+        json={"current_password": "Temp-Pass-991", "new_password": "Kite-Run-Pass-7"},
+    )
+    company = client.post("/api/companies", headers=auth(tok), json={"name": "Acme"}).json()
+    assert (
+        client.post(f"/api/companies/{company['id']}/batches", headers=auth(tok), json={"name": "B"}).status_code == 201
+    )
+    r = client.delete(f"/api/users/{used}", headers=auth(admin))
+    assert r.status_code == 200 and r.json()["kept_for_history"] is True
+    assert client.post("/api/auth/login", json={"username": "asha", "password": "Kite-Run-Pass-7"}).status_code == 401
+    assert all(u["id"] != used for u in client.get("/api/users", headers=auth(admin)).json())
+    assert client.patch(f"/api/users/{used}", headers=auth(admin), json={"active": True}).status_code == 404
+    assert client.delete(f"/api/users/{used}", headers=auth(admin)).status_code == 404
+    make("asha")  # the username is free again
+    actions = [a["action"] for a in client.get("/api/audit", headers=auth(admin)).json()]
+    assert actions.count("user.deleted") == 2
+
+    # nobody deletes their own account, or the last Firm Admin
+    admin_id = client.get("/api/auth/me", headers=auth(admin)).json()["id"]
+    r = client.delete(f"/api/users/{admin_id}", headers=auth(admin))
+    assert r.status_code == 409 and r.json()["detail"]["code"] == "own_account"
+    staff = client.post("/api/auth/login", json={"username": "asha", "password": "Temp-Pass-991"}).json()["token"]
+    assert client.delete(f"/api/users/{admin_id}", headers=auth(staff)).status_code == 403
 
 
 def test_totp_and_recovery_codes(client: TestClient, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -299,12 +370,15 @@ def test_upload_review_approve_export(client: TestClient, synth: ModuleType, tmp
     assert r.status_code == 201, r.text
     exp = r.json()
     assert exp["exported"] + exp["excluded"] == 3
-    z = client.get(f"/api/exports/{exp['id']}/download", headers=auth(admin))
-    assert z.status_code == 200
-    with zipfile.ZipFile(io.BytesIO(z.content)) as zf:
-        manifest = json.loads(zf.read("manifest.json"))
-        assert manifest["tally_import_verified"] is False
-        assert any(n.endswith(".xlsx") for n in zf.namelist())
+    assert exp["summary"]["tally_import_verified"] is False
+    # one Excel workbook, which can be downloaded again
+    for _ in range(2):
+        z = client.get(f"/api/exports/{exp['id']}/download", headers=auth(admin))
+        assert z.status_code == 200
+        assert z.headers["content-type"].startswith("application/vnd.openxmlformats-officedocument.spreadsheetml")
+        assert '.xlsx"' in z.headers["content-disposition"]
+        assert hashlib.sha256(z.content).hexdigest() == exp["sha256"]
+        assert load_workbook(io.BytesIO(z.content))["Accounting Voucher"].max_row > 1
     exported = client.get("/api/documents", headers=auth(admin), params={"status": "exported"}).json()
     assert exported["total"] == exp["exported"]
     # nothing left to export

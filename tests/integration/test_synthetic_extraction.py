@@ -106,7 +106,7 @@ def test_corpus_exports_to_verified_tally_package(corpus: Path, synth: ModuleTyp
 
     from invoice_engine.classify import CompanyProfile, classify
     from invoice_engine.pipeline import PipelineOptions, process_file
-    from tally_templates.package import ExportItem, build_export_package
+    from tally_templates.package import ExportItem, build_export_workbook
     from tally_templates.vouchers import LedgerMapping, build_voucher
 
     opts = PipelineOptions(decode_qr=False, today=date(2026, 3, 31))
@@ -124,8 +124,6 @@ def test_corpus_exports_to_verified_tally_package(corpus: Path, synth: ModuleTyp
             items.append(ExportItem(pdf.stem, pdf.name, seller.gstin, r.voucher, r.issues))
         if not items:
             continue
-        summary = build_export_package(
-            items, tmp_path / f"{seller.gstin}.zip", company_name=seller.name, generator_version="test"
-        )
+        summary = build_export_workbook(items, tmp_path / f"{seller.gstin}.xlsx")
         assert all(w.verification.passed for w in summary.workbooks)
         assert summary.exported + summary.excluded == len(items)

@@ -141,11 +141,12 @@ async function saveExport(ctx: IpcContext, exportId: string, sha256: string | nu
       return failure(0, 'checksum_mismatch', 'The downloaded file does not match the export checksum. Try again.');
     }
   }
-  const name = filenameFromDisposition(r.res.headers.get('content-disposition'), `Tally_export_${exportId.slice(0, 8)}.zip`);
+  const name = filenameFromDisposition(r.res.headers.get('content-disposition'), `Tally_export_${exportId.slice(0, 8)}.xlsx`);
+  const excel = name.toLowerCase().endsWith('.xlsx');
   const choice = await dialog.showSaveDialog(win, {
-    title: 'Save Tally import package',
+    title: excel ? 'Save Tally import file' : 'Save Tally import package',
     defaultPath: join(app.getPath('downloads'), name),
-    filters: [{ name: 'Zip package', extensions: ['zip'] }],
+    filters: [excel ? { name: 'Excel workbook', extensions: ['xlsx'] } : { name: 'Zip package', extensions: ['zip'] }],
     properties: ['showOverwriteConfirmation', 'dontAddToRecent'],
   });
   if (choice.canceled || !choice.filePath) return { ok: true, status: 200, data: { cancelled: true } };

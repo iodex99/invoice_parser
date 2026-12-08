@@ -31,8 +31,10 @@ of guessing.
 
 ## Access control
 
-* Each person has their own account, with three roles: Firm Admin, Reviewer and Standard User. Every action is
-  checked on the server.
+* Each person has their own account, with two roles: User (the daily work, including approval and Tally export)
+  and Firm Admin (also users, licence, settings, backups, the audit log and deletion). Accounts made as Reviewer
+  in earlier versions have the User permissions. Every action is checked on the server; staff receive only the
+  licence state and dates, not its identifiers.
 * Passwords are stored with Argon2id. Accounts lock after repeated failures. Two-step sign-in (authenticator
   app, plus single-use recovery codes) is available for every user.
 * Sessions expire after 30 minutes idle and after 12 hours in total.

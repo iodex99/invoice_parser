@@ -30,7 +30,7 @@ tested), **Partial**, or **Open** (accepted or planned). Owner of open items: Of
 | T1 | Tampering with the audit trail | Hash-chained rows; `GET /api/audit/verify` detects edits and deletions (tested) | Mitigated (a DB administrator can rewrite the whole chain; mitigated only by backups kept elsewhere) |
 | T2 | Concurrent reviewers overwrite each other | Optimistic concurrency (`version`, 409), advisory locks (423) | Mitigated |
 | T3 | Formula injection in exported Excel (`=HYPERLINK(...)` in a supplier name) | Text cells forced to string type; free-text formula triggers prefixed; the verifier rejects any formula | Mitigated |
-| T4 | Tampered export zip between creation and download | SHA-256 recorded at creation and checked at download | Mitigated |
+| T4 | Tampered export file between creation and download | SHA-256 recorded at creation and checked at download | Mitigated |
 | T5 | Corrupt or malicious backup restored | Manifest checksums verified before anything is touched; zip-slip checks; current data moved aside, not deleted | Mitigated |
 | T6 | Clock rolled back to extend a licence | HMAC-protected high-water mark; `clock_error` makes the app read-only | Mitigated (an attacker who also deletes the clock file falls back to the licence's issue time) |
 | R1 | A user denies approving or exporting | Audit records user, time and action for every decision, export and download | Mitigated |

@@ -38,10 +38,14 @@ class Perm(StrEnum):
     VIEW = "view"
 
 
+# Staff (User) do the daily work end to end: upload, review, approve, export to Tally and keep client companies up to
+# date. Only running the installation is kept to the Firm Admin: users, licence, settings, backups and the audit
+# log. Reviewer is kept for accounts made before the two roles were merged; it has the same permissions as User.
+_DAILY_WORK = {Perm.UPLOAD, Perm.REVIEW, Perm.APPROVE, Perm.EXPORT, Perm.VIEW, Perm.MANAGE_COMPANIES}
 ROLE_PERMS: dict[Role, set[Perm]] = {
     Role.FIRM_ADMIN: set(Perm),
-    Role.REVIEWER: {Perm.UPLOAD, Perm.REVIEW, Perm.APPROVE, Perm.EXPORT, Perm.VIEW, Perm.MANAGE_COMPANIES},
-    Role.USER: {Perm.UPLOAD, Perm.REVIEW, Perm.VIEW},
+    Role.REVIEWER: set(_DAILY_WORK),
+    Role.USER: set(_DAILY_WORK),
 }
 
 MIN_PASSWORD_LENGTH = 10

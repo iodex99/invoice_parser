@@ -14,7 +14,7 @@ from tally_templates.vouchers import LedgerMapping
 
 from . import audit
 from .backup import BackupError, BackupInfo, create_backup, list_backups
-from .db import AuditLog, Batch, Company, Document, Export, Job, Session, User
+from .db import AuditLog, Batch, CaptureSession, Company, Document, Export, Job, Session, User, utcnow
 from .deps import (
     CanBackup,
     CanManageCompanies,
@@ -58,7 +58,8 @@ def _active_admins(db: DbDep, excluding: str | None = None) -> int:
 
 @router.get("/users")
 def list_users(p: CanManageUsers, db: DbDep) -> list[dict[str, Any]]:
-    return [user_out(u) for u in db.execute(select(User).order_by(User.username)).scalars()]
+    q = select(User).where(User.deleted_at.is_(None)).order_by(User.username)
+    return [user_out(u) for u in db.execute(q).scalars()]
 
 
 @router.post("/users", status_code=201)
@@ -84,7 +85,7 @@ def create_user(body: UserIn, p: CanManageUsers, db: DbDep) -> dict[str, Any]:
 
 def _get_user(db: DbDep, user_id: str) -> User:
     u = db.get(User, user_id)
-    if u is None:
+    if u is None or u.deleted_at is not None:
         raise api_error(status.HTTP_404_NOT_FOUND, "not_found", "User not found.")
     return u
 
@@ -114,6 +115,44 @@ def update_user(user_id: str, body: UserPatch, p: CanManageUsers, db: DbDep) -> 
     )
     db.commit()
     return user_out(u)
+
+
+@router.delete("/users/{user_id}")
+def delete_user(user_id: str, p: CanManageUsers, db: DbDep) -> dict[str, Any]:
+    """Remove an account. One with work recorded against it (batches, exports, phone capture sessions) is kept for
+    that history under its name, but can no longer sign in, is not listed, and its username becomes free again."""
+    u = _get_user(db, user_id)
+    if u.id == p.user.id:
+        raise api_error(status.HTTP_409_CONFLICT, "own_account", "You cannot delete your own account.")
+    if u.role == Role.FIRM_ADMIN.value and u.active and _active_admins(db, excluding=u.id) == 0:
+        raise api_error(status.HTTP_409_CONFLICT, "last_admin", "At least one active Firm Admin must remain.")
+    used = any(
+        db.execute(select(func.count()).select_from(model).where(column == u.id)).scalar()
+        for model, column in (
+            (Batch, Batch.created_by),
+            (Export, Export.created_by),
+            (CaptureSession, CaptureSession.user_id),
+        )
+    )
+    username = u.username
+    db.execute(update(Session).where(Session.user_id == u.id).values(revoked=True))
+    if used:
+        u.active = False
+        u.deleted_at = utcnow()
+        u.username = f"deleted-{u.id[:12]}"  # frees the username for a new account; the history keeps the name
+        u.password_hash, u.totp_enabled, u.totp_secret_enc, u.recovery_codes = "!", False, None, []
+    else:
+        db.delete(u)
+    audit.record(
+        db,
+        "user.deleted",
+        user=p.user,
+        entity="user",
+        entity_id=user_id,
+        details={"username": username, "kept_for_history": used},
+    )
+    db.commit()
+    return {"deleted": user_id, "kept_for_history": used}
 
 
 @router.post("/users/{user_id}/reset-password", status_code=204)

@@ -74,4 +74,4 @@ Written on the party-ledger row only. Enabled per company ("party ledgers mainta
 
 ## Grouping of export files
 
-One workbook per **company × GST registration × voucher category (sales/purchase/credit note/debit note) × change mode (item/accounting) × financial year**. The workbook name is `<Company>/<FY>/<Category>[ - <GSTIN>][ - Inventory].xlsx`, all packed into a ZIP with a `README.txt` that gives the import order and an optional `Exceptions.xlsx` report that is not a Tally import file.
+One workbook per export, holding every exported voucher of that company: sales, purchase, credit and debit notes, in item or accounting mode. Each row carries its own voucher type and change mode, so they share the template's one data sheet. The download is named `Tally_<Company>_<DD-MM-YYYY_HHMM>.xlsx` (IST). Documents left out, warnings and the masters required are shown in the app beside the download, not written into the workbook. Exports made before this change were ZIP packages of grouped workbooks and remain downloadable.

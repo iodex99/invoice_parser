@@ -7,17 +7,17 @@ import io
 from datetime import date, timedelta
 from pathlib import Path
 from typing import Annotated, Any
+from zoneinfo import ZoneInfo
 
 from fastapi import APIRouter, File, Query, UploadFile, status
 from fastapi.responses import FileResponse, Response
-from invoice_engine import __version__ as ENGINE_VERSION
 from invoice_engine.classify import VoucherCategory
 from invoice_engine.duplicates import invoice_no_key
 from pydantic import Field, model_validator
 from sqlalchemy import Float, String, cast, func, or_, select, update
 from sqlalchemy.orm import object_session
 from sqlalchemy.orm.exc import StaleDataError
-from tally_templates.package import ExportItem, PackageVerificationError, build_export_package
+from tally_templates.package import ExportItem, PackageVerificationError, build_export_workbook
 from tally_templates.vouchers import BuildIssue, LedgerMapping, build_voucher
 
 from . import audit
@@ -53,6 +53,9 @@ from .retention import DeletionError, delete_document, delete_export
 from .routes_auth import Strict
 
 router = APIRouter(prefix="/api")
+
+IST = ZoneInfo("Asia/Kolkata")
+XLSX_MEDIA_TYPE = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
 
 LOCK_TTL = timedelta(minutes=15)
 EDITABLE = {"needs_review", "auto_ready", "blocked"}
@@ -698,14 +701,16 @@ def export_out(e: Export) -> dict[str, Any]:
         "exported": e.exported_count,
         "excluded": e.excluded_count,
         "sha256": e.sha256,
+        # "xlsx": one Tally workbook; "zip": a package of several, from before exports became a single file
+        "file_kind": "zip" if e.path.endswith(".zip") else "xlsx",
         "summary": e.summary,
     }
 
 
 @router.post("/companies/{company_id}/exports", status_code=201)
 def create_export(company_id: str, body: ExportIn, p: CanExport, db: DbDep, state: StateDep) -> dict[str, Any]:
-    """Build a verified Tally import package from approved documents. Each workbook is re-read and checked against
-    the template rules before the package is released; nothing is marked exported if verification fails."""
+    """Build one verified Tally import workbook from approved documents. It is re-read and checked against the
+    template rules before it is released; nothing is marked exported if verification fails."""
     c = _company(db, company_id)
     docs = list(iter_exportable(db, c.id, date_from=body.date_from, date_to=body.date_to))
     if body.document_ids is not None:
@@ -728,10 +733,10 @@ def create_export(company_id: str, body: ExportIn, p: CanExport, db: DbDep, stat
             issues.append(BuildIssue("not_built", "The voucher could not be built."))
         items.append(ExportItem(ref, d.original_name, gstin, r.voucher, issues))
     export_id = new_id()
-    out = state.settings.exports_dir / c.id / f"{export_id}.zip"
+    out = state.settings.exports_dir / c.id / f"{export_id}.xlsx"
     out.parent.mkdir(parents=True, exist_ok=True)
     try:
-        summary = build_export_package(items, out, company_name=c.name, generator_version=ENGINE_VERSION)
+        summary = build_export_workbook(items, out)
     except PackageVerificationError as e:
         audit.record(
             db,
@@ -810,11 +815,15 @@ def download_export(export_id: str, p: CanExport, db: DbDep, state: StateDep) ->
         raise api_error(status.HTTP_404_NOT_FOUND, "not_found", "The export file is missing.")
     if hashlib.sha256(path.read_bytes()).hexdigest() != e.sha256:
         raise api_error(status.HTTP_409_CONFLICT, "tampered", "The export file was changed after it was created.")
+    # Downloading does not use the export up: it can be downloaded again at any time, by anyone who may export.
     audit.record(db, "export.downloaded", user=p.user, entity="export", entity_id=e.id)
     db.commit()
     c = db.get(Company, e.company_id)
     safe = "".join(ch if ch.isalnum() else "_" for ch in (c.name if c else "export"))[:60]
-    return FileResponse(path, media_type="application/zip", filename=f"Tally_{safe}_{e.created_at:%Y%m%d_%H%M}.zip")
+    stamp = e.created_at.astimezone(IST)
+    if path.suffix == ".zip":  # made before exports became a single workbook
+        return FileResponse(path, media_type="application/zip", filename=f"Tally_{safe}_{stamp:%Y%m%d_%H%M}.zip")
+    return FileResponse(path, media_type=XLSX_MEDIA_TYPE, filename=f"Tally_{safe}_{stamp:%d-%m-%Y_%H%M}.xlsx")
 
 
 @router.delete("/exports/{export_id}")

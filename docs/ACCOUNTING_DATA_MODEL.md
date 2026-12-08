@@ -66,7 +66,7 @@ Rules:
 * **Refusals, never guesses.** No voucher is built when: the type is undecided; the date, total or party name is
   missing; IGST and CGST/SGST are both present; the invoice mixes GST rates without printing which item has
   which rate; item values disagree with the taxable total; the entries do not balance. Each refusal appears in
-  the package's `Exceptions.xlsx` with a plain-language reason.
+  the export's details in the app with a plain-language reason.
 * **Inventory.** With "use inventory" on, every item becomes a stock-item allocation under its rate's
   sales/purchase ledger (Item Invoice mode). If any item lacks a description, quantity or rate, the whole
   voucher falls back to Accounting Invoice mode with a warning. Item and non-item ledgers are never mixed.
@@ -83,17 +83,18 @@ description, unit aliases (`NOS → Nos`), voucher type names and the narration 
 The export lists every voucher type, ledger, stock item and unit it uses under **Masters required**, because Tally
 imports vouchers only when those masters already exist with exactly those names.
 
-## 5. Export package
+## 5. Export file
 
-One ZIP per export holds:
+Each export is **one Excel workbook**: a copy of the audited Accounting Vouchers template holding every
+exportable voucher (sales, purchase, credit and debit notes, item or accounting mode), values only. Each row
+names its voucher type and change mode, so they share one sheet. Its SHA-256 is recorded and checked at every
+download; it can be downloaded any number of times.
 
-* **Workbooks.** One per company GST registration × voucher type × mode × financial year (April–March),
-  each a copy of the audited template filled with values only.
-* **`Exceptions.xlsx`.** Excluded documents with reasons, warnings, and the masters required.
-* **`README.txt`.** Import steps and the honest verification status.
-* **`manifest.json`.** SHA-256 of every file, counts, template hash, and `tally_import_verified: false`.
+Excluded documents with reasons, warnings and the masters required are stored with the export and shown under
+*Details* in the app, not written into the workbook, so the file stays exactly in the template's layout.
+Exports made by earlier versions (ZIP packages) can still be downloaded.
 
-Every workbook is re-opened after writing and checked:
+The workbook is re-opened after writing and checked:
 
 * sheets and Read Me are unchanged;
 * the supplied headers are unchanged, and only Read-Me-documented columns were appended;
@@ -101,7 +102,7 @@ Every workbook is re-opened after writing and checked:
 * each voucher has its mandatory fields, real dates and a valid Change Mode;
 * Σ Dr = Σ Cr for every voucher.
 
-If any check fails, no package is produced.
+If any check fails, no file is produced.
 
 ## 6. What is not claimed
 

@@ -10,9 +10,12 @@ The same information is in the app under **Help & glossary**.
 
 | Role | Can do |
 |---|---|
-| **Firm Admin** | Everything: users, companies, settings, backups, audit log, licence, deleting documents |
-| **Reviewer** | Upload, review, approve, export, manage client companies |
-| **User** | Upload and correct fields. Cannot approve or export |
+| **User** | The daily work: upload, review, approve, export to Tally and download the Excel file, add and edit client companies |
+| **Firm Admin** | Everything a User can do, plus users, licence, settings, backups, the audit log and deleting documents or exports |
+
+Accounts made as *Reviewer* in earlier versions work exactly like *User*. Users do not see the licence screen;
+everyone sees a banner when payment is due (15 days before the subscription ends), overdue, or the app is
+read-only, and is asked to tell the Firm Admin.
 
 ## First day (Firm Admin)
 
@@ -49,9 +52,11 @@ The **Dashboard** shows a getting-started checklist. Work through it top to bott
    - The app never guesses: if a value could not be read with confidence, it is flagged for you, not filled in.
 3. **Approve.** *Auto-ready* documents (every key field read with high confidence, nothing flagged) can be
    approved together from the queue. A quick look is still wise.
-4. **Export.** *Tally exports → Export approved documents*, then *Download…*. Each package is checked against
-   the TallyPrime template rules before it is released, and contains an exceptions report and the list of
-   masters (ledgers, stock items, units) it needs.
+4. **Export.** *Tally exports → Export approved documents*, then *Download Excel…*. The download is one Excel
+   file in the TallyPrime template, checked against the template rules before it is released. Pick the date
+   range with the calendar button beside each date, or type DD-MM-YYYY. Every export stays in the *Downloads*
+   list and can be downloaded again at any time. *Details* lists the documents left out (with the reason) and
+   the masters (ledgers, stock items, units) Tally needs.
 5. **Import into TallyPrime yourself.** Create the listed masters first, import, then check Tally's import log
    and the voucher count. **The app cannot see Tally, so this step is not verified automatically.**
 
@@ -80,7 +85,7 @@ by a reviewer; the original reading is kept).
 - **Phone photos:** lay the page flat, fill the screen with it, avoid the shadow of the phone and reflections
   from a lamp. Handwritten bill-book entries are not read reliably; expect to type those values.
 - **Wrong voucher type:** check the company's GSTIN under Companies.
-- **Tally refuses the import:** create the masters listed in the package, then import again.
+- **Tally refuses the import:** create the masters listed under the export's *Details*, then import again.
 - **"Service not reachable":** the Invoice Parser service on the server is stopped; ask the Firm Admin.
 - **The banner says read-only:** the licence has lapsed past its grace period. You can still view documents,
   export what is already approved, take backups and delete, but not upload or approve. See *Licence*.

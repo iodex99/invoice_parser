@@ -1,8 +1,6 @@
 from __future__ import annotations
 
-import json
 import shutil
-import zipfile
 from datetime import date
 from decimal import Decimal
 from pathlib import Path
@@ -11,7 +9,7 @@ import pytest
 from invoice_engine.classify import CompanyProfile, Perspective, VoucherCategory, classify
 from invoice_engine.models import DocumentType, ExtractedInvoice, Field, LineItem, Method
 from openpyxl import load_workbook
-from tally_templates.package import ExportItem, build_export_package
+from tally_templates.package import ExportItem, PackageVerificationError, build_export_workbook
 from tally_templates.registry import TemplateError, template_spec, templates_dir, verify_template_file
 from tally_templates.vouchers import LedgerMapping, build_voucher
 from tally_templates.writer import verify_accounting_workbook, write_accounting_workbook
@@ -282,27 +280,51 @@ def test_original_template_untouched_after_export(tmp_path: Path) -> None:
     verify_template_file(spec)  # still byte-identical to the audited version
 
 
-# ------------------------------------------------------------------------------------------ package
-def test_export_package(tmp_path: Path) -> None:
+# ------------------------------------------------------------------------------------------ export workbook
+def test_export_is_one_verified_workbook(tmp_path: Path) -> None:
+    import hashlib
+
     vs = _vouchers()
     items = [ExportItem(f"doc{i}", f"file{i}.pdf", SELLER_GSTIN, v) for i, v in enumerate(vs)]
     bad = make_invoice(igst="180.00", grand="9999.00")
     br = build_voucher(bad, classify(bad, SELLER), LedgerMapping())
     items.append(ExportItem("doc9", "bad.pdf", SELLER_GSTIN, br.voucher, br.issues))
-    summary = build_export_package(items, tmp_path / "pkg.zip", company_name="Alpha Traders", generator_version="test")
+    out = tmp_path / "Tally.xlsx"
+    summary = build_export_workbook(items, out)
     assert summary.exported == 2 and summary.excluded == 1
-    with zipfile.ZipFile(tmp_path / "pkg.zip") as z:
-        names = set(z.namelist())
-        assert {"README.txt", "Exceptions.xlsx", "manifest.json"} <= names
-        manifest = json.loads(z.read("manifest.json"))
-        assert manifest["tally_import_verified"] is False
-        import hashlib
+    assert [p.name for p in tmp_path.iterdir()] == ["Tally.xlsx"]  # one file, no leftovers
+    [wb_info] = summary.workbooks
+    assert wb_info.vouchers == 2 and wb_info.verification.passed
+    assert wb_info.sha256 == hashlib.sha256(out.read_bytes()).hexdigest()
+    # the workbook keeps the template's own sheets: nothing is added for the app's notes
+    spec = template_spec("accounting_vouchers")
+    assert load_workbook(out).sheetnames == load_workbook(templates_dir() / spec.file).sheetnames
+    assert "Interstate Sales @18%" in summary.masters["Ledger"]
 
-        for name, meta in manifest["files"].items():
-            assert hashlib.sha256(z.read(name)).hexdigest() == meta["sha256"]
-        z.extract("Exceptions.xlsx", tmp_path)
-    exc = load_workbook(tmp_path / "Exceptions.xlsx")
-    rows = list(exc["Excluded documents"].iter_rows(values_only=True))
-    assert any(r[0] == "bad.pdf" and r[2] == "unbalanced" for r in rows)
-    masters = list(exc["Masters required"].iter_rows(values_only=True))
-    assert ("Ledger", "Interstate Sales @18%") in masters
+
+def test_vouchers_of_different_types_share_the_workbook(tmp_path: Path) -> None:
+    sale = make_invoice(igst="180.00")  # Alpha Traders sells to Beta Retail
+    purchase = make_invoice(supplier_gstin=BUYER_GSTIN, buyer_gstin=SELLER_GSTIN, igst="180.00")  # and buys from it
+    items = []
+    for i, inv in enumerate((sale, purchase)):
+        r = build_voucher(inv, classify(inv, SELLER), LedgerMapping())
+        assert r.voucher is not None, r.issues
+        items.append(ExportItem(f"doc{i}", f"file{i}.pdf", SELLER_GSTIN, r.voucher, r.issues))
+    assert len({it.voucher.voucher_type_name for it in items if it.voucher}) == 2
+    summary = build_export_workbook(items, tmp_path / "Tally.xlsx")
+    assert summary.exported == 2 and summary.workbooks[0].verification.passed
+
+
+def test_a_workbook_that_fails_verification_is_not_released(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    import tally_templates.package as package
+
+    def fail(path: Path, expected: list[object], **_: object) -> object:
+        from tally_templates.writer import Check, VerificationReport
+
+        return VerificationReport(path, [Check("voucher count", False, "forced")])
+
+    monkeypatch.setattr(package, "verify_accounting_workbook", fail)
+    items = [ExportItem("doc0", "file0.pdf", SELLER_GSTIN, _vouchers()[0])]
+    with pytest.raises(PackageVerificationError):
+        build_export_workbook(items, tmp_path / "Tally.xlsx")
+    assert list(tmp_path.iterdir()) == []

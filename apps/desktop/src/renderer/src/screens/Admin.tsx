@@ -1,11 +1,12 @@
 import type { Role, TotpSetup, User } from '@invoice-parser/shared-types';
 import { useState, type FormEvent, type ReactNode } from 'react';
-import { errorMessage, get, patch, post } from '../api';
+import { del, errorMessage, get, patch, post } from '../api';
 import {
   Button,
   Empty,
   ErrorBox,
   Loading,
+  Modal,
   Notice,
   PageHeader,
   PromptDialog,
@@ -17,11 +18,74 @@ import { formatDateTime } from '../lib/format';
 import { useSession } from '../state/session';
 import { ChangePasswordForm } from './Auth';
 
+// Staff do all the daily work; the Firm Admin also runs the installation. ("reviewer" accounts from before the
+// roles were merged have the same permissions as User and are shown as User.)
 const ROLES: { value: Role; label: string }[] = [
-  { value: 'user', label: 'User — upload and review' },
-  { value: 'reviewer', label: 'Reviewer — also approve, export, companies' },
-  { value: 'firm_admin', label: 'Firm Admin — everything' },
+  { value: 'user', label: 'User — upload, review, approve, Tally export, companies' },
+  { value: 'firm_admin', label: 'Firm Admin — also users, licence, backups, audit log' },
 ];
+const roleName = (r: Role): string => (r === 'firm_admin' ? 'Firm Admin' : 'User');
+
+function EditUserDialog({
+  user,
+  isMe,
+  onClose,
+  onSaved,
+}: {
+  user: User;
+  isMe: boolean;
+  onClose: () => void;
+  onSaved: () => void;
+}): ReactNode {
+  const { notify } = useSession();
+  const [name, setName] = useState(user.display_name);
+  const [role, setRole] = useState<Role>(user.role === 'reviewer' ? 'user' : user.role);
+  const [active, setActive] = useState(user.active);
+  const [error, setError] = useState<string | null>(null);
+  const [busy, setBusy] = useState(false);
+  const save = async (e: FormEvent): Promise<void> => {
+    e.preventDefault();
+    const change: Partial<Pick<User, 'role' | 'active' | 'display_name'>> = {};
+    if (name.trim() !== user.display_name) change.display_name = name.trim();
+    if (role !== (user.role === 'reviewer' ? 'user' : user.role)) change.role = role;
+    if (active !== user.active) change.active = active;
+    if (!Object.keys(change).length) {
+      onClose();
+      return;
+    }
+    setBusy(true);
+    setError(null);
+    try {
+      await patch<User>(`/api/users/${user.id}`, change);
+      notify(`Saved ${user.username}.`, 'success');
+      onSaved();
+    } catch (err) {
+      setError(errorMessage(err));
+    } finally {
+      setBusy(false);
+    }
+  };
+  return (
+    <Modal title={`Edit ${user.username}`} onClose={onClose}>
+      <form className="stack" onSubmit={(e) => void save(e)}>
+        <TextField label="Full name" value={name} onChange={setName} required maxLength={128} />
+        <SelectField<Role> label="Role" value={role} onChange={setRole} options={ROLES} />
+        <label className="check">
+          <input type="checkbox" checked={active} disabled={isMe} onChange={(e) => setActive(e.target.checked)} /> Can
+          sign in
+        </label>
+        {isMe ? <p className="small muted">You cannot switch off your own account.</p> : null}
+        <ErrorBox message={error} />
+        <div className="row gap">
+          <Button type="submit" variant="primary" busy={busy}>
+            Save
+          </Button>
+          <Button onClick={onClose}>Cancel</Button>
+        </div>
+      </form>
+    </Modal>
+  );
+}
 
 function NewUserForm({ onCreated }: { onCreated: () => void }): ReactNode {
   const { notify } = useSession();
@@ -78,17 +142,9 @@ export function UsersScreen(): ReactNode {
   const [error, setError] = useState<string | null>(null);
   const [resetFor, setResetFor] = useState<User | null>(null);
   const [totpFor, setTotpFor] = useState<User | null>(null);
+  const [editing, setEditing] = useState<User | null>(null);
+  const [deleting, setDeleting] = useState<User | null>(null);
   const [showNew, setShowNew] = useState(false);
-
-  const update = async (u: User, change: Partial<Pick<User, 'role' | 'active' | 'display_name'>>): Promise<void> => {
-    setError(null);
-    try {
-      await patch<User>(`/api/users/${u.id}`, change);
-      await list.reload();
-    } catch (e) {
-      setError(errorMessage(e));
-    }
-  };
 
   return (
     <div>
@@ -105,6 +161,46 @@ export function UsersScreen(): ReactNode {
       />
       {showNew ? <NewUserForm onCreated={() => void list.reload()} /> : null}
       <ErrorBox message={error ?? list.error} />
+      {editing ? (
+        <EditUserDialog
+          user={editing}
+          isMe={editing.id === me.id}
+          onClose={() => setEditing(null)}
+          onSaved={() => {
+            setEditing(null);
+            void list.reload();
+          }}
+        />
+      ) : null}
+      {deleting ? (
+        <PromptDialog
+          title={`Delete ${deleting.username}`}
+          confirmLabel="Delete user"
+          danger
+          onClose={() => setDeleting(null)}
+          onSubmit={async () => {
+            setError(null);
+            try {
+              const r = await del<{ kept_for_history: boolean }>(`/api/users/${deleting.id}`);
+              notify(
+                r.kept_for_history
+                  ? `${deleting.display_name} can no longer sign in. Their name stays on the work they did.`
+                  : `${deleting.display_name} was deleted.`,
+                'success',
+              );
+              setDeleting(null);
+              await list.reload();
+            } catch (e) {
+              notify(errorMessage(e), 'error');
+            }
+          }}
+        >
+          <p>
+            {deleting.display_name} will be signed out and will not be able to sign in again. Batches, exports and
+            reviews they did keep their name. The username can be given to someone new.
+          </p>
+        </PromptDialog>
+      ) : null}
       {list.loading && !list.data ? <Loading /> : null}
       {list.data?.length === 0 ? <Empty>No users.</Empty> : null}
       {list.data?.length ? (
@@ -113,7 +209,7 @@ export function UsersScreen(): ReactNode {
             <tr>
               <th>User</th>
               <th>Role</th>
-              <th>Active</th>
+              <th>Status</th>
               <th>Two-step</th>
               <th>Last sign-in</th>
               <th className="right">Actions</th>
@@ -126,41 +222,25 @@ export function UsersScreen(): ReactNode {
                   {u.display_name} <span className="muted mono small">{u.username}</span>
                   {u.must_change_password ? <span className="badge">Must change password</span> : null}
                 </td>
-                <td>
-                  <select
-                    className="input input-inline"
-                    aria-label={`Role of ${u.username}`}
-                    value={u.role}
-                    disabled={readOnly}
-                    onChange={(e) => void update(u, { role: e.target.value as Role })}
-                  >
-                    {ROLES.map((r) => (
-                      <option key={r.value} value={r.value}>
-                        {r.label.split(' — ')[0]}
-                      </option>
-                    ))}
-                  </select>
-                </td>
-                <td>
-                  <label className="check">
-                    <input
-                      type="checkbox"
-                      checked={u.active}
-                      disabled={readOnly || u.id === me.id}
-                      onChange={(e) => void update(u, { active: e.target.checked })}
-                    />{' '}
-                    {u.active ? 'Active' : 'Disabled'}
-                  </label>
-                </td>
+                <td>{roleName(u.role)}</td>
+                <td>{u.active ? 'Active' : 'Switched off'}</td>
                 <td>{u.totp_enabled ? `On (${u.recovery_codes_left ?? 0} codes left)` : 'Off'}</td>
                 <td>{formatDateTime(u.last_login_at)}</td>
                 <td className="right nowrap">
+                  <Button small disabled={readOnly} onClick={() => setEditing(u)}>
+                    Edit…
+                  </Button>
                   <Button small disabled={readOnly} onClick={() => setResetFor(u)}>
                     Reset password…
                   </Button>
                   {u.totp_enabled ? (
                     <Button small disabled={readOnly} onClick={() => setTotpFor(u)}>
                       Reset two-step…
+                    </Button>
+                  ) : null}
+                  {u.id !== me.id ? (
+                    <Button small variant="danger" disabled={readOnly} onClick={() => setDeleting(u)}>
+                      Delete…
                     </Button>
                   ) : null}
                 </td>
@@ -347,7 +427,7 @@ export function AccountScreen(): ReactNode {
           <dt>Username</dt>
           <dd className="mono">{user.username}</dd>
           <dt>Role</dt>
-          <dd className="cap">{user.role.replace('_', ' ')}</dd>
+          <dd>{roleName(user.role)}</dd>
           <dt>Permissions</dt>
           <dd className="small">{user.permissions.map((p) => p.replace('_', ' ')).join(', ')}</dd>
           <dt>Last sign-in</dt>

@@ -30,21 +30,25 @@ export interface Health {
   license?: { state: LicenseState; read_only: boolean };
 }
 
+/**
+ * Licence status. Every user gets the first five fields (can they work, and is payment due); the rest only reach a
+ * Firm Admin.
+ */
 export interface License {
   state: LicenseState;
   read_only: boolean;
   message: string | null;
-  detail?: string | null;
-  firm_name: string | null;
-  plan: string | null;
-  seats: number | null;
-  license_id?: string | null;
   valid_until: string | null;
   grace_until: string | null;
-  installation_id: string | null;
+  detail?: string | null;
+  firm_name?: string | null;
+  plan?: string | null;
+  seats?: number | null;
+  license_id?: string | null;
+  installation_id?: string | null;
   server_configured?: boolean;
-  last_refresh_at: string | null;
-  last_refresh_error: string | null;
+  last_refresh_at?: string | null;
+  last_refresh_error?: string | null;
 }
 
 export interface UpdatesInfo {
@@ -392,6 +396,8 @@ export interface ExportRecord {
   exported: number;
   excluded: number;
   sha256: string;
+  /** xlsx: one Tally workbook. zip: a package of several workbooks, from before exports became a single file. */
+  file_kind: 'xlsx' | 'zip';
   summary: ExportSummary;
 }
 

@@ -16,11 +16,11 @@ const STEPS: [string, string][] = [
   ['Review', 'Open the document, compare the highlighted fields with the page, correct what is wrong and approve.'],
   [
     'Export',
-    'Approved documents are written into a copy of the TallyPrime import template, checked against the template rules, and packaged with an exceptions report.',
+    'Approved documents are written into a copy of the TallyPrime import template, checked against the template rules, and saved as one Excel file. Anything left out is listed under Details.',
   ],
   [
     'Import into Tally',
-    'Import the package in TallyPrime yourself, then check the import log and voucher count. The app cannot see Tally, so this step is not verified automatically.',
+    'Import the Excel file in TallyPrime yourself, then check the import log and voucher count. The app cannot see Tally, so this step is not verified automatically.',
   ],
 ];
 
@@ -31,7 +31,7 @@ const DOC_STATUSES: [DocumentStatus, string][] = [
   ['needs_review', 'Some fields are uncertain or there are warnings. Check them before approving.'],
   ['blocked', 'There are errors (for example totals that do not add up or an invalid GSTIN). Fix them before it can be approved.'],
   ['approved', 'Checked by a person and ready for the next Tally export.'],
-  ['exported', 'Included in an export package.'],
+  ['exported', 'Included in a Tally export.'],
   ['duplicate', 'Marked as a copy of another document; it will not be exported.'],
   ['excluded', 'Not an accounting voucher (a delivery challan, a quotation, a blank page …); it will not be exported.'],
   ['rejected', 'Set aside by a reviewer with a reason.'],
@@ -60,9 +60,8 @@ const METHODS: [Method, string][] = [
 ];
 
 const ROLES: [string, string][] = [
-  ['Firm Admin', 'Everything: users, companies, settings, backups, audit log, licence, and deleting documents.'],
-  ['Reviewer', 'Upload, review, approve, export, and manage client companies.'],
-  ['User', 'Upload and review (correct fields). Cannot approve or export.'],
+  ['User', 'The daily work: upload, review, approve, Tally export and download, and add or edit client companies.'],
+  ['Firm Admin', 'Everything a User can do, plus users, licence, settings, backups, the audit log and deleting documents.'],
 ];
 
 const TERMS: [string, string][] = [
@@ -86,7 +85,7 @@ const KEYS: [string, string][] = [
 ];
 
 export function HelpScreen(): ReactNode {
-  const { navigate } = useSession();
+  const { navigate, can } = useSession();
   return (
     <div className="help">
       <PageHeader title="Help" sub="How Invoice Parser works and what its labels mean" />
@@ -101,10 +100,15 @@ export function HelpScreen(): ReactNode {
           ))}
         </ol>
         <p className="small muted">
-          Invoices never leave this server. The app only contacts Off Manual to check the licence; see{' '}
-          <button type="button" className="link" onClick={() => navigate({ name: 'privacy' })}>
-            Privacy & security
-          </button>
+          Invoices never leave this server. The app only contacts Off Manual to check the licence
+          {can('manage_settings') ? (
+            <>
+              ; see{' '}
+              <button type="button" className="link" onClick={() => navigate({ name: 'privacy' })}>
+                Privacy & security
+              </button>
+            </>
+          ) : null}
           .
         </p>
       </section>
@@ -235,8 +239,8 @@ export function HelpScreen(): ReactNode {
                 others.
               </li>
               <li>
-                <strong>Tally refuses the import:</strong> create the masters listed in the package first, then import
-                again. The exceptions report lists anything left out.
+                <strong>Tally refuses the import:</strong> create the masters listed under the export’s Details first, then
+                import again. Details also lists anything left out.
               </li>
               <li>
                 <strong>“Service not reachable”:</strong> the Invoice Parser service on the server is not running. Ask

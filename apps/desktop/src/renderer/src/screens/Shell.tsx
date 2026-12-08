@@ -3,9 +3,10 @@ import { useCallback, useEffect, useId, useMemo, useRef, useState, type ReactNod
 import { get } from '../api';
 import { CommandPalette, type Command } from '../components/CommandPalette';
 import { BrandMark, Icon, type IconName } from '../components/Icon';
-import { Button } from '../components/ui';
+import { Button, Empty, PageHeader } from '../components/ui';
 import { useInterval } from '../hooks';
-import { formatCount, formatDate } from '../lib/format';
+import { formatCount } from '../lib/format';
+import { licenceNotice } from '../lib/licence';
 import { useTheme, type ThemePref } from '../state/theme';
 import { useSession, type Route } from '../state/session';
 import { AccountScreen, UsersScreen } from './Admin';
@@ -52,7 +53,7 @@ const NAV: { section: string; items: NavItem[] }[] = [
         count: (c) => (c.needs_review ?? 0) + (c.blocked ?? 0),
         countTone: 'warn',
       },
-      { route: 'exports', label: 'Tally exports', icon: 'export', keywords: 'tallyprime xlsx package', count: (c) => c.approved ?? 0 },
+      { route: 'exports', label: 'Tally exports', icon: 'export', keywords: 'tallyprime xlsx excel download', count: (c) => c.approved ?? 0 },
     ],
   },
   {
@@ -62,8 +63,8 @@ const NAV: { section: string; items: NavItem[] }[] = [
       { route: 'users', label: 'Users', icon: 'users', perm: 'manage_users', keywords: 'team staff roles' },
       { route: 'audit', label: 'Audit log', icon: 'audit', perm: 'view_audit', keywords: 'history who changed' },
       { route: 'backups', label: 'Backups', icon: 'database', perm: 'backup', keywords: 'restore' },
-      { route: 'license', label: 'Licence', icon: 'key', keywords: 'license subscription seats' },
-      { route: 'privacy', label: 'Privacy & security', icon: 'lock', keywords: 'retention network' },
+      { route: 'license', label: 'Licence', icon: 'key', perm: 'manage_settings', keywords: 'license subscription seats' },
+      { route: 'privacy', label: 'Privacy & security', icon: 'lock', perm: 'manage_settings', keywords: 'retention network' },
     ],
   },
   {
@@ -72,7 +73,8 @@ const NAV: { section: string; items: NavItem[] }[] = [
   },
 ];
 
-const ROLE_LABEL: Record<string, string> = { firm_admin: 'Firm Admin', reviewer: 'Reviewer', user: 'User' };
+// Reviewer accounts (from before the roles were merged) have the same permissions as User
+const ROLE_LABEL: Record<string, string> = { firm_admin: 'Firm Admin', reviewer: 'User', user: 'User' };
 const COLLAPSE_KEY = 'ip.sidebar.collapsed';
 
 function initials(name: string): string {
@@ -80,22 +82,21 @@ function initials(name: string): string {
   return ((parts[0]?.[0] ?? '?') + (parts.length > 1 ? (parts[parts.length - 1]![0] ?? '') : '')).toUpperCase();
 }
 
+/** Shown to everyone when payment is due or overdue, or the app is read-only; only the admin gets the button. */
 function LicenseBanner(): ReactNode {
-  const { license, navigate } = useSession();
-  if (!license) return null;
-  const { state } = license;
-  if (state === 'active') return null;
-  const grace = state === 'grace';
-  const text = grace
-    ? `Licence renewal is overdue. Working normally until ${formatDate(license.grace_until)}; after that the app becomes read-only.`
-    : `Read-only: ${(license.message || `the licence is ${state.replace(/_/g, ' ')}`).replace(/\.\s*$/, '')}. You can view data but not change it.`;
+  const { license, navigate, can } = useSession();
+  const admin = can('manage_settings');
+  const notice = licenceNotice(license, admin);
+  if (!notice) return null;
   return (
-    <div className={`banner ${grace ? 'banner-warning' : 'banner-error'}`} role="status">
+    <div className={`banner ${notice.tone === 'warning' ? 'banner-warning' : 'banner-error'}`} role="status">
       <Icon name="alert" size={18} />
-      <span>{text}</span>
-      <Button small onClick={() => navigate({ name: 'license' })}>
-        Licence details
-      </Button>
+      <span>{notice.text}</span>
+      {admin ? (
+        <Button small onClick={() => navigate({ name: 'license' })}>
+          Licence details
+        </Button>
+      ) : null}
     </div>
   );
 }
@@ -228,8 +229,26 @@ function UserMenu(): ReactNode {
   );
 }
 
+/** Screens for running the installation. Staff reach them only by an old link or a typed route; say so plainly. */
+const ADMIN_ONLY: Partial<Record<Route['name'], Permission>> = {
+  users: 'manage_users',
+  audit: 'view_audit',
+  backups: 'backup',
+  license: 'manage_settings',
+  privacy: 'manage_settings',
+};
+
 function Content(): ReactNode {
-  const { route } = useSession();
+  const { route, can } = useSession();
+  const needs = ADMIN_ONLY[route.name];
+  if (needs && !can(needs)) {
+    return (
+      <div>
+        <PageHeader title="Firm Admin only" />
+        <Empty>This page is for the firm’s administrator.</Empty>
+      </div>
+    );
+  }
   switch (route.name) {
     case 'dashboard':
       return <DashboardScreen />;
@@ -340,7 +359,7 @@ export function Shell(): ReactNode {
         label: 'Export approved documents to Tally',
         hint: `${formatCount(counts.approved ?? 0)} approved`,
         icon: 'export',
-        keywords: 'tallyprime package',
+        keywords: 'tallyprime excel download',
         run: () => navigate({ name: 'exports' }),
       });
     for (const s of visibleNav)

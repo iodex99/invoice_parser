@@ -49,6 +49,7 @@ describe('route allowlist', () => {
     ['GET', `/api/companies/${ID}/exports`],
     ['DELETE', `/api/documents/${ID}`],
     ['DELETE', `/api/exports/${ID}`],
+    ['DELETE', `/api/users/${ID}`],
     ['GET', `/api/companies/${ID}/rules`],
     ['POST', `/api/rules/${ID}/deactivate`],
   ])('allows %s %s', (m, p) => expect(isAllowedRoute(m, p)).toBe(true));
@@ -63,7 +64,7 @@ describe('route allowlist', () => {
     ['GET', `/api/documents/${ID}/file`],
     // wrong method / unknown / traversal
     ['DELETE', `/api/companies/${ID}`],
-    ['DELETE', `/api/users/${ID}`],
+    ['DELETE', `/api/users/${ID}/totp`],
     ['GET', '/api/documents/../auth/login'],
     ['GET', '/api/documents/a/b'],
     ['TRACE', '/api/health'],
@@ -161,6 +162,13 @@ describe('export file names', () => {
     expect(filenameFromDisposition('attachment; filename="..\\..\\evil.zip"', 'x.zip')).toBe('evil.zip');
     expect(filenameFromDisposition('attachment; filename="a:b?.exe"', 'x.zip')).toBe('a_b_.exe.zip');
     expect(filenameFromDisposition(null, 'fallback.zip')).toBe('fallback.zip');
+    // exports are now one Excel workbook
+    expect(filenameFromDisposition('attachment; filename="Tally_Acme_01-04-2026_1200.xlsx"', 'x.xlsx')).toBe(
+      'Tally_Acme_01-04-2026_1200.xlsx',
+    );
+    expect(filenameFromDisposition('attachment; filename="Tally.XLSX"', 'x.xlsx')).toBe('Tally.xlsx');
+    expect(filenameFromDisposition('attachment; filename="run.exe"', 'x.xlsx')).toBe('run.exe.xlsx');
+    expect(filenameFromDisposition(null, 'fallback.xlsx')).toBe('fallback.xlsx');
     expect(filenameFromDisposition('attachment; filename=".zip"', 'fallback.zip')).toBe('fallback.zip');
     const long = filenameFromDisposition(`attachment; filename="${'a'.repeat(300)}.zip"`, 'x.zip');
     expect(long.length).toBeLessThanOrEqual(120);

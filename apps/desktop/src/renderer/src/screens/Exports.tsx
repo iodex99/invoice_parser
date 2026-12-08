@@ -1,7 +1,8 @@
 import type { ExportRecord } from '@invoice-parser/shared-types';
 import { Fragment, useState, type FormEvent, type ReactNode } from 'react';
 import { del, errorMessage, get, post, unwrap } from '../api';
-import { Button, Empty, ErrorBox, Loading, Notice, PageHeader, PromptDialog, TextField } from '../components/ui';
+import { DateField } from '../components/DateField';
+import { Button, Empty, ErrorBox, Loading, Notice, PageHeader, PromptDialog } from '../components/ui';
 import { useLoad } from '../hooks';
 import { formatCount, formatDateTime, parseUserDate } from '../lib/format';
 import { useSession } from '../state/session';
@@ -17,9 +18,15 @@ function ExportDetail({ e }: { e: ExportRecord }): ReactNode {
   const s = e.summary;
   return (
     <div className="export-detail">
-      {s.workbooks.length ? (
+      {e.file_kind === 'xlsx' ? (
+        <p className="small">
+          One Excel file for TallyPrime: {formatCount(s.workbooks[0]?.vouchers ?? 0)} voucher(s) in{' '}
+          {formatCount(s.workbooks[0]?.rows ?? 0)} row(s). In TallyPrime: Import → Transactions (Vouchers), choose the
+          file, mapping template Default.
+        </p>
+      ) : s.workbooks.length ? (
         <>
-          <h3>Workbooks</h3>
+          <h3>Workbooks in this package</h3>
           <ul className="compact-list small">
             {s.workbooks.map((w) => (
               <li key={w.name}>
@@ -117,7 +124,12 @@ export function ExportsScreen(): ReactNode {
     setError(null);
     try {
       const e = await post<ExportRecord>(`/api/companies/${companyId}/exports`, { date_from: df, date_to: dt });
-      notify(`Export ready: ${e.exported} voucher document(s), ${e.excluded} not exported.`, 'success');
+      notify(
+        e.exported
+          ? `Excel file ready: ${e.exported} invoice(s)${e.excluded ? `, ${e.excluded} not exported (see Details)` : ''}. Download it below.`
+          : `Nothing could be exported: ${e.excluded} invoice(s) need attention (see Details).`,
+        e.exported ? 'success' : 'error',
+      );
       setOpen(e.id);
       await list.reload();
     } catch (err) {
@@ -149,7 +161,7 @@ export function ExportsScreen(): ReactNode {
     setError(null);
     try {
       await del(`/api/exports/${deleting.id}`, { reason });
-      notify('Export package deleted from this server.', 'success');
+      notify('Export deleted from this server.', 'success');
       await list.reload();
     } catch (err) {
       setError(errorMessage(err));
@@ -171,32 +183,35 @@ export function ExportsScreen(): ReactNode {
     <div>
       <PageHeader title="Tally exports" sub={company?.name} />
       <Notice kind="warning">
-        Each package is checked against the Tally template rules before it is released, but{' '}
-        <strong>the import into Tally itself is not verified automatically</strong>. Import into the client’s company,
-        check the import log and the voucher count, and make sure every listed master exists first.
+        Each export is one Excel file in TallyPrime’s own import layout, checked against the template rules before it
+        is released, but <strong>the import into Tally itself is not verified automatically</strong>. Make sure every
+        master listed under Details exists in the client’s company, then import and check Tally’s import log and the
+        voucher count.
       </Notice>
       {canExport ? (
         <form className="card row gap end wrap" onSubmit={(e) => void create(e)} aria-label="New export">
-          <TextField label="Invoice date from" value={from} onChange={setFrom} placeholder="DD-MM-YYYY" maxLength={10} />
-          <TextField label="to" value={to} onChange={setTo} placeholder="DD-MM-YYYY" maxLength={10} />
+          <DateField label="Invoice date from" value={from} onChange={setFrom} />
+          <DateField label="to" value={to} onChange={setTo} />
           <Button type="submit" variant="primary" busy={busy === 'create'}>
-            Export approved documents
+            Export approved invoices
           </Button>
-          <span className="small muted">Leave dates empty to export everything approved and not yet exported.</span>
+          <span className="small muted">Leave the dates empty to export everything approved and not yet exported.</span>
         </form>
       ) : null}
       <ErrorBox message={error} />
       {deleting ? (
-        <PromptDialog title="Delete export package" label="Reason (kept in the audit log)" confirmLabel="Delete" danger
+        <PromptDialog title="Delete export" label="Reason (kept in the audit log)" confirmLabel="Delete" danger
           requireText onClose={() => setDeleting(null)} onSubmit={remove}>
           <p className="small">
-            Removes this server's copy of the package. Its documents stay marked as exported, and copies already
+            Removes this server's copy of the export. Its documents stay marked as exported, and copies already
             downloaded or imported into Tally are not affected.
           </p>
         </PromptDialog>
       ) : null}
       {list.loading && !list.data ? <Loading /> : null}
       <ErrorBox message={list.error} onRetry={() => void list.reload()} />
+      <h2 className="section-title">Downloads</h2>
+      <p className="small muted">Every export stays here and can be downloaded again at any time.</p>
       {list.data && list.data.length === 0 ? <Empty>No exports yet.</Empty> : null}
       {list.data && list.data.length > 0 ? (
         <table className="table">
@@ -205,7 +220,7 @@ export function ExportsScreen(): ReactNode {
               <th>Created</th>
               <th className="right">Exported</th>
               <th className="right">Not exported</th>
-              <th>Workbooks</th>
+              <th>File</th>
               <th>Tally import</th>
               <th className="right">Actions</th>
             </tr>
@@ -217,7 +232,7 @@ export function ExportsScreen(): ReactNode {
                   <td>{formatDateTime(e.created_at)}</td>
                   <td className="right num">{formatCount(e.exported)}</td>
                   <td className="right num">{e.excluded ? <strong>{formatCount(e.excluded)}</strong> : '0'}</td>
-                  <td>{e.summary.workbooks.length}</td>
+                  <td>{e.file_kind === 'xlsx' ? 'Excel' : `Zip (${e.summary.workbooks.length} workbooks)`}</td>
                   <td>
                     <span className="badge fs-uncertain">{e.summary.tally_import_verified ? 'Verified' : 'Not verified'}</span>
                   </td>
@@ -225,9 +240,9 @@ export function ExportsScreen(): ReactNode {
                     <Button small onClick={() => setOpen(open === e.id ? null : e.id)} aria-expanded={open === e.id}>
                       {open === e.id ? 'Hide details' : 'Details'}
                     </Button>
-                    {can('export') ? (
+                    {can('export') && e.exported > 0 ? (
                       <Button small variant="primary" busy={busy === `dl:${e.id}`} onClick={() => void download(e)}>
-                        Download…
+                        {e.file_kind === 'xlsx' ? 'Download Excel…' : 'Download…'}
                       </Button>
                     ) : null}
                     {can('manage_settings') ? (

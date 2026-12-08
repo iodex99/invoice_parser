@@ -13,7 +13,7 @@
 | 7 | Review corrections | `user_value` beside the original | database (original kept) | Review permission; audited |
 | 8 | Page images for review | PNG renders | `data\cache\pages` (rebuildable cache) | services |
 | 9 | Approval | status, reviewer, time | database; audit log | Approve permission |
-| 10 | Export package | Tally workbooks, exceptions, manifest | `data\exports\<company>\<id>.zip` (SHA-256 recorded) | Export permission; download audited |
+| 10 | Tally export | one Tally workbook; exclusions, warnings and masters in the database | `data\exports\<company>\<id>.xlsx` (SHA-256 recorded) | Export permission; download audited |
 | 11 | Backups | database dump + documents + exports + keys + licence | `data\backups\*.zip` (manifest with per-file SHA-256) | Backup permission; Administrators |
 | 12 | Audit log | who did what, when (no document contents, no secrets) | database `audit_log`, hash-chained | View Audit permission |
 

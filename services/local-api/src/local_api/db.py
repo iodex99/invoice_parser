@@ -54,6 +54,9 @@ class User(Base):
     recovery_codes: Mapped[list[Any]] = mapped_column(JSON, default=list)  # argon2 hashes, single use
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
     last_login_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    # set when a Firm Admin deletes an account that already has work recorded against it (batches, exports, phone
+    # capture sessions): it stays for that history under its name, cannot sign in and is no longer listed
+    deleted_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
 
 
 class Session(Base):

@@ -501,39 +501,34 @@ def test_api_edge_decisions(client: TestClient, reviewed: dict[str, Any]) -> Non
 
 
 # ------------------------------------------------------------------------------------------ roles
-def test_api_edge_plain_user_cannot_decide_export_or_administer(client: TestClient, reviewed: dict[str, Any]) -> None:
-    admin, doc, company = reviewed["admin"], reviewed["doc"], reviewed["company"]
-    user = make_user(client, admin, "ravi", "user")
-    reviewer = make_user(client, admin, "meera", "reviewer")
+def test_api_edge_staff_cannot_delete_or_administer(client: TestClient, reviewed: dict[str, Any]) -> None:
+    """Users (and Reviewer accounts from before the roles were merged) do the daily work, but deleting records and
+    running the installation stay with the Firm Admin."""
+    admin, doc = reviewed["admin"], reviewed["doc"]
+    staff = [make_user(client, admin, "ravi", "user"), make_user(client, admin, "meera", "reviewer")]
     v = doc["version"]
     forbidden = [
-        ("post", f"/api/documents/{doc['id']}/approve", {"json": {"version": v}}),
-        ("post", f"/api/documents/{doc['id']}/reopen", {"json": {"version": v}}),
-        ("post", "/api/documents/bulk-approve", {"json": {"document_ids": [doc["id"]]}}),
-        ("post", f"/api/companies/{company['id']}/exports", {"json": {}}),
-        ("get", "/api/exports/x/download", {}),
         ("delete", f"/api/documents/{doc['id']}", {"params": {"version": v, "reason": "test"}}),
         ("delete", "/api/exports/x", {"params": {"reason": "test"}}),
-        ("post", "/api/rules/x/deactivate", {}),
-        ("post", "/api/companies", {"json": {"name": "X"}}),
-        ("patch", f"/api/companies/{company['id']}", {"json": {"version": 1, "name": "Y"}}),
         ("get", "/api/users", {}),
         (
             "post",
             "/api/users",
             {"json": {"username": "zed", "display_name": "Z", "role": "firm_admin", "password": "x"}},
         ),
+        ("delete", "/api/users/x", {}),
         ("post", "/api/backups", {}),
         ("get", "/api/audit", {}),
         ("post", "/api/license/import", {"json": {"token": "x"}}),
     ]
-    for method, url, kw in forbidden:
-        r = getattr(client, method)(url, headers=auth(user), **kw)
-        assert r.status_code == 403 and r.json()["detail"]["code"] == "forbidden", (method, url, r.text)
-    # reviewers approve and export but do not delete or administer
-    for method, url, kw in forbidden[5:7] + forbidden[10:]:
-        r = getattr(client, method)(url, headers=auth(reviewer), **kw)
-        assert r.status_code == 403 and r.json()["detail"]["code"] == "forbidden", (method, url, r.text)
+    for token in staff:
+        for method, url, kw in forbidden:
+            r = getattr(client, method)(url, headers=auth(token), **kw)
+            assert r.status_code == 403 and r.json()["detail"]["code"] == "forbidden", (method, url, r.text)
+        # the daily work is allowed: these reach the handler (404 for an unknown id), not the permission check
+        for method, url in (("get", "/api/exports/x/download"), ("post", "/api/rules/x/deactivate")):
+            r = getattr(client, method)(url, headers=auth(token))
+            assert r.status_code == 404, (method, url, r.text)
     # nothing above changed the document
     assert current(client, admin, doc["id"])["version"] == v
 

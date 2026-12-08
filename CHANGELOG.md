@@ -99,6 +99,21 @@ All notable changes. Versions follow semantic versioning. Dates are IST.
     loopback; `enable-phone-capture.ps1` turns it on and adds a local-subnet firewall rule; optional HTTPS with
     the firm's certificate; audit records for every session.
 
+### Changed
+- **Roles:** User now does all the daily work (upload, review, approve, Tally export and download, add and edit
+  client companies). Users, licence, settings, backups, the audit log and deletion stay with the Firm Admin.
+  Reviewer accounts keep working with the User permissions and are shown as User.
+- **Licence for staff:** non-admins get only the licence state and dates; the Licence and Privacy screens are
+  Firm Admin only. Everyone sees a banner when payment is due (15 days before the end), overdue or read-only.
+- **Users list:** Firm Admins can edit a user (name, role, can sign in) and delete one. A user with past work is
+  kept for history (signed out, sign-in disabled, username freed); others are removed. Migration `0004`.
+- **Tally export is one Excel file** in the Accounting Vouchers template, verified before release, named
+  `Tally_<Company>_<DD-MM-YYYY_HHMM>.xlsx`, and downloadable again at any time from the Downloads list.
+  Exclusions, warnings and masters required are shown under Details instead of in a separate file. Older ZIP
+  exports still download.
+- **Dates:** the export date range has a calendar picker (Monday-first, keyboard navigation); typing DD-MM-YYYY
+  still works.
+
 ### Fixed
 - **Heavily compressed JPEG pages** (a forwarded photo, a "small size" export): the 8x8 block artefacts were
   magnified by upscaling and read as full stops, joining words and splitting amounts. Such pages are now

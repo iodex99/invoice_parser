@@ -34,7 +34,7 @@ function steps(o: Onboarding): Step[] {
     {
       key: 'team',
       label: 'Add your team',
-      hint: 'Give each person their own sign-in: Reviewers approve, Users upload and correct.',
+      hint: 'Give each person their own sign-in. Users do the daily work; only the Firm Admin manages users and the licence.',
       done: o.users > 1,
       perm: 'manage_users',
       route: { name: 'users' },
@@ -310,7 +310,7 @@ const KPIS: Kpi[] = [
   { label: 'To review', caption: 'needs review or blocked', statuses: ['needs_review', 'blocked'], icon: 'eye', tone: 'warn' },
   { label: 'Auto-ready', caption: 'high confidence, nothing flagged', statuses: ['auto_ready'], icon: 'zap', tone: 'accent' },
   { label: 'Approved', caption: 'ready for the next export', statuses: ['approved'], icon: 'check', tone: 'ok' },
-  { label: 'Exported', caption: 'in a Tally package', statuses: ['exported'], icon: 'export', tone: 'violet' },
+  { label: 'Exported', caption: 'in a Tally export', statuses: ['exported'], icon: 'export', tone: 'violet' },
 ];
 
 function StageBar({ stages, total }: { stages: Stage[]; total: number }): ReactNode {

@@ -31,6 +31,7 @@ export const ROUTES: readonly Rule[] = [
   rule('GET', '/api/users'),
   rule('POST', '/api/users'),
   rule('PATCH', '/api/users/{id}'),
+  rule('DELETE', '/api/users/{id}'),
   rule('POST', '/api/users/{id}/reset-password'),
   rule('POST', '/api/users/{id}/reset-totp'),
   // companies, batches, exports

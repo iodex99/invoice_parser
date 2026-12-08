@@ -10,6 +10,7 @@ from pydantic import Field
 from . import __version__, audit
 from .deps import CanManageSettings, CanView, DbDep, StateDep, api_error
 from .routes_auth import Strict
+from .security import Perm
 
 router = APIRouter(prefix="/api")
 
@@ -35,9 +36,17 @@ def license_out(state: StateDep) -> dict[str, Any]:
     }
 
 
+# What staff need to know: whether they can work, and whether payment is due. Licence and installation identifiers,
+# seats, plan and the renewal connection are for the Firm Admin.
+_STAFF_FIELDS = ("state", "read_only", "message", "valid_until", "grace_until")
+
+
 @router.get("/license")
 def get_license(p: CanView, state: StateDep) -> dict[str, Any]:
-    return license_out(state)
+    out = license_out(state)
+    if p.can(Perm.MANAGE_SETTINGS):
+        return out
+    return {k: out[k] for k in _STAFF_FIELDS}
 
 
 class ActivateIn(Strict):

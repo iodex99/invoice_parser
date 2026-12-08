@@ -67,9 +67,10 @@ Invoice Parser has two systems that share no customer data.
 11. **Review.** Corrections are stored as `user_value` beside the extracted value and its evidence. Every edit
     re-validates and re-scores the document. Optimistic concurrency uses `version`, and an advisory lock warns
     when two people open the same invoice.
-12. **Export.** Approved documents are turned into vouchers and written into copies of the firm's own Tally
-    templates. Each workbook is re-read and verified before the package (zip with workbooks, exceptions,
-    masters required, README and manifest) is released. Tally import itself is **not** verified automatically.
+12. **Export.** Approved documents are turned into vouchers and written into a copy of the firm's own Tally
+    Accounting Vouchers template, all in one workbook. The workbook is re-read and verified before it is released
+    as a single `.xlsx`; exclusions, warnings and masters required are stored with the export and shown in the app.
+    Tally import itself is **not** verified automatically.
 
 ## Key properties
 
