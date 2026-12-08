@@ -410,8 +410,50 @@ def _build_item(index: int, cells: dict[str, list[Word]], page: int, source: str
     elif amount:
         # a single "Amount" column on a GST invoice is the taxable value of the line
         item.taxable_value = _num_field(amount, page, source)
+    if source == "ocr":
+        _split_hsn_from_quantity(item)
     item.bbox = _cell_box([w for ws in cells.values() for w in ws])
     return item
+
+
+def _split_hsn_from_quantity(item: LineItem) -> None:
+    """OCR merged the HSN code into the quantity ("48191010100" for HSN 48191010 and quantity 100) and the HSN
+    column is empty. Split it only where the line's own arithmetic confirms the quantity: the rest of the digits
+    times the rate gives the printed amount. Both parts are marked uncertain; nothing is split otherwise."""
+    q, r, tv = item.quantity.value, item.rate.value, item.taxable_value.value
+    has_hsn = item.hsn_sac.value is not None and item.hsn_sac.status != FieldStatus.INVALID
+    if has_hsn or q is None or r is None or tv is None or r <= 0 or q != q.to_integral_value():
+        return
+    digits = str(int(q))
+    if len(digits) < 6:
+        return
+    whole = tv / r
+    if len(digits) in (6, 8) and whole == whole.to_integral_value() and 0 < whole < 100000:
+        # the quantity cell held only the HSN code; the quantity itself is the amount divided by the rate
+        raw = item.quantity.evidence.raw_text if item.quantity.evidence else None
+        item.hsn_sac = Field.found(digits, raw, Method.OCR, rule="hsn_in_quantity", status=FieldStatus.UNCERTAIN)
+        item.quantity = Field.found(whole.to_integral_value(), None, Method.DERIVED, rule="amount / rate")
+        item.quantity.status = FieldStatus.UNCERTAIN
+        item.quantity.messages.append(
+            f"OCR read only the HSN code '{raw or digits}' here; the quantity is the amount divided by the rate."
+        )
+        return
+    tol = max(Decimal("0.05"), tv * Decimal("0.0005"))
+    for n in (8, 6, 4):
+        hsn, rest = digits[:n], digits[n:]
+        if not rest or rest.startswith("0"):
+            continue
+        qty = Decimal(rest)
+        if abs(qty * r - tv) <= tol:
+            raw = item.quantity.evidence.raw_text if item.quantity.evidence else None
+            item.hsn_sac = Field.found(hsn, raw, Method.OCR, rule="hsn_glued_to_quantity", status=FieldStatus.UNCERTAIN)
+            item.quantity.value = qty
+            item.quantity.status = FieldStatus.UNCERTAIN
+            item.quantity.messages.append(
+                f"OCR read '{raw or digits}' as one number; split into HSN {hsn} and quantity {qty}, which times "
+                "the rate gives the amount. Check both against the page."
+            )
+            return
 
 
 def _is_tax_summary(cols: list[Column]) -> bool:

@@ -143,11 +143,15 @@ All notable changes. Versions follow semantic versioning. Dates are IST.
   - black-and-white pages (fax, black-and-white scanners) are cleaned of single-pixel specks before OCR. A speck
     between two words read as "." ("MCB.32A") and a speck beside a comma turned it into ";";
   - straight-line motion blur (a hand or the page moving during a photo) is detected from the image, measured
-    and removed before OCR. A page with sharp edges along the measured direction is left alone;
+    to a fraction of a pixel and removed before OCR. A page with sharp edges along the measured direction is
+    left alone;
   - OCR'd amounts and quantities with a letter for a zero ("1Q MTR"), commas read as dots ("1.450.00") or an
     odd separator ("1,966:20") are read and always marked uncertain, with what OCR read kept as evidence;
-  - "PaneI" is read as "Panel" (uncertain); an HSN code glued to the quantity is split off; an item amount
-    computed from an OCR'd quantity and rate is uncertain;
+  - "PaneI" is read as "Panel" (uncertain); an HSN code glued to the quantity ("85362010 12NOS", or
+    "48191010100" with the space lost) is split off, the latter only where quantity times rate gives the printed
+    amount; an item amount computed from an OCR'd quantity and rate is uncertain;
+  - CGST and SGST/UTGST that differ are both uncertain: they are always equal, so one was misread (a blurred
+    photo read SGST 928.73 as 92873, marked OK);
   - "UGST" as the only tax head on an invoice between two states is taken as IGST (uncertain): UTGST is only
     charged with CGST, inside one union territory. "Bil to" is a buyer label;
   - a low-confidence page that already reads as an invoice is no longer tried in every rotation; a blurred page

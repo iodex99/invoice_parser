@@ -156,3 +156,48 @@ def test_an_ocr_supplier_name_is_ok_only_when_its_gstin_reads_valid(gstin_line: 
     inv = extract_document([page])
     assert inv.supplier.legal_name.value == "Kaveri Electricais Pvt Ltd"
     assert inv.supplier.legal_name.status.value == status
+
+
+def _hsn_row(qty: str, rate: str, amount: str, source: str = "ocr") -> dict[str, list[Word]]:
+    return {
+        "description": _cell("Corrugated Box 5 Ply", 0.1),
+        "quantity": _cell(qty, 0.5),
+        "rate": _cell(rate, 0.6),
+        "taxable": _cell(amount, 0.8),
+    }
+
+
+def test_an_hsn_code_glued_to_the_quantity_is_split_where_the_arithmetic_agrees() -> None:
+    it = _build_item(1, _hsn_row("48191010100", "38.75", "3,875.00"), 0, "ocr")
+    assert it.hsn_sac.value == "48191010" and it.quantity.value == Decimal("100")
+    assert it.hsn_sac.status == FieldStatus.UNCERTAIN and it.quantity.status == FieldStatus.UNCERTAIN
+
+
+def test_a_quantity_cell_holding_only_the_hsn_code_gets_amount_over_rate() -> None:
+    it = _build_item(1, _hsn_row("48191010", "38.75", "38.75"), 0, "ocr")
+    assert it.hsn_sac.value == "48191010"
+    assert it.quantity.value == Decimal("1") and it.quantity.is_derived
+    assert it.quantity.status == FieldStatus.UNCERTAIN
+
+
+@pytest.mark.parametrize(
+    ("qty", "rate", "amount", "source"),
+    [
+        ("123456", "2.00", "2,46,912.00", "ocr"),  # a real six-digit quantity
+        ("48191010100", "38.75", "5,000.00", "ocr"),  # no split makes the line add up
+        ("48191010100", "38.75", "3,875.00", "pdf_text"),  # digital text is never re-split
+    ],
+)
+def test_a_quantity_is_not_split_without_arithmetic_or_from_digital_text(
+    qty: str, rate: str, amount: str, source: str
+) -> None:
+    it = _build_item(1, _hsn_row(qty, rate, amount), 0, source)
+    assert it.hsn_sac.value is None
+    assert it.quantity.value == Decimal(qty)
+
+
+def test_the_split_also_replaces_an_unreadable_hsn_cell() -> None:
+    row = _hsn_row("85362010100", "315.00", "31,500.00")
+    row["hsn"] = _cell("MCB32A", 0.4)  # the columns shifted: description text landed under HSN
+    it = _build_item(1, row, 0, "ocr")
+    assert it.hsn_sac.value == "85362010" and it.quantity.value == Decimal("100")
