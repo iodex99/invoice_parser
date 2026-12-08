@@ -8,6 +8,7 @@ in-app Privacy & Security centre (`GET /api/privacy`) shows the same facts.
 | Process | Listens on | Outbound |
 |---|---|---|
 | `InvoiceParserApi` (local API) | `127.0.0.1:8765` (loopback only; requests with other Host headers are rejected) | **None.** Blocked by a Windows Firewall rule for the service. |
+| `InvoiceParserApi`, phone capture (**off by default**) | Only when `IP_CAPTURE_HOST` is set: that one private office address, TCP `IP_CAPTURE_PORT` (8766). Inbound firewall rule limited to the local subnet and the private/domain profiles. Serves only `/c/...` (the capture page and encrypted per-session requests); see `docs/PHONE_CAPTURE.md`. | **None.** Phones connect in; the service never connects out. |
 | `InvoiceParserWorker` (OCR / extraction) | nothing | **None.** Blocked by a Windows Firewall rule for the service. |
 | `InvoiceParserLicense` (license agent) | nothing | **HTTPS (TCP 443) to the configured licence server only.** See below. |
 | Desktop app (Electron, in RDP sessions) | nothing | `http://127.0.0.1:8765` only. The renderer has `connect-src 'none'`. No auto-updater, crash reporter or analytics. |
@@ -46,6 +47,9 @@ imported as files (`POST /api/license/import`).
 ## How this is enforced and tested
 
 * **Firewall rules:** created by `installer/windows/scripts/install-services.ps1`, grouped as "Invoice Parser".
+  The inbound phone capture rule exists only while phone capture is enabled (`enable-phone-capture.ps1`).
+* **Phone capture listener:** `tests/integration/test_phone_capture.py` checks that it serves nothing outside
+  `/c/...`, refuses public, loopback and wildcard addresses, and rejects other Host headers.
 * **Static test:** `tests/security/test_network_audit.py` fails if processing code imports a networking library.
 * **Dynamic test:** the same file runs upload → OCR/extraction → review → export → backup with name resolution
   and non-loopback connections trapped, and fails on any attempt.

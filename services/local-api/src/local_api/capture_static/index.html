@@ -1,0 +1,93 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+    <meta name="referrer" content="no-referrer" />
+    <meta name="robots" content="noindex, nofollow" />
+    <meta name="theme-color" content="#5046e5" />
+    <title>Invoice Parser - phone capture</title>
+    <link rel="stylesheet" href="/c/assets/capture.css" />
+    <script defer src="/c/assets/capture.js"></script>
+  </head>
+  <body>
+    <header class="top">
+      <div class="brand"><span class="mark" aria-hidden="true">IP</span><span>Invoice Parser</span></div>
+      <div class="timer" id="timer" hidden></div>
+    </header>
+
+    <main id="app">
+      <section class="card centre" id="view-loading">
+        <div class="spinner" aria-hidden="true"></div>
+        <p>Connecting to the office server&hellip;</p>
+      </section>
+
+      <section class="card centre" id="view-error" hidden>
+        <div class="big-icon err" aria-hidden="true">!</div>
+        <h1 id="error-title">This QR code cannot be used</h1>
+        <p id="error-text"></p>
+      </section>
+
+      <section class="card centre" id="view-ended" hidden>
+        <div class="big-icon ok" aria-hidden="true">&#10003;</div>
+        <h1>All done</h1>
+        <p id="ended-text">You can close this page. The invoices are on the computer.</p>
+      </section>
+
+      <section id="view-capture" hidden>
+        <div class="card">
+          <div class="row">
+            <div>
+              <h1 id="invoice-title">Invoice 1</h1>
+              <p class="muted" id="invoice-hint">Photograph each page of one invoice, in order.</p>
+            </div>
+            <div class="sent" id="sent-count" aria-live="polite">0 sent</div>
+          </div>
+
+          <ol class="pages" id="pages" aria-label="Pages of this invoice"></ol>
+
+          <label class="btn primary block" id="take-label">
+            <input type="file" accept="image/*" capture="environment" id="take" />
+            <span id="take-text">Take photo of page 1</span>
+          </label>
+          <label class="btn ghost block small" id="pick-label">
+            <input type="file" accept="image/jpeg,image/png,image/heic,image/heif" multiple id="pick" />
+            <span>Choose photos already on the phone</span>
+          </label>
+
+          <div class="choice" id="choice" hidden>
+            <p id="choice-text"></p>
+            <button type="button" class="btn primary block" id="as-pages">Pages of one invoice</button>
+            <button type="button" class="btn primary block" id="as-invoices">Separate invoices</button>
+            <button type="button" class="btn ghost block small" id="choice-cancel">Cancel</button>
+          </div>
+          <p class="bulk-status" id="bulk-status" aria-live="polite" hidden></p>
+          <button type="button" class="btn ok block" id="send" disabled>Send invoice</button>
+        </div>
+
+        <details class="card tips">
+          <summary>Tips for a good photo</summary>
+          <ul>
+            <li>Lay the invoice flat on a darker surface, so its edges show.</li>
+            <li>Fill the screen with the page. Keep all four corners in view.</li>
+            <li>Use daylight or a room light. Avoid the flash and your own shadow.</li>
+            <li>Tap the invoice on the screen to focus, then hold still.</li>
+            <li>One invoice at a time. A second page goes in the same invoice; a new bill is a new invoice.</li>
+            <li>
+              Already have the photos? Choose several at once, then say whether they are the pages of one invoice
+              (in the order chosen) or one invoice each.
+            </li>
+          </ul>
+        </details>
+
+        <button type="button" class="btn ghost block" id="end">Finish and close this code</button>
+        <p class="fineprint">
+          Photos go only to your firm's own server on the office network, encrypted. Nothing is uploaded to the
+          internet.
+        </p>
+      </section>
+    </main>
+
+    <div class="toast" id="toast" role="status" aria-live="polite" hidden></div>
+  </body>
+</html>

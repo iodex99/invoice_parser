@@ -109,6 +109,33 @@ export function HelpScreen(): ReactNode {
         </p>
       </section>
 
+      <section className="card" aria-labelledby="h-phone">
+        <h2 id="h-phone">Paper invoices: photograph with a phone</h2>
+        <ol className="help-steps">
+          <li>
+            In <strong>Batches & upload</strong>, choose <strong>Photograph with phone…</strong>. A QR code appears.
+          </li>
+          <li>
+            Scan it with a phone on the office Wi-Fi. No app is needed. Photograph each page; the phone says if a
+            photo is too dark, too far away or blurred, and offers a retake.
+          </li>
+          <li>
+            Tap <strong>Send invoice</strong> after the last page of each invoice. It appears here and is read like
+            any upload.
+          </li>
+          <li>
+            Photos already on the phone (from WhatsApp, say) can be chosen several at once: as the pages of one
+            invoice, or as one invoice each.
+          </li>
+        </ol>
+        <p className="small muted">
+          Each code is new, works for one phone only and stops after 10 idle minutes (30 at most), or when you click
+          Done. Photos go only to this server over the office network, encrypted. Lay the page flat and avoid
+          shadows and reflections. Handwritten bill-book entries are not read reliably. A Firm Admin has to turn
+          phone capture on first.
+        </p>
+      </section>
+
       <div className="grid-2">
         <section className="card" aria-labelledby="h-doc">
           <h2 id="h-doc">Document status</h2>

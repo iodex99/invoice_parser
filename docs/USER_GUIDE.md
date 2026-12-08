@@ -32,6 +32,11 @@ The **Dashboard** shows a getting-started checklist. Work through it top to bott
 
 1. **Upload.** Open *Batches & upload* and drag invoices onto the dashed box, or click *Choose files…*. Files
    go into the open batch (or a new, dated one). Reading starts at once; the progress bar shows how far it got.
+   **Paper invoices without a scanner:** *Photograph with phone…* shows a QR code. Scan it with a phone on the
+   office Wi-Fi, photograph each page (the phone says if a photo is too dark, too far or blurred) and tap *Send
+   invoice*. Photos already on the phone can be chosen several at a time, as the pages of one invoice or as one
+   invoice each. The code works for one phone, stops after 10 idle minutes (30 at most) and is closed when you click
+   *Done*. A Firm Admin must turn phone capture on first; see `docs/PHONE_CAPTURE.md`.
 2. **Review.** *Dashboard → Next up → Start reviewing*, or the *Document queue*. Use the search box (press `/`)
    to find a file, invoice number, GSTIN, party or amount.
    - Click a field to see where it was read on the page.
@@ -72,6 +77,8 @@ by a reviewer; the original reading is kept).
 ## When something looks wrong
 
 - **Many uncertain fields on a scan:** rescan at 300 dpi, flat and straight, in good light.
+- **Phone photos:** lay the page flat, fill the screen with it, avoid the shadow of the phone and reflections
+  from a lamp. Handwritten bill-book entries are not read reliably; expect to type those values.
 - **Wrong voucher type:** check the company's GSTIN under Companies.
 - **Tally refuses the import:** create the masters listed in the package, then import again.
 - **"Service not reachable":** the Invoice Parser service on the server is stopped; ask the Firm Admin.

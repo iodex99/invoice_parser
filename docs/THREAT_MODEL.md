@@ -15,6 +15,7 @@ tested), **Partial**, or **Open** (accepted or planned). Owner of open items: Of
 
 * RDP user session ↔ desktop main process ↔ local API (loopback HTTP)
 * Local API ↔ worker ↔ database / document store (same server, separate service accounts)
+* Phone on the office network ↔ phone capture listener (only when enabled)
 * License agent ↔ Internet ↔ control plane
 * Control plane ↔ Razorpay
 
@@ -44,6 +45,12 @@ tested), **Partial**, or **Open** (accepted or planned). Owner of open items: Of
 | E2 | Renderer compromise (XSS) leads to code execution | `contextIsolation`, `sandbox`, no `nodeIntegration`, strict CSP, navigation and new windows denied, IPC argument validation and path allowlist | Mitigated (see `apps/desktop` README) |
 | E3 | Compromised license agent pivots to data | Separate virtual account with ACL access to `data\license` only | Mitigated by installer ACLs |
 | E4 | API service compromise | Runs as a virtual service account (not SYSTEM) with no outbound network | Partial: same-host compromise exposes the data the service legitimately holds |
+| C1 | Someone on the office network uploads photos into a firm's batch | Capture off by default; a new random 256-bit token and a separate 256-bit key per session (key only in the URL fragment); AES-256-GCM on every request; five decrypt failures lock the session; first phone's address only; 10-minute idle and 30-minute total expiry | Mitigated (tested) |
+| C2 | Replay or alteration of recorded phone requests | Sequence number in the authenticated data, must strictly increase (atomic update) | Mitigated (tested) |
+| C3 | Passive listener on the office Wi-Fi reads invoice photos | Photos travel only inside AES-GCM; the key never crosses the network | Mitigated |
+| C4 | Active attacker on the office network (ARP spoofing, rogue access point) alters the capture page to steal the key | Optional HTTPS with the firm's certificate (`IP_CAPTURE_TLS_CERT`) | Partial: without a certificate this is not prevented; documented in `docs/PHONE_CAPTURE.md` |
+| C5 | The capture listener exposes the API | Separate app with a route allowlist (`/c/...` only), Host-header check, strict CSP, private address only; the main API stays on loopback | Mitigated (tested) |
+| C6 | Photo location or device data reach the server | The phone re-encodes photos before sending, dropping EXIF/GPS | Mitigated |
 | P1 | Razorpay webhook forgery or replay | HMAC over the raw body (timing-safe); unique event id (idempotent) | Mitigated (control plane) |
 | P2 | Accidental live charges | Live keys refused unless `ALLOW_LIVE_PAYMENTS=true`, which requires the owner's authorisation | Mitigated |
 

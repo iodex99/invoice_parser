@@ -1,6 +1,7 @@
 import type { Batch, DocumentStatus } from '@invoice-parser/shared-types';
 import { useEffect, useState, type DragEvent, type FormEvent, type ReactNode } from 'react';
 import { errorMessage, get, post, unwrap } from '../api';
+import { PhoneCaptureDialog } from '../components/PhoneCapture';
 import { Button, DOC_STATUS_LABEL, Empty, ErrorBox, Loading, Notice, PageHeader, TextField } from '../components/ui';
 import { useInterval, useLoad } from '../hooks';
 import { formatCount, formatDateTime } from '../lib/format';
@@ -54,6 +55,7 @@ export function BatchesScreen(): ReactNode {
   const canUpload = can('upload') && !readOnly;
   const [target, setTarget] = useState<string>('');
   const [dragging, setDragging] = useState(false);
+  const [phone, setPhone] = useState(false);
   const open = (list.data ?? []).filter((b) => b.status === 'open' || b.status === 'paused');
   const targetBatch = open.find((b) => b.id === target) ?? open[0];
 
@@ -229,8 +231,25 @@ export function BatchesScreen(): ReactNode {
             <Button variant="primary" busy={busy === 'drop'} disabled={!!busy} onClick={() => void chooseFiles()}>
               Choose files…
             </Button>
+            <Button disabled={!!busy} onClick={() => setPhone(true)} title="Paper invoices: photograph them with a phone">
+              Photograph with phone…
+            </Button>
           </div>
         </section>
+      ) : null}
+      {phone && companyId ? (
+        <PhoneCaptureDialog
+          companyId={companyId}
+          batchId={targetBatch?.id ?? null}
+          onClose={() => {
+            setPhone(false);
+            void list.reload();
+          }}
+          onOpenBatch={(id) => {
+            setPhone(false);
+            navigate({ name: 'queue', batchId: id });
+          }}
+        />
       ) : null}
       {canUpload ? (
         <form className="card row gap end" onSubmit={(e) => void create(e)} aria-label="New batch">

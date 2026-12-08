@@ -8,3 +8,4 @@
 - [0006: Offline Ed25519 licences; read-only on lapse](0006-offline-signed-licences.md)
 - [0007: A separate license-agent process is the only network client](0007-isolated-license-agent.md)
 - [0008: Desktop renderer never holds credentials](0008-desktop-token-isolation.md)
+- [0009: Phone capture over the office network, with a QR code per session](0009-phone-capture-on-the-office-network.md)

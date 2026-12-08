@@ -3547,3 +3547,115 @@ tr.sev-warning > td:first-child {
   font-size: 12px;
   font-weight: 550;
 }
+
+/* ============================================================================================ phone capture */
+.capture-grid {
+  display: grid;
+  grid-template-columns: 300px 1fr;
+  gap: 24px;
+  align-items: start;
+}
+.capture-code {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 10px;
+}
+.capture-qr {
+  display: block;
+  width: 260px;
+  height: 260px;
+  image-rendering: pixelated;
+  background: #fff;
+  padding: 10px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+  box-shadow: var(--shadow-sm);
+}
+.capture-qr-ended {
+  display: grid;
+  place-items: center;
+  background: var(--surface-3);
+  color: var(--muted);
+  font-weight: 600;
+}
+.capture-timer {
+  font-variant-numeric: tabular-nums;
+  font-weight: 600;
+  color: var(--ink-2);
+  background: var(--surface-2);
+  border: 1px solid var(--line);
+  border-radius: 999px;
+  padding: 3px 12px;
+}
+.capture-caption {
+  text-align: center;
+  max-width: 280px;
+  margin: 0;
+}
+.capture-status {
+  display: inline-block;
+  font-weight: 600;
+  border-radius: 999px;
+  padding: 4px 12px;
+  margin-bottom: 12px;
+}
+.capture-status-ok {
+  color: var(--ok-text);
+  background: var(--ok-soft);
+}
+.capture-status-info {
+  color: var(--accent-text);
+  background: var(--accent-soft);
+}
+.capture-status-warn {
+  color: var(--warn-text);
+  background: var(--warn-soft);
+}
+.capture-status-muted {
+  color: var(--neutral-text);
+  background: var(--neutral-soft);
+}
+.capture-steps {
+  margin: 0 0 14px;
+  padding-left: 20px;
+  color: var(--ink-2);
+}
+.capture-steps li + li {
+  margin-top: 4px;
+}
+.capture-h {
+  font-size: 14px;
+  margin: 16px 0 8px;
+}
+.capture-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+  max-height: 220px;
+  overflow: auto;
+}
+.capture-list li {
+  display: flex;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 8px 12px;
+}
+.capture-list li + li {
+  border-top: 1px solid var(--line);
+}
+.capture-name {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.capture-note {
+  margin-top: 14px;
+}
+@media (max-width: 760px) {
+  .capture-grid {
+    grid-template-columns: 1fr;
+  }
+}

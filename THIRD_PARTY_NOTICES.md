@@ -83,3 +83,11 @@ psycopg and psycopg-binary are licensed under LGPL-3.0. They are shipped unmodif
 | react 19.3.1 | MIT | https://react.dev/ |
 | react-dom 19.3.1 | MIT | https://react.dev/ |
 | scheduler 0.28.0 | MIT | https://react.dev/ |
+
+## Phone capture page (npm, bundled into `capture.js`, served by the local API)
+
+| Package | Licence | Homepage |
+|---|---|---|
+| @noble/ciphers 2.4.0 | MIT | https://github.com/paulmillr/noble-ciphers |
+
+Its licence notice is kept at the end of `capture.js`.

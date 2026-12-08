@@ -10,7 +10,9 @@
   * Registers three services under per-service virtual accounts (NT SERVICE\<name>), which have no password
     and no rights beyond what is granted here.
   * Firewall: blocks all outbound traffic for the API and the worker services; allows outbound HTTPS (443) for
-    the license agent only. No inbound rule is created: the API listens on 127.0.0.1.
+    the license agent only. The API listens on 127.0.0.1 and gets no inbound rule. Only when phone capture is
+    turned on (IP_CAPTURE_HOST in service.env, see enable-phone-capture.ps1) is one inbound rule added: the
+    capture port, on that address, from the local subnet, on private and domain networks.
   * Applies database migrations, then starts the services.
 #>
 [CmdletBinding()]
@@ -112,6 +114,16 @@ foreach ($svc in @("InvoiceParserApi", "InvoiceParserWorker")) {
 }
 New-NetFirewallRule -DisplayName "Invoice Parser - license agent HTTPS" -Group "Invoice Parser" `
   -Direction Outbound -Action Allow -Service "InvoiceParserLicense" -Protocol TCP -RemotePort 443 -Profile Any | Out-Null
+# Phone capture, if turned on: phones on the office network may reach the capture page, and nothing else.
+$settings = @{}
+Get-Content $envFile | Where-Object { $_ -match '^\s*(IP_[A-Z_]+)\s*=\s*(.*)$' } | ForEach-Object { $settings[$Matches[1]] = $Matches[2].Trim() }
+if ($settings.ContainsKey("IP_CAPTURE_HOST") -and $settings["IP_CAPTURE_HOST"]) {
+  $capturePort = if ($settings.ContainsKey("IP_CAPTURE_PORT")) { $settings["IP_CAPTURE_PORT"] } else { "8766" }
+  New-NetFirewallRule -DisplayName "Invoice Parser - phone capture (office network)" -Group "Invoice Parser" `
+    -Direction Inbound -Action Allow -Service "InvoiceParserApi" -Protocol TCP -LocalPort $capturePort `
+    -LocalAddress $settings["IP_CAPTURE_HOST"] -RemoteAddress LocalSubnet -Profile Domain,Private | Out-Null
+  Write-Step "Phone capture allowed on $($settings["IP_CAPTURE_HOST"]):$capturePort from the local subnet"
+}
 
 # ---------------------------------------------------------------------------------------------- database
 Write-Step "Applying database migrations"

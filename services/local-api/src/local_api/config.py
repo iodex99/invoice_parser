@@ -40,6 +40,17 @@ class Settings(BaseModel):
     license_keyring_path: str | None = None  # default: the keyring shipped inside the license agent package
     license_allow_test_keys: bool = False
     license_agent_inprocess: bool = False  # True only for development / single-PC installs without the agent service
+    # Phone capture (docs/PHONE_CAPTURE.md). Off unless the administrator gives the server's office-network
+    # address. A second listener on that address serves only the phone capture page, never the API.
+    capture_host: str | None = None
+    capture_port: int = 8766
+    capture_tls_cert: Path | None = None  # the firm's own certificate for the address, if it has one
+    capture_tls_key: Path | None = None
+    capture_idle_minutes: int = 10  # a QR code not used for this long stops working
+    capture_max_minutes: int = 30  # and none works for longer than this
+    capture_max_photo_mb: int = 20
+    capture_max_pages: int = 10  # pages of one invoice
+    capture_max_invoices: int = 50  # invoices in one session
 
     @property
     def db_url(self) -> str:
@@ -52,6 +63,19 @@ class Settings(BaseModel):
     @property
     def exports_dir(self) -> Path:
         return self.data_dir / "exports"
+
+    @property
+    def capture_dir(self) -> Path:
+        """Photos sent from a phone and not yet made into an invoice. Not backed up: they are kept for minutes."""
+        return self.data_dir / "capture"
+
+    @property
+    def capture_url_base(self) -> str | None:
+        if not self.capture_host:
+            return None
+        scheme = "https" if self.capture_tls_cert else "http"
+        host = f"[{self.capture_host}]" if ":" in self.capture_host else self.capture_host
+        return f"{scheme}://{host}:{self.capture_port}"
 
     @property
     def keys_dir(self) -> Path:
@@ -68,6 +92,24 @@ class Settings(BaseModel):
     def ensure_dirs(self) -> None:
         for d in (self.data_dir, self.documents_dir, self.exports_dir, self.keys_dir, self.backups_dir):
             d.mkdir(parents=True, exist_ok=True)
+
+
+def capture_host_problem(host: str) -> str | None:
+    """Why the phone capture listener may not use this address, or None. Only a single private office-network
+    address is allowed: never every interface, never loopback, never a public address."""
+    import ipaddress
+
+    try:
+        ip = ipaddress.ip_address(host)
+    except ValueError:
+        return "Give the server's office-network IP address (for example 192.168.1.20), not a name."
+    if ip.is_unspecified:
+        return "Listening on every network interface is not allowed. Give the office-network address."
+    if ip.is_loopback:
+        return "A phone cannot reach the loopback address. Give the office-network address."
+    if not ip.is_private or ip.is_multicast or ip.is_reserved:
+        return "Only a private office-network address is allowed (10.x, 172.16-31.x, 192.168.x or fd00::/8)."
+    return None
 
 
 def config_file_path() -> Path:
@@ -115,6 +157,17 @@ def settings_from_env() -> Settings:
         kwargs["retention_days"] = max(0, int(env["IP_RETENTION_DAYS"]))
     if env.get("IP_RUN_WORKER") == "0":
         kwargs["run_worker"] = False
+    if env.get("IP_CAPTURE_HOST"):
+        kwargs["capture_host"] = env["IP_CAPTURE_HOST"].strip()
+    if env.get("IP_CAPTURE_PORT"):
+        kwargs["capture_port"] = int(env["IP_CAPTURE_PORT"])
+    if env.get("IP_CAPTURE_TLS_CERT") and env.get("IP_CAPTURE_TLS_KEY"):
+        kwargs["capture_tls_cert"] = Path(env["IP_CAPTURE_TLS_CERT"])
+        kwargs["capture_tls_key"] = Path(env["IP_CAPTURE_TLS_KEY"])
+    if env.get("IP_CAPTURE_IDLE_MINUTES"):
+        kwargs["capture_idle_minutes"] = min(60, max(2, int(env["IP_CAPTURE_IDLE_MINUTES"])))
+    if env.get("IP_CAPTURE_MAX_MINUTES"):
+        kwargs["capture_max_minutes"] = min(240, max(5, int(env["IP_CAPTURE_MAX_MINUTES"])))
     return Settings(**kwargs)  # type: ignore[arg-type]
 
 

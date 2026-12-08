@@ -43,7 +43,8 @@ Invoice Parser has two systems that share no customer data.
 
 ## Document pipeline (System A)
 
-1. **Upload.** Files are streamed into a content-addressed store (`documents/<company>/<sha[:2]>/<sha>.<ext>`).
+1. **Upload.** Files (from the desktop, or photos from a phone capture session) are streamed into a
+   content-addressed store (`documents/<company>/<sha[:2]>/<sha>.<ext>`).
    The type is sniffed from the content; the file name is display-only. Size limits apply.
 2. **Queue.** One `Job` row per file. Workers claim jobs atomically (conditional UPDATE) and send heartbeats. If a
    worker dies, its job returns to the queue. Batches can be paused, resumed or cancelled.
@@ -75,6 +76,10 @@ Invoice Parser has two systems that share no customer data.
 * **Local only:** the API binds to 127.0.0.1 and only loopback Host headers are accepted. The firewall blocks
   all outbound traffic for the API and worker services. A network audit test runs the whole cycle with sockets
   trapped.
+* **Phone capture (opt-in):** when an administrator enables it, the API service also listens on one private
+  office-network address for phones photographing paper invoices. That listener serves only the capture page
+  and per-session encrypted requests, never `/api`; each session has its own QR code and key and expires within
+  30 minutes. See `docs/PHONE_CAPTURE.md` and ADR 0009.
 * **No variable cost:** no cloud OCR or AI. The models ship with the installer and are verified by SHA-256.
 * **Integrity:**
   * The audit log is hash-chained and its integrity can be verified.

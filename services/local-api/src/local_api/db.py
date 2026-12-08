@@ -134,6 +134,8 @@ class Document(Base):
     reviewed_by: Mapped[str | None] = mapped_column(String(32))
     reviewed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     exported_in: Mapped[str | None] = mapped_column(String(32))
+    source: Mapped[str] = mapped_column(String(16), default="upload", server_default="upload")  # upload | phone
+    capture_session_id: Mapped[str | None] = mapped_column(String(32))
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
     updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, onupdate=utcnow)
 
@@ -178,6 +180,51 @@ class Export(Base):
     exported_count: Mapped[int] = mapped_column(Integer)
     excluded_count: Mapped[int] = mapped_column(Integer)
     summary: Mapped[dict[str, Any]] = mapped_column(JSON, default=dict)
+
+
+class CaptureSession(Base):
+    """One QR code shown on the desktop for photographing paper invoices with a phone.
+
+    The phone page's address carries a random token (stored here only as a hash). The encryption key travels in the
+    address's fragment, which browsers never send over the network; it is kept here sealed with SecretBox so the
+    server can open what the phone sends. A session ends when it is closed, after ``idle_minutes`` without use,
+    or at ``expires_at``, whichever comes first.
+    """
+
+    __tablename__ = "capture_sessions"
+    id: Mapped[str] = mapped_column(String(32), primary_key=True, default=new_id)
+    token_hash: Mapped[str] = mapped_column(String(64), unique=True)
+    key_enc: Mapped[str] = mapped_column(String(512))
+    user_id: Mapped[str] = mapped_column(ForeignKey("users.id"))
+    company_id: Mapped[str] = mapped_column(ForeignKey("companies.id"))
+    batch_id: Mapped[str] = mapped_column(ForeignKey("batches.id"))
+    status: Mapped[str] = mapped_column(String(16), default="open")  # open | closed | expired | locked
+    closed_reason: Mapped[str | None] = mapped_column(String(32))
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+    expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    idle_minutes: Mapped[int] = mapped_column(Integer)
+    last_activity_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+    device_ip: Mapped[str | None] = mapped_column(String(64))  # the first phone to use the code; no other may
+    last_seq: Mapped[int] = mapped_column(Integer, default=0)  # every phone request must count up: no replays
+    failures: Mapped[int] = mapped_column(Integer, default=0)  # requests that failed to decrypt
+    invoices: Mapped[int] = mapped_column(Integer, default=0)
+    __table_args__ = (Index("ix_capture_sessions_user_status", "user_id", "status"),)
+
+
+class CapturePage(Base):
+    """A photo received from the phone, waiting to be sent on as a page of an invoice."""
+
+    __tablename__ = "capture_pages"
+    id: Mapped[str] = mapped_column(String(32), primary_key=True, default=new_id)
+    session_id: Mapped[str] = mapped_column(ForeignKey("capture_sessions.id", ondelete="CASCADE"))
+    stored_path: Mapped[str] = mapped_column(String(1024))
+    sha256: Mapped[str] = mapped_column(String(64))
+    size_bytes: Mapped[int] = mapped_column(BigInteger)
+    width: Mapped[int] = mapped_column(Integer)
+    height: Mapped[int] = mapped_column(Integer)
+    problems: Mapped[list[Any]] = mapped_column(JSON, default=list)  # advice on the photo: code, severity, message
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+    __table_args__ = (Index("ix_capture_pages_session", "session_id"),)
 
 
 class AuditLog(Base):

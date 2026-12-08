@@ -20,6 +20,7 @@ datas = [
     *[(str(p), "import templates") for p in (ROOT / "import templates").glob("*.xlsx")],
     *collect_data_files("tally_templates"),  # registry JSON
     *collect_data_files("local_api", include_py_files=True, subdir="migrations"),  # alembic reads files from disk
+    *collect_data_files("local_api", subdir="capture_static"),  # the phone capture page
     *collect_data_files("license_agent"),  # keyring.json
     *collect_data_files("rapidocr_onnxruntime"),  # config.yaml + bundled detection/recognition models
     (str(ROOT / "THIRD_PARTY_NOTICES.md"), "."),

@@ -24,6 +24,7 @@ from .licensing import LicenseGate
 from .retention import RetentionScheduler
 from .routes_admin import router as admin_router
 from .routes_auth import router as auth_router
+from .routes_capture import router as capture_router
 from .routes_docs import router as docs_router
 from .routes_license import router as license_router
 from .security import SecretBox
@@ -64,6 +65,11 @@ def create_app(settings: Settings | None = None, *, ocr_engine: Any = None, migr
 
     @asynccontextmanager
     async def lifespan(_: FastAPI) -> AsyncIterator[None]:
+        from .capture import sweep
+
+        with maker() as db:  # phone photos left by sessions that ended while the service was stopped
+            sweep(db, settings)
+            db.commit()
         if pool:
             pool.start()
         if backups:
@@ -144,26 +150,47 @@ def create_app(settings: Settings | None = None, *, ocr_engine: Any = None, migr
     app.include_router(admin_router)
     app.include_router(docs_router)
     app.include_router(license_router)
+    app.include_router(capture_router)
     return app
 
 
 def run() -> None:
-    """Service entry point. Binds to the loopback interface only."""
+    """Service entry point. The API binds to the loopback interface only. When phone capture is configured, a
+    second listener on the office-network address serves the phone capture page and nothing else."""
+    import asyncio
+
     import uvicorn
+
+    from .capture_app import create_capture_app
+    from .config import capture_host_problem
 
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
     settings = get_settings()
     if settings.host not in ("127.0.0.1", "localhost", "::1"):
         raise SystemExit("Refusing to listen on a non-loopback address.")
-    uvicorn.run(
-        create_app(settings),
-        host=settings.host,
-        port=settings.port,
-        log_level="info",
-        access_log=False,
-        server_header=False,
-        proxy_headers=False,
-    )
+    if settings.capture_host and (problem := capture_host_problem(settings.capture_host)):
+        raise SystemExit(f"IP_CAPTURE_HOST: {problem}")
+    common: dict[str, Any] = {"log_level": "info", "access_log": False, "server_header": False, "proxy_headers": False}
+    app = create_app(settings)
+    servers = [uvicorn.Server(uvicorn.Config(app, host=settings.host, port=settings.port, **common))]
+    if settings.capture_host:
+        tls: dict[str, Any] = {}
+        if settings.capture_tls_cert and settings.capture_tls_key:
+            tls = {"ssl_certfile": str(settings.capture_tls_cert), "ssl_keyfile": str(settings.capture_tls_key)}
+        capture = create_capture_app(app.state.ip)
+        servers.append(
+            uvicorn.Server(
+                uvicorn.Config(
+                    capture, host=settings.capture_host, port=settings.capture_port, lifespan="off", **common, **tls
+                )
+            )
+        )
+        log.info("phone capture listening on %s", settings.capture_url_base)
+
+    async def serve_all() -> None:
+        await asyncio.gather(*(s.serve() for s in servers))
+
+    asyncio.run(serve_all())
 
 
 if __name__ == "__main__":

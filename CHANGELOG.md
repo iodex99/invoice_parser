@@ -86,7 +86,27 @@ All notable changes. Versions follow semantic versioning. Dates are IST.
 - **Control plane restyled** to match: gradient header with the current section marked, stat tiles, dark mode
   that follows the operating system, and a new sign-in page.
 
+- **Phone capture for paper invoices** (off by default; `docs/PHONE_CAPTURE.md`, ADR 0009):
+  - *Photograph with phone…* in Batches shows a QR code made for that session only. It works for one phone,
+    expires after 10 idle minutes or 30 in all, and closes with the dialog;
+  - a phone on the office Wi-Fi opens a small page (no app) and sends photos straight to the firm's server, each
+    request encrypted with a per-session key (AES-256-GCM) carried only in the QR code, replay-protected;
+  - each photo is checked on the server (too dark, too far, out of focus, camera shake, glare) and the phone
+    advises a retake; several pages become one document; the document's source is recorded as `phone`;
+  - photos already on the phone can be chosen several at once, as the pages of one invoice or as one invoice
+    each (sent one after another, with a summary of what was sent and what to check);
+  - a separate listener on one private office address, serving only the capture page; the main API stays on
+    loopback; `enable-phone-capture.ps1` turns it on and adds a local-subnet firewall rule; optional HTTPS with
+    the firm's certificate; audit records for every session.
+
 ### Fixed
+- **Heavily compressed JPEG pages** (a forwarded photo, a "small size" export): the 8x8 block artefacts were
+  magnified by upscaling and read as full stops, joining words and splitting amounts. Such pages are now
+  recognised from their recompression signature ("JPEG ghost"), even if saved again later at a milder quality,
+  and smoothed with an edge-preserving filter before reading. Results in `docs/OCR_BENCHMARK.md`.
+- **Line items on skewed pages:** after deskewing, the first item row could sit close enough under the table
+  header to be taken for a second header row, and was lost. Only rows of titles now count as a header; rows with
+  figures never do. "Sl" read by OCR as "SI" is also recognised as the serial-number column.
 - Evidence highlights on scanned pages now line up with the original page (they were in the coordinates of the
   deskewed/resized copy the OCR read).
 - Pages scanned on their side are turned upright before extraction; previously they were read as vertical
@@ -198,6 +218,9 @@ All notable changes. Versions follow semantic versioning. Dates are IST.
   - the pay page shows the GST breakdown and says when Razorpay's checkout cannot load.
 
 ### Known gaps
+- Phone capture has been tested end to end in automated tests (simulated phone requests and the page's own
+  encryption code) but **not yet with real phones**, real office Wi-Fi or the Windows Firewall rule on a server.
+  Its photo-quality thresholds are calibrated on simulated damage only.
 - Tesseract is not benchmarked.
 - No real-invoice benchmark yet; one needs consented, anonymised firm samples.
 - Import of generated files into TallyPrime has not been verified. This is a manual release step.

@@ -96,6 +96,12 @@ jobs:
       - run: pnpm -r run typecheck
       - run: pnpm -r run lint
       - run: pnpm -r run test
+      - name: Phone capture page bundle matches its source
+        # capture.js is served by the local API (and shipped by the installer), so it is committed; rebuild it
+        # and fail if the committed copy differs.
+        run: |
+          pnpm --filter @invoice-parser/capture-page run build
+          git diff --exit-code -- services/local-api/src/local_api/capture_static
       - name: npm advisory audit (production dependencies)
         run: pnpm audit --prod --audit-level high
 

@@ -47,6 +47,11 @@ export const ROUTES: readonly Rule[] = [
   rule('POST', '/api/rules/{id}/deactivate'),
   rule('GET', '/api/batches/{id}'),
   rule('POST', '/api/batches/{id}/(pause|resume|cancel)'),
+  // phone capture (the session's address and QR picture are shown, never stored by the client)
+  rule('GET', '/api/capture/config'),
+  rule('POST', '/api/capture-sessions'),
+  rule('GET', '/api/capture-sessions/{id}'),
+  rule('POST', '/api/capture-sessions/{id}/close'),
   // documents
   rule('GET', '/api/documents'),
   rule('POST', '/api/documents/bulk-approve'),
