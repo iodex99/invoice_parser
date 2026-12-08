@@ -399,6 +399,47 @@ def remove_motion_blur(gray: np.ndarray, blur: MotionBlur, noise_to_signal: floa
     return np.asarray(np.clip(out[pad : pad + h, pad : pad + w] * 255, 0, 255).astype(np.uint8))
 
 
+# A page that was once saved as a heavily compressed JPEG (a forwarded photo, a "small size" export) carries 8x8
+# blocks and ringing round every letter. Upscaling magnifies them into specks that OCR reads as full stops, and
+# spaces disappear ("Stretch Wrap.Film"). Compressing such a page again at its original quality changes it far less
+# than at the qualities on either side: the "JPEG ghost". The pixels are tested, not the file, because the page may
+# have been saved again since (the file then reports the later, milder quality).
+JPEG_GHOST_QUALITIES = (10, 15, 20, 25, 30, 35, 40, 45)
+JPEG_GHOST_DIP = 0.55  # heavy-JPEG pages in the damage set dip to 0.34-0.41 of their neighbours; others stay >= 0.7
+JPEG_GHOST_MAX_ERROR = 1.0  # mean grey-level change at the dip; heavy-JPEG pages 0.47-0.74, others >= 1.09
+
+
+def jpeg_ghost_quality(gray: np.ndarray, crop: int = 1536) -> int | None:
+    """The JPEG quality (40 or less) this page was once saved at, or None when there is no sign of it."""
+    h, w = gray.shape
+    if min(h, w) < 256:
+        return None
+    # A central crop keeps it quick; it starts on a multiple of 8 so the crop keeps the original block grid.
+    y0 = max(0, (h - crop) // 2) // 8 * 8
+    x0 = max(0, (w - crop) // 2) // 8 * 8
+    part = np.ascontiguousarray(gray[y0 : y0 + crop, x0 : x0 + crop])
+    errors: list[float] = []
+    for q in JPEG_GHOST_QUALITIES:
+        ok, buf = cv2.imencode(".jpg", part, [cv2.IMWRITE_JPEG_QUALITY, q])
+        if not ok:
+            return None
+        again = cv2.imdecode(buf, cv2.IMREAD_GRAYSCALE)
+        if again is None:
+            return None
+        errors.append(float(cv2.absdiff(part, again).mean()))
+    for i in range(1, len(errors) - 1):
+        q = JPEG_GHOST_QUALITIES[i]
+        around = (errors[i - 1] + errors[i + 1]) / 2
+        if q <= 40 and errors[i] < JPEG_GHOST_MAX_ERROR and errors[i] < JPEG_GHOST_DIP * around:
+            return q
+    return None
+
+
+def reduce_jpeg_artefacts(gray: np.ndarray) -> np.ndarray:
+    """Smooth block edges and ringing while keeping letter edges (an edge-preserving bilateral filter)."""
+    return cv2.bilateralFilter(gray, 7, 40, 7)
+
+
 def is_bilevel(gray: np.ndarray) -> bool:
     """A fax or a black-and-white scan: almost every pixel is pure black or pure white."""
     return float(np.mean((gray < 16) | (gray > 239))) >= 0.99
@@ -440,6 +481,11 @@ def prepare(img: Image.Image | np.ndarray, *, source_is_photo: bool = False) -> 
         if motion is not None:  # undone first: it happened when the picture was taken, before any later warp
             gray = remove_motion_blur(gray, motion)
             steps.append(f"motion_deblur({motion.length_px:.1f}px,{motion.angle_deg:.0f}deg)")
+        else:
+            ghost = jpeg_ghost_quality(gray)
+            if ghost is not None:  # before any warp or resize, while the 8x8 grid is still where it was
+                gray = reduce_jpeg_artefacts(gray)
+                steps.append(f"jpeg_artefact_reduction(q~{ghost})")
 
     if source_is_photo and q.document_quad is not None:
         src = _order_quad(q.document_quad)

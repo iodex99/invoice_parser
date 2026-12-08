@@ -22,7 +22,8 @@ if TYPE_CHECKING:
     from .extract import Doc
 
 COLUMN_KEYWORDS: list[tuple[str, re.Pattern[str]]] = [
-    ("sr", re.compile(r"(?i)^(s\.?\s?no\.?|sr\.?(?:\s?no\.?)?|sl\.?(?:\s?no\.?)?|#|no\.?|sn)$")),
+    # "SI": OCR reads the l of "Sl" as a capital I.
+    ("sr", re.compile(r"(?i)^(s\.?\s?no\.?|sr\.?(?:\s?no\.?)?|s[li]\.?(?:\s?no\.?)?|#|no\.?|sn)$")),
     ("hsn", re.compile(r"(?i)\b(hsn|sac)\b")),
     (
         "description",
@@ -165,7 +166,10 @@ def _header_columns(line: Line, below: Line | None) -> list[Column] | None:
         for c in cols:
             if c.name in {"cgst", "sgst", "igst", "cess"}:
                 inside = [(t, s) for t, s in subs if s[0].x0 >= c.x0 - 0.05 and s[-1].x1 <= c.x1 + 0.08]
-                if len(inside) >= 2:
+                # Only titles make a sub-header, never figures. The first item row sits as close below the header,
+                # and its two tax amounts ("6.98   6.98") can fall inside the window when the columns are close
+                # together, as on a deskewed page; taking them as titles would swallow that row.
+                if len(inside) >= 2 and not any(re.search(r"\d", t) for t, _ in inside):
                     for t, s in inside:
                         kind = "rate" if re.search(r"(?i)rate|%", t) else "amount"
                         new_cols.append(Column(f"{c.name}_{kind}", min(w.x0 for w in s), max(w.x1 for w in s)))
