@@ -4,7 +4,7 @@ import { openAsBlob } from 'node:fs';
 import { stat, writeFile } from 'node:fs/promises';
 import { basename, extname, join } from 'node:path';
 import { app, BrowserWindow, dialog, ipcMain, type IpcMainInvokeEvent } from 'electron';
-import type { UploadResult } from '@invoice-parser/shared-types';
+import type { TallyMastersSuggestion, UploadResult } from '@invoice-parser/shared-types';
 import {
   IpcValidationError,
   validateDroppedPaths,
@@ -14,7 +14,14 @@ import {
   validateSha256,
   validateString,
 } from '../shared/allowlist';
-import { CH, type AppInfo, type Result, type SaveOutcome, type UploadOutcome } from '../shared/ipc';
+import {
+  CH,
+  type AppInfo,
+  type Result,
+  type SaveOutcome,
+  type TallyMastersOutcome,
+  type UploadOutcome,
+} from '../shared/ipc';
 import { filenameFromDisposition } from '../shared/filename';
 import { ApiClient, failure } from './api-client';
 
@@ -33,6 +40,7 @@ const MAX_FILES = 1000;
 const FILES_PER_REQUEST = 10;
 const MAX_PAGE_IMAGE_BYTES = 40 * 1024 * 1024;
 const MAX_EXPORT_BYTES = 1024 * 1024 * 1024;
+const MAX_TALLY_MASTERS_BYTES = 64 * 1024 * 1024;
 
 export interface IpcContext {
   api: ApiClient;
@@ -154,6 +162,28 @@ async function saveExport(ctx: IpcContext, exportId: string, sha256: string | nu
   return { ok: true, status: 200, data: { cancelled: false, path: choice.filePath } };
 }
 
+/** Send a TallyPrime masters export to the service on the firm's server, which reads it. Nothing goes elsewhere. */
+async function readTallyMasters(ctx: IpcContext): Promise<Result<TallyMastersOutcome>> {
+  const win = ctx.getWindow();
+  if (!win) return failure(0, 'no_window', 'No window.');
+  const pick = await dialog.showOpenDialog(win, {
+    title: 'Choose the TallyPrime masters export',
+    properties: ['openFile', 'dontAddToRecent'],
+    filters: [{ name: 'TallyPrime masters (JSON)', extensions: ['json'] }],
+  });
+  const p = pick.filePaths[0];
+  if (pick.canceled || !p) return { ok: true, status: 200, data: { cancelled: true } };
+  const info = await stat(p).catch(() => null);
+  if (!info?.isFile()) return failure(0, 'not_found', 'File not found.');
+  if (info.size > MAX_TALLY_MASTERS_BYTES) return failure(0, 'too_large', 'The masters file is larger than 64 MB.');
+  const form = new FormData();
+  form.append('file', await openAsBlob(p, { type: 'application/json' }), basename(p));
+  const r = await ctx.api.raw('POST', '/api/tally-masters', { rawBody: form, timeoutMs: 5 * 60_000 });
+  if (!r.ok) return r;
+  const suggestion = (await r.res.json()) as TallyMastersSuggestion;
+  return { ok: true, status: 200, data: { cancelled: false, suggestion } };
+}
+
 async function pageImage(ctx: IpcContext, docId: string, page: number, dpi: number): Promise<Result<string>> {
   const r = await ctx.api.raw('GET', `/api/documents/${docId}/pages/${page}`, {
     query: [['dpi', String(dpi)]],
@@ -205,6 +235,8 @@ export function registerIpc(ctx: IpcContext): void {
   handle(ctx, CH.saveExport, async (_e, exportId, sha256) =>
     saveExport(ctx, validateId(exportId), validateSha256(sha256)),
   );
+
+  handle(ctx, CH.readTallyMasters, async () => readTallyMasters(ctx));
 
   handle(ctx, CH.appInfo, async (): Promise<AppInfo> => ({
     version: app.getVersion(),

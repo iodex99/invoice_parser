@@ -213,7 +213,7 @@ def test_mapping_overrides_and_inventory() -> None:
     inv = make_invoice(igst="180.00")
     m = LedgerMapping(
         use_inventory=True,
-        overrides={"sales:18": "Sales - Interstate 18"},
+        overrides={"sales_interstate:18": "Sales - Interstate 18"},
         stock_item_by_description={"Widget": "WIDGET-01"},
     )
     r = build_voucher(inv, classify(inv, SELLER), m)
@@ -221,6 +221,17 @@ def test_mapping_overrides_and_inventory() -> None:
     assert sales.ledger == "Sales - Interstate 18"
     assert sales.items[0].stock_item == "WIDGET-01" and sales.items[0].unit == "Nos"
     assert r.voucher.change_mode == "Item Invoice"
+
+
+def test_local_override_does_not_name_an_interstate_sale() -> None:
+    inv = make_invoice(igst="180.00")  # interstate
+    local_only = LedgerMapping(overrides={"sales:18": "Local Sales 18%"})
+    r = build_voucher(inv, classify(inv, SELLER), local_only)
+    assert next(e for e in r.voucher.entries if e.role == "sales_ledger").ledger == "Interstate Sales @18%"
+    # with no separate interstate ledger, the local names serve both
+    one_ledger = LedgerMapping(overrides={"sales:18": "Sales 18%"}, sales_ledger_interstate=None)
+    r = build_voucher(inv, classify(inv, SELLER), one_ledger)
+    assert next(e for e in r.voucher.entries if e.role == "sales_ledger").ledger == "Sales 18%"
 
 
 # ------------------------------------------------------------------------------------------ writer

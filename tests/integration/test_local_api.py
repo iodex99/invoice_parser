@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import codecs
 import hashlib
 import io
 import json
@@ -390,6 +391,106 @@ def test_upload_review_approve_export(client: TestClient, synth: ModuleType, tmp
     assert {"document.edited", "document.approved", "export.created", "document.marked_duplicate"} <= actions
     dash = client.get("/api/dashboard", headers=auth(admin), params={"company_id": company["id"]}).json()
     assert dash["documents_by_status"].get("duplicate") == 1
+
+
+def _tally_masters(our_gstin: str) -> bytes:
+    """A small synthetic TallyPrime masters export (JSON, UTF-16 with BOM, as Tally writes it)."""
+
+    def led(name: str, parent: str, **kw: Any) -> dict[str, Any]:
+        return {"metadata": {"type": "Ledger", "name": name}, "parent": parent, **kw}
+
+    msgs = [
+        {"metadata": {"type": "Group", "name": "Sales Accounts", "reservedname": "Sales Accounts"}},
+        {"metadata": {"type": "Group", "name": "Duties & Taxes", "reservedname": "Duties & Taxes"}},
+        {"metadata": {"type": "TaxUnit", "name": "Registration"}, "gstregnumber": our_gstin},
+        led("Sales Account - Local GST", "Sales Accounts"),
+        led("Sales Account - Interstate GST", "Sales Accounts"),
+        led("CGST", "Duties & Taxes", taxtype="GST", gstdutyhead="CGST"),
+        led("SGST", "Duties & Taxes", taxtype="GST", gstdutyhead="SGST/UTGST"),
+        led("IGST", "Duties & Taxes", taxtype="GST", gstdutyhead="IGST"),
+        {"metadata": {"type": "Voucher Type", "name": "Sales"}, "parent": "Sales", "isactive": True},
+    ]
+    return codecs.BOM_UTF16_LE + json.dumps({"tallymessage": msgs}).encode("utf-16-le")
+
+
+def test_company_filled_from_tally_masters(client: TestClient, synth: ModuleType, tmp_path: Path) -> None:
+    admin = setup_admin(client)
+    seller = synth.SELLERS[0]
+    client.post(
+        "/api/users",
+        headers=auth(admin),
+        json={"username": "ravi", "display_name": "Ravi", "role": "user", "password": "Temp-Pass-991"},
+    )
+    staff = client.post("/api/auth/login", json={"username": "ravi", "password": "Temp-Pass-991"}).json()["token"]
+    client.post(
+        "/api/auth/change-password",
+        headers=auth(staff),
+        json={"current_password": "Temp-Pass-991", "new_password": "Kite-Run-Pass-7"},
+    )
+
+    def read(token: str, raw: bytes) -> Any:
+        return client.post(
+            "/api/tally-masters", headers=auth(token), files={"file": ("Master.json", raw, "application/json")}
+        )
+
+    r = read(staff, b"<ENVELOPE/>")
+    assert r.status_code == 422 and r.json()["detail"]["code"] == "xml_export"
+
+    # staff read the file; it suggests the details and changes nothing yet
+    r = read(staff, _tally_masters(seller.gstin))
+    assert r.status_code == 201, r.text
+    sug = r.json()
+    assert sug["gstins"] == [seller.gstin] and sug["state_code"] == seller.gstin[:2]
+    assert sug["ledger_mapping"]["sales_ledger"] == "Sales Account - Local GST"
+    assert sug["counts"]["ledgers"] == 5
+    assert client.get("/api/companies", headers=auth(staff)).json() == []
+
+    # someone else cannot use this reading
+    body = {
+        "name": seller.name,
+        "gstins": sug["gstins"],
+        "ledger_mapping": sug["ledger_mapping"],
+        "tally_import_id": sug["import_id"],
+    }
+    r = client.post("/api/companies", headers=auth(admin), json=body)
+    assert r.status_code == 404 and r.json()["detail"]["code"] == "tally_import_not_found"
+    r = client.post("/api/companies", headers=auth(staff), json=body)
+    assert r.status_code == 201, r.text
+    company = r.json()
+    assert company["tally_masters"]["counts"]["ledgers"] == 5 and company["tally_masters"]["imported_at"]
+    assert company["ledger_mapping"]["output_cgst"] == "CGST"
+    # a reading is used once
+    assert client.post("/api/companies", headers=auth(staff), json=body).status_code == 404
+
+    # the audit trail records counts, never ledger names
+    trail = json.dumps(client.get("/api/audit", headers=auth(admin)).json())
+    assert "tally_masters.read" in trail and "Sales Account" not in trail
+
+    # an export lists the masters it needs that the client's Tally does not have
+    pdfs = _invoices(synth, tmp_path, 1)
+    batch = client.post(f"/api/companies/{company['id']}/batches", headers=auth(staff), json={"name": "May"}).json()
+    files = [("files", (p.name, p.read_bytes(), "application/pdf")) for p in pdfs]
+    assert client.post(f"/api/batches/{batch['id']}/files", headers=auth(staff), files=files).status_code == 201
+    drain(client)
+    doc = client.get("/api/documents", headers=auth(staff), params={"batch_id": batch["id"]}).json()["items"][0]
+    cur = client.get(f"/api/documents/{doc['id']}", headers=auth(staff)).json()
+    assert (
+        client.post(
+            f"/api/documents/{doc['id']}/approve", headers=auth(staff), json={"version": cur["version"]}
+        ).status_code
+        == 200
+    )
+    r = client.post(f"/api/companies/{company['id']}/exports", headers=auth(staff), json={})
+    assert r.status_code == 201, r.text
+    summary = r.json()["summary"]
+    assert r.json()["exported"] == 1, summary
+    missing = summary["masters_missing"]
+    assert summary["masters_checked_at"] == company["tally_masters"]["imported_at"]
+    ledgers = summary["masters"]["Ledger"]
+    known = {"Sales Account - Local GST", "Sales Account - Interstate GST", "CGST", "SGST", "IGST"}
+    assert set(missing.get("Ledger", [])) == set(ledgers) - known
+    assert known & set(ledgers)  # the voucher used the client's own ledger names
+    assert "Voucher type" not in missing
 
 
 def test_batch_pause_and_cancel(client: TestClient, synth: ModuleType, tmp_path: Path) -> None:

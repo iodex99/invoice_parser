@@ -17,6 +17,7 @@ from pydantic import Field, model_validator
 from sqlalchemy import Float, String, cast, func, or_, select, update
 from sqlalchemy.orm import object_session
 from sqlalchemy.orm.exc import StaleDataError
+from tally_templates.masters import missing_masters
 from tally_templates.package import ExportItem, PackageVerificationError, build_export_workbook
 from tally_templates.vouchers import BuildIssue, LedgerMapping, build_voucher
 
@@ -766,6 +767,11 @@ def create_export(company_id: str, body: ExportIn, p: CanExport, db: DbDep, stat
             "workbooks": [{"name": w.name, "vouchers": w.vouchers, "rows": w.rows} for w in summary.workbooks],
             "warnings": summary.warnings[:200],
             "masters": summary.masters,
+            # checked against the masters read from the client's Tally, when the company has them
+            "masters_missing": (
+                missing_masters(summary.masters, c.tally_masters.get("names", {})) if c.tally_masters else None
+            ),
+            "masters_checked_at": c.tally_masters.get("imported_at") if c.tally_masters else None,
             "excluded": [
                 {
                     "document_id": by_ref[i.source_ref].id,

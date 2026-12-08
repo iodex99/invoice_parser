@@ -1,9 +1,11 @@
-import type { Company, LearnedRule, VoucherCategory } from '@invoice-parser/shared-types';
+import type { Company, LearnedRule, TallyMastersSuggestion, VoucherCategory } from '@invoice-parser/shared-types';
 import { useId, useMemo, useState, type ReactNode } from 'react';
-import { ApiError, errorMessage, get, patch, post } from '../api';
+import { ApiError, errorMessage, get, patch, post, unwrap } from '../api';
 import { LedgerMappingEditor, parseLedgerJson } from '../components/LedgerMappingEditor';
 import { Button, Empty, ErrorBox, Loading, Notice, PageHeader, SelectField, TextField } from '../components/ui';
 import { useLoad } from '../hooks';
+import { formatCount, formatDateTime } from '../lib/format';
+import { mergeMapping } from '../lib/tally';
 import { useSession } from '../state/session';
 
 function lines(s: string): string[] {
@@ -22,6 +24,22 @@ interface Draft {
   ledger: string;
   received: VoucherCategory;
   archived: boolean;
+}
+
+/** Add new lines (GSTINs, PANs) to what is already typed, without repeats. */
+function mergeLines(current: string, add: string[]): string {
+  const have = lines(current);
+  return [...have, ...add.filter((x) => !have.includes(x))].join('\n');
+}
+
+function tallySummary(c: Record<string, number>): string {
+  const parts = [
+    `${formatCount(c.gst_registrations ?? 0)} GST registration(s)`,
+    `${formatCount(c.ledgers ?? 0)} ledgers (${formatCount(c.parties_linked ?? 0)} parties linked by GSTIN)`,
+    `${formatCount(c.stock_items ?? 0)} stock items`,
+    `${formatCount(c.voucher_types ?? 0)} voucher types`,
+  ];
+  return parts.join(', ');
 }
 
 function toDraft(c: Company | null): Draft {
@@ -54,6 +72,9 @@ function CompanyEditor({
   const [busy, setBusy] = useState(false);
   const ledger = useMemo(() => parseLedgerJson(d.ledger), [d.ledger]);
   const [ledgerFormOk, setLedgerFormOk] = useState(true);
+  const [tally, setTally] = useState<TallyMastersSuggestion | null>(null);
+  const [reading, setReading] = useState(false);
+  const [fills, setFills] = useState(0); // remounts the ledger form so it shows names filled from Tally
   const editable = can('manage_companies') && !readOnly;
   const set = <K extends keyof Draft>(k: K, v: Draft[K]): void => setD((x) => ({ ...x, [k]: v }));
 
@@ -76,6 +97,7 @@ function CompanyEditor({
       state_code: d.state_code || null,
       ledger_mapping: ledger.value,
       settings: { received_credit_note_as: d.received },
+      ...(tally ? { tally_import_id: tally.import_id } : {}),
     };
     try {
       const saved = company
@@ -87,6 +109,33 @@ function CompanyEditor({
       setError(errorMessage(e));
     } finally {
       setBusy(false);
+    }
+  };
+
+  const readTally = async (): Promise<void> => {
+    if (!ledger.ok) {
+      setError(`Fix the ledger settings first: ${ledger.error}`);
+      return;
+    }
+    setReading(true);
+    setError(null);
+    try {
+      const r = unwrap(await window.ip.chooseTallyMasters());
+      if (r.cancelled) return;
+      const s = r.suggestion;
+      setD((x) => ({
+        ...x,
+        gstins: mergeLines(x.gstins, s.gstins),
+        pans: mergeLines(x.pans, s.pans),
+        state_code: x.state_code || s.state_code || '',
+        ledger: JSON.stringify(mergeMapping(ledger.value, s.ledger_mapping), null, 2),
+      }));
+      setTally(s);
+      setFills((n) => n + 1);
+    } catch (e) {
+      setError(errorMessage(e));
+    } finally {
+      setReading(false);
     }
   };
 
@@ -111,6 +160,38 @@ function CompanyEditor({
           Someone else changed this company. <Button small onClick={() => void reload()}>Reload latest</Button> (your
           unsaved changes here will be replaced).
         </Notice>
+      ) : null}
+      {editable ? (
+        <div className="tally-fill">
+          <div>
+            <strong>{company ? 'Update from TallyPrime' : 'Fill from TallyPrime'}</strong>
+            <p className="small muted">
+              In TallyPrime: Export → Masters → All Masters, format JSON. The file is read on this server and fills the
+              GSTIN, state, PAN and ledger names below. You can change anything before saving.
+            </p>
+          </div>
+          <Button busy={reading} onClick={() => void readTally()}>
+            Choose masters file…
+          </Button>
+        </div>
+      ) : null}
+      {tally ? (
+        <Notice kind="success">
+          Read from Tally: {tallySummary(tally.counts)}. Check the details below, then{' '}
+          {company ? 'save' : 'create the company'}.
+          {tally.notes.length ? (
+            <ul className="compact-list small">
+              {tally.notes.map((n) => (
+                <li key={n}>{n}</li>
+              ))}
+            </ul>
+          ) : null}
+        </Notice>
+      ) : company?.tally_masters ? (
+        <p className="small muted">
+          TallyPrime masters read on {formatDateTime(company.tally_masters.imported_at)} (
+          {formatCount(company.tally_masters.counts.ledgers ?? 0)} ledgers). Exports are checked against them.
+        </p>
       ) : null}
       <fieldset disabled={!editable} className="stack">
         <TextField label="Name" value={d.name} onChange={(v) => set('name', v)} required maxLength={256} />
@@ -143,7 +224,7 @@ function CompanyEditor({
           ) : null}
         </div>
         <LedgerMappingEditor
-          key={version}
+          key={`${version}-${fills}`}
           text={d.ledger}
           onText={(t) => set('ledger', t)}
           onValidity={setLedgerFormOk}

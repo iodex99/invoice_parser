@@ -30,6 +30,7 @@ const bridge: IpBridge = {
       Array.from(files, (f) => webUtils.getPathForFile(f)).filter((p) => p.length > 0),
     ),
   saveExport: (exportId, sha256) => ipcRenderer.invoke(CH.saveExport, exportId, sha256),
+  chooseTallyMasters: () => ipcRenderer.invoke(CH.readTallyMasters),
   appInfo: () => ipcRenderer.invoke(CH.appInfo),
   onSessionExpired: (cb) => subscribe<string>(CH.sessionExpired, cb),
   onUploadProgress: (cb) => subscribe<UploadProgress>(CH.uploadProgress, cb),

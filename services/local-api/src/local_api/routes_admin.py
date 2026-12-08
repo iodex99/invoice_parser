@@ -2,19 +2,34 @@
 
 from __future__ import annotations
 
-from typing import Any
+from datetime import timedelta
+from typing import Annotated, Any
 
-from fastapi import APIRouter, Query, status
+from fastapi import APIRouter, File, Query, UploadFile, status
 from invoice_engine import gstin as gstin_mod
 from invoice_engine.classify import VoucherCategory
 from pydantic import Field, ValidationError
 from sqlalchemy import func, select, update
+from sqlalchemy.orm import Session as DbSession
 from sqlalchemy.orm.exc import StaleDataError
+from tally_templates.masters import MAX_EXPORT_BYTES, TallyMastersError, master_names, read_masters, suggest
 from tally_templates.vouchers import LedgerMapping
 
 from . import audit
 from .backup import BackupError, BackupInfo, create_backup, list_backups
-from .db import AuditLog, Batch, CaptureSession, Company, Document, Export, Job, Session, User, utcnow
+from .db import (
+    AuditLog,
+    Batch,
+    CaptureSession,
+    Company,
+    Document,
+    Export,
+    Job,
+    Session,
+    TallyMasterImport,
+    User,
+    utcnow,
+)
 from .deps import (
     CanBackup,
     CanManageCompanies,
@@ -24,6 +39,7 @@ from .deps import (
     DbDep,
     StateDep,
     api_error,
+    aware,
 )
 from .routes_auth import USERNAME_PATTERN, Strict, _check_password, user_out
 from .security import Perm, Role, hash_password
@@ -190,6 +206,7 @@ class CompanyIn(Strict):
     state_code: str | None = Field(default=None, pattern=r"^\d{2}$")
     ledger_mapping: dict[str, Any] | None = None
     settings: CompanySettings | None = None
+    tally_import_id: str | None = Field(default=None, max_length=32)
 
 
 class CompanyPatch(Strict):
@@ -202,6 +219,7 @@ class CompanyPatch(Strict):
     ledger_mapping: dict[str, Any] | None = None
     settings: CompanySettings | None = None
     archived: bool | None = None
+    tally_import_id: str | None = Field(default=None, max_length=32)
 
 
 def company_out(c: Company) -> dict[str, Any]:
@@ -215,6 +233,11 @@ def company_out(c: Company) -> dict[str, Any]:
         "ledger_mapping": LedgerMapping.model_validate(c.ledger_mapping).model_dump(),
         "settings": CompanySettings.model_validate(c.settings or {}).model_dump(mode="json"),
         "archived": c.archived,
+        "tally_masters": (
+            {"imported_at": c.tally_masters.get("imported_at"), "counts": c.tally_masters.get("counts", {})}
+            if c.tally_masters
+            else None
+        ),
         "version": c.version,
     }
 
@@ -287,9 +310,14 @@ def create_company(body: CompanyIn, p: CanManageCompanies, db: DbDep) -> dict[st
         ledger_mapping=_mapping(body.ledger_mapping or {}),
         settings=(body.settings or CompanySettings()).model_dump(mode="json"),
     )
+    if body.tally_import_id:
+        c.tally_masters = _take_tally_import(db, body.tally_import_id, p.user.id)
     db.add(c)
     db.flush()
-    audit.record(db, "company.created", user=p.user, entity="company", entity_id=c.id, details={"name": c.name})
+    details: dict[str, Any] = {"name": c.name}
+    if c.tally_masters:
+        details["tally_masters"] = c.tally_masters["counts"]
+    audit.record(db, "company.created", user=p.user, entity="company", entity_id=c.id, details=details)
     db.commit()
     return company_out(c)
 
@@ -326,6 +354,8 @@ def update_company(company_id: str, body: CompanyPatch, p: CanManageCompanies, d
         proposed["settings"] = body.settings.model_dump(mode="json")
     if body.archived is not None:
         proposed["archived"] = body.archived
+    if body.tally_import_id:
+        proposed["tally_masters"] = _take_tally_import(db, body.tally_import_id, p.user.id)
     # the client sends the whole form; only what actually differs is written and audited
     changed = [k for k, v in proposed.items() if getattr(c, k) != v]
     if not changed:
@@ -339,6 +369,56 @@ def update_company(company_id: str, body: CompanyPatch, p: CanManageCompanies, d
         db.rollback()
         raise api_error(status.HTTP_409_CONFLICT, "stale", "Someone else changed this company. Reload it.") from e
     return company_out(c)
+
+
+# ------------------------------------------------------------------------------------------ Tally masters
+TALLY_IMPORT_TTL = timedelta(days=1)
+
+
+def _expired(imp: TallyMasterImport) -> bool:
+    created = aware(imp.created_at)
+    return created is None or created < utcnow() - TALLY_IMPORT_TTL
+
+
+def _take_tally_import(db: DbSession, import_id: str, user_id: str) -> dict[str, Any]:
+    """The masters read by this user for the company being saved; used once."""
+    imp = db.get(TallyMasterImport, import_id)
+    if imp is None or imp.created_by != user_id or _expired(imp):
+        raise api_error(
+            status.HTTP_404_NOT_FOUND,
+            "tally_import_not_found",
+            "The Tally masters read earlier have expired. Choose the masters file again.",
+        )
+    data = dict(imp.data)
+    db.delete(imp)
+    return data
+
+
+@router.post("/tally-masters", status_code=201)
+def read_tally_masters(p: CanManageCompanies, db: DbDep, file: Annotated[UploadFile, File()]) -> dict[str, Any]:
+    """Read a TallyPrime masters export (JSON) and suggest the company's details and ledger settings.
+
+    Nothing about any company changes here: the suggestion fills the form, and the master names are attached to
+    the company when it is saved with the returned ``import_id``."""
+    raw = file.file.read(MAX_EXPORT_BYTES + 1)
+    try:
+        masters = read_masters(raw)
+    except TallyMastersError as e:
+        raise api_error(422, e.code, str(e)) from e
+    sug = suggest(masters)
+    for old in db.execute(select(TallyMasterImport)).scalars():
+        if _expired(old):
+            db.delete(old)
+    imp = TallyMasterImport(
+        created_by=p.user.id,
+        data={"imported_at": utcnow().isoformat(), "counts": sug.counts, "names": master_names(masters)},
+    )
+    db.add(imp)
+    db.flush()
+    # counts only: ledger and party names are client data and stay out of the audit trail
+    audit.record(db, "tally_masters.read", user=p.user, entity="tally_import", entity_id=imp.id, details=sug.counts)
+    db.commit()
+    return {"import_id": imp.id, **sug.model_dump(mode="json")}
 
 
 # ------------------------------------------------------------------------------------------ audit

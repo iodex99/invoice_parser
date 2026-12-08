@@ -1,5 +1,5 @@
 /** The typed bridge between renderer and main. The renderer only ever sees `window.ip` (see preload). */
-import type { ApiErrorDetail, User } from '@invoice-parser/shared-types';
+import type { ApiErrorDetail, TallyMastersSuggestion, User } from '@invoice-parser/shared-types';
 import type { HttpMethod, Query } from './allowlist';
 
 export const CH = {
@@ -13,6 +13,7 @@ export const CH = {
   upload: 'ip:upload',
   uploadPaths: 'ip:upload-paths',
   saveExport: 'ip:save-export',
+  readTallyMasters: 'ip:read-tally-masters',
   appInfo: 'ip:app-info',
   // main -> renderer events
   sessionExpired: 'ip:session-expired',
@@ -44,6 +45,8 @@ export interface SaveOutcome {
   path?: string;
 }
 
+export type TallyMastersOutcome = { cancelled: true } | { cancelled: false; suggestion: TallyMastersSuggestion };
+
 export interface AppInfo {
   version: string;
   apiBase: string;
@@ -62,6 +65,8 @@ export interface IpBridge {
   /** Upload files dropped onto the window (the preload resolves them to paths; the renderer never sees paths). */
   uploadDroppedFiles(batchId: string, files: File[]): Promise<Result<UploadOutcome>>;
   saveExport(exportId: string, sha256?: string): Promise<Result<SaveOutcome>>;
+  /** Choose a TallyPrime masters export (JSON); the service on this server reads it and suggests the details. */
+  chooseTallyMasters(): Promise<Result<TallyMastersOutcome>>;
   appInfo(): Promise<AppInfo>;
   onSessionExpired(cb: (reason: string) => void): () => void;
   onUploadProgress(cb: (p: UploadProgress) => void): () => void;

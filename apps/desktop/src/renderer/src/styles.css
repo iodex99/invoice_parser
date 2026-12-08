@@ -3750,3 +3750,23 @@ tr.sev-warning > td:first-child {
   margin: 24px 0 2px;
   font-size: 1.05rem;
 }
+
+/* Company form: fill from a TallyPrime masters export */
+.tally-fill {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+  margin: 4px 0 12px;
+  padding: 12px 14px;
+  border: 1px dashed var(--line-strong);
+  border-radius: var(--radius);
+}
+.tally-fill p {
+  margin: 2px 0 0;
+  max-width: 62ch;
+}
+.master-missing {
+  color: var(--warn-text);
+  font-weight: 600;
+}

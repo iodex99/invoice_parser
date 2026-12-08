@@ -127,7 +127,9 @@ class LedgerMapping(BaseModel):
     """Per-company ledger names as they exist in the client's TallyPrime company.
 
     Name templates may use {rate} (full GST rate, e.g. 18) and {half} (CGST/SGST rate, e.g. 9). Explicit
-    per-rate overrides win over templates. Every name written to the workbook is listed in the export README so
+    per-rate overrides win over templates. Interstate sales/purchase use the keys ``sales_interstate`` and
+    ``purchase_interstate`` (``sales_interstate:18``); a ``sales`` override applies to them only when
+    ``sales_ledger_interstate`` is null (one ledger for local and interstate). Every name written to the workbook is listed in the export README so
     the firm can confirm the masters exist before importing.
     """
 
@@ -367,7 +369,10 @@ def build_voucher(
         else:
             tmpl = mapping.sales_ledger if outward else mapping.purchase_ledger
             inter_tmpl = mapping.sales_ledger_interstate if outward else mapping.purchase_ledger_interstate
-            name = _name(mapping, key, inter_tmpl if (interstate and inter_tmpl) else tmpl, r)
+            if interstate and inter_tmpl:
+                name = _name(mapping, f"{key}_interstate", inter_tmpl, r)
+            else:
+                name = _name(mapping, key, tmpl, r)
         entry = LedgerEntry(name, _q(base), side("Cr"), f"{key}_ledger")
         if mapping.use_inventory:
             allocs, why = _allocations(items_by_rate.get(r, []), mapping)

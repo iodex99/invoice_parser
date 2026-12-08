@@ -109,7 +109,26 @@ export interface Company {
   ledger_mapping: Record<string, unknown>;
   settings: CompanySettings;
   archived: boolean;
+  /** Set when the company's TallyPrime masters were read; exports are then checked against them. */
+  tally_masters: TallyMastersInfo | null;
   version: number;
+}
+
+export interface TallyMastersInfo {
+  imported_at: string | null;
+  counts: Record<string, number>;
+}
+
+/** What a TallyPrime masters export suggests for a company. Save the company with `import_id` to keep the names. */
+export interface TallyMastersSuggestion {
+  import_id: string;
+  gstins: string[];
+  state_code: string | null;
+  pans: string[];
+  /** Only the ledger settings the file decided; merge into the company's settings. */
+  ledger_mapping: Record<string, unknown>;
+  notes: string[];
+  counts: Record<string, number>;
 }
 
 export interface CompanyInput {
@@ -385,6 +404,9 @@ export interface ExportSummary {
   workbooks: { name: string; vouchers: number; rows: number }[];
   warnings: string[];
   masters: Record<string, string[]>;
+  /** Masters the export needs that are not in the company's imported Tally masters (null: none imported). */
+  masters_missing?: Record<string, string[]> | null;
+  masters_checked_at?: string | null;
   excluded: { document_id: string; name: string; reasons: string[] }[];
   tally_import_verified: boolean;
 }

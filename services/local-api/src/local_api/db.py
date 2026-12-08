@@ -83,10 +83,25 @@ class Company(Base):
     state_code: Mapped[str | None] = mapped_column(String(2))
     ledger_mapping: Mapped[dict[str, Any]] = mapped_column(JSON, default=dict)
     settings: Mapped[dict[str, Any]] = mapped_column(JSON, default=dict)
+    # names of the masters in the client's TallyPrime company, from its masters export: {imported_at, counts, names}
+    tally_masters: Mapped[dict[str, Any] | None] = mapped_column(JSON)
     archived: Mapped[bool] = mapped_column(Boolean, default=False)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
     version: Mapped[int] = mapped_column(Integer, default=1)
     __mapper_args__ = {"version_id_col": version}  # noqa: RUF012 - SQLAlchemy mapper configuration
+
+
+class TallyMasterImport(Base):
+    """A TallyPrime masters file read for a company that is still being filled in; attached when it is saved.
+
+    Kept for a day at most. ``created_by`` is a plain user id (no foreign key) so it never blocks removing a user.
+    """
+
+    __tablename__ = "tally_master_imports"
+    id: Mapped[str] = mapped_column(String(32), primary_key=True, default=new_id)
+    created_by: Mapped[str] = mapped_column(String(32))
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+    data: Mapped[dict[str, Any]] = mapped_column(JSON)
 
 
 class Batch(Base):

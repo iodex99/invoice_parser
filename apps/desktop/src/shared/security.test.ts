@@ -62,6 +62,7 @@ describe('route allowlist', () => {
     ['GET', `/api/exports/${ID}/download`],
     ['GET', `/api/documents/${ID}/pages/0`],
     ['GET', `/api/documents/${ID}/file`],
+    ['POST', '/api/tally-masters'],
     // wrong method / unknown / traversal
     ['DELETE', `/api/companies/${ID}`],
     ['DELETE', `/api/users/${ID}/totp`],

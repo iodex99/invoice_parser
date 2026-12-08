@@ -99,6 +99,15 @@ All notable changes. Versions follow semantic versioning. Dates are IST.
     loopback; `enable-phone-capture.ps1` turns it on and adds a local-subnet firewall rule; optional HTTPS with
     the firm's certificate; audit records for every session.
 
+### Added (company setup)
+- **Fill a company from TallyPrime:** choose the client's *All Masters* JSON export in the company form. Read on
+  the firm's server, it fills the GSTIN, state, PAN and the ledger names (sales/purchase local, interstate and
+  exempt, rate-wise names as `{rate}`/`{half}` templates, CGST/SGST/IGST, round-off, voucher types, units, and
+  party ledgers by GSTIN). Ambiguous cases are left to the user with a note. The master names are kept with the
+  company (migration `0005`), and each export lists the masters it needs that are not in the client's Tally.
+- Interstate sales/purchase ledgers can be named per rate with `sales_interstate:<rate>` overrides. A
+  `sales:<rate>` override no longer names an interstate sale when an interstate ledger is set.
+
 ### Changed
 - **Roles:** User now does all the daily work (upload, review, approve, Tally export and download, add and edit
   client companies). Users, licence, settings, backups, the audit log and deletion stay with the Firm Admin.

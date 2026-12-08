@@ -23,8 +23,16 @@ The **Dashboard** shows a getting-started checklist. Work through it top to bott
 
 1. **Add a client company** (Companies → New company): its name, GSTIN(s) and state. The GSTIN decides whether
    an invoice is a purchase or a sale for this company.
-2. **Set the Tally ledger names** (Companies → Edit → *Tally ledger names*). Use the names exactly as they exist
-   in the client's TallyPrime company. `{rate}` stands for the full GST rate and `{half}` for the CGST/SGST rate;
+   **Quickest:** in the client's TallyPrime, *Export → Masters → All Masters* with format **JSON**, then in the
+   new-company form click *Choose masters file…*. The file is read on this server and fills the GSTIN, state, PAN
+   and the Tally ledger names: sales and purchase (local, interstate, exempt), CGST/SGST/IGST, round-off,
+   voucher types, units, and each party's ledger by its GSTIN. Where the file is ambiguous (two possible sales
+   ledgers, one GSTIN on two ledgers) nothing is chosen and the form says so. Type the company name, check the
+   rest and save. The masters' names are kept with the company, and every export then marks any ledger, stock
+   item or unit it needs that the client's Tally does not have yet. Read the file again (Companies → Edit) after
+   masters are added in Tally.
+2. **Set the Tally ledger names** (Companies → Edit → *Tally ledger names*), if not filled from Tally above. Use
+   the names exactly as they exist in the client's TallyPrime company. `{rate}` stands for the full GST rate and `{half}` for the CGST/SGST rate;
    the form shows what each pattern gives at 18%. Leave a field empty to use the standard name.
 3. **Add your team** (Users → New user). Give everyone their own sign-in.
 4. **Turn on two-step sign-in** for your account (click your name, top right).

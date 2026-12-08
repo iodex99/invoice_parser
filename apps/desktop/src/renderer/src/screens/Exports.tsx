@@ -16,6 +16,10 @@ const MASTER_LABEL: Record<string, string> = {
 
 function ExportDetail({ e }: { e: ExportRecord }): ReactNode {
   const s = e.summary;
+  const missing = new Set(
+    Object.entries(s.masters_missing ?? {}).flatMap(([k, names]) => names.map((n) => `${k}\u0000${n}`)),
+  );
+  const missingCount = missing.size;
   return (
     <div className="export-detail">
       {e.file_kind === 'xlsx' ? (
@@ -39,7 +43,22 @@ function ExportDetail({ e }: { e: ExportRecord }): ReactNode {
       {Object.keys(s.masters ?? {}).length ? (
         <>
           <h3>Masters that must already exist in Tally</h3>
-          <p className="small muted">Create any missing ones in the client’s TallyPrime company before importing.</p>
+          {missingCount > 0 ? (
+            <Notice kind="warning">
+              {formatCount(missingCount)} of these are not in the TallyPrime masters read on{' '}
+              {formatDateTime(s.masters_checked_at)} (marked below). Create them in the client’s TallyPrime company,
+              or correct the company’s ledger settings and export again, before importing.
+            </Notice>
+          ) : s.masters_missing ? (
+            <p className="small muted">
+              All of them are in the TallyPrime masters read on {formatDateTime(s.masters_checked_at)}.
+            </p>
+          ) : (
+            <p className="small muted">
+              Create any missing ones in the client’s TallyPrime company before importing. Read the company’s Tally
+              masters (Companies → Edit) to have this checked for you.
+            </p>
+          )}
           <div className="grid-3">
             {Object.entries(s.masters).map(([k, names]) => (
               <div key={k}>
@@ -47,9 +66,15 @@ function ExportDetail({ e }: { e: ExportRecord }): ReactNode {
                   {MASTER_LABEL[k] ?? k} ({names.length})
                 </strong>
                 <ul className="compact-list small mono">
-                  {names.map((n) => (
-                    <li key={n}>{n}</li>
-                  ))}
+                  {names.map((n) =>
+                    missing.has(`${k}\u0000${n}`) ? (
+                      <li key={n} className="master-missing">
+                        {n} <span className="badge fs-uncertain">not in Tally</span>
+                      </li>
+                    ) : (
+                      <li key={n}>{n}</li>
+                    ),
+                  )}
                 </ul>
               </div>
             ))}

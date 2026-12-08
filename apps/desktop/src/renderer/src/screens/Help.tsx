@@ -70,6 +70,7 @@ const TERMS: [string, string][] = [
   ['Voucher type', 'Purchase, sales, debit note or credit note, decided from the company’s point of view using its GSTIN.'],
   ['Place of supply', 'The state where the supply is taxed. Same state as the supplier: CGST + SGST. Different state: IGST.'],
   ['Masters', 'Ledgers, stock items and units that must already exist in Tally before vouchers referring to them can be imported. Every export lists the ones it needs.'],
+  ['Tally masters', 'The client’s ledgers, parties, stock items and units, exported from TallyPrime (All Masters, JSON). Read in the company form to fill its details and to check exports.'],
   ['Learned rule', 'A correction remembered for one supplier GSTIN, for example a party name or an item’s HSN code. Rules can be switched off under Companies.'],
   ['Read-only mode', 'When the licence has lapsed past its grace period you can still view documents, export what is already approved, take backups, manage users and delete, but not upload, review or approve.'],
 ];

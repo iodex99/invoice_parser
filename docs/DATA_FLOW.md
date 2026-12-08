@@ -14,6 +14,7 @@
 | 8 | Page images for review | PNG renders | `data\cache\pages` (rebuildable cache) | services |
 | 9 | Approval | status, reviewer, time | database; audit log | Approve permission |
 | 10 | Tally export | one Tally workbook; exclusions, warnings and masters in the database | `data\exports\<company>\<id>.xlsx` (SHA-256 recorded) | Export permission; download audited |
+| 10a | TallyPrime masters file (company setup) | names of the client's ledgers, parties with GSTINs, stock items, units, voucher types | read in memory on the server; the suggested ledger settings in `companies.ledger_mapping`, the master names in `companies.tally_masters`; staging rows in `tally_master_imports` deleted on use or after a day | Manage Companies permission; audited with counts only |
 | 11 | Backups | database dump + documents + exports + keys + licence | `data\backups\*.zip` (manifest with per-file SHA-256) | Backup permission; Administrators |
 | 12 | Audit log | who did what, when (no document contents, no secrets) | database `audit_log`, hash-chained | View Audit permission |
 
