@@ -337,6 +337,10 @@ def run_ocr(gray: np.ndarray, engine: OcrEngine | None = None, *, detect_orienta
         return _full(engine, gray, res) if skipped else res
     if res.mean_conf >= 0.80 and len(words) >= 15:
         return res
+    if len(words) >= 15 and _reads_as_invoice(words):
+        # A blurred or faint page can read with low confidence and still be the right way up: words like
+        # "Invoice", "GSTIN" and "Total" do not come out of a page that lies upside down or on its side.
+        return _full(engine, gray, res) if skipped else res
     # Otherwise retry other quadrants only when the page reads poorly (upside-down scans, odd photos).
     best = res
     for deg in (180, 90, 270):  # upside down is the usual case
@@ -353,6 +357,38 @@ def run_ocr(gray: np.ndarray, engine: OcrEngine | None = None, *, detect_orienta
     if best is res and skipped:
         return _full(engine, gray, res)  # upright after all, just hard to read
     return best
+
+
+_INVOICE_WORDS = frozenset(
+    [
+        "invoice",
+        "gstin",
+        "gst",
+        "total",
+        "taxable",
+        "amount",
+        "qty",
+        "quantity",
+        "rate",
+        "hsn",
+        "hsn/sac",
+        "cgst",
+        "sgst",
+        "igst",
+        "buyer",
+        "seller",
+        "bill",
+        "date",
+        "description",
+        "value",
+        "tax",
+    ]
+)
+
+
+def _reads_as_invoice(words: list[Word]) -> bool:
+    found = {w.text.lower().strip(".:;,()") for w in words} & _INVOICE_WORDS
+    return len(found) >= 5
 
 
 def _full(engine: OcrEngine, gray: np.ndarray, res: OcrResult) -> OcrResult:

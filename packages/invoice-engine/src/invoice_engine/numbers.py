@@ -95,6 +95,36 @@ def parse_amount(text: str | None, *, allow_negative: bool = True) -> Decimal | 
     return value
 
 
+_OCR_ZERO = re.compile(r"(?<=\d)[OoQ]|[OoQ](?=\d)")
+_DOTTED_GROUPS = re.compile(r"(?<![\d,])(?<!\d\.)(\d{1,3}(?:\.\d{2,3})+)\.(\d{2})(?![\d.,])")
+_ODD_DECIMAL = re.compile(r"(?<=\d)[;:](?=\d{2}(?![\d.,;:]))")
+_ODD_GROUP = re.compile(r"(?<=\d)[;:](?=\d{3}[.,]\d{2}(?!\d))")
+
+
+def repair_ocr_number(text: str) -> str | None:
+    """The text of an OCR'd number cell with two common misreads undone, or None when there is nothing to undo.
+
+    * a letter O or Q touching a digit is a zero ("1Q MTR", "2O0.00");
+    * an amount with several dots had its digit-group commas read as dots ("1.450.00"): the last dot is the
+      decimal point. A single dot ("1.450") is left alone, because it may be a real decimal;
+    * a separator read as ";" or ":" (fax, blur): before the last two digits it is the decimal point
+      ("1,966:20"), before three digits and the decimals it is a digit-group comma ("91;214.00").
+
+    Every repair replaces one character with one, so positions in the text stay valid.
+
+    Only for cells already known to hold a number. The caller must mark the result uncertain."""
+    s = text
+    while True:
+        t = _OCR_ZERO.sub("0", s)
+        if t == s:
+            break
+        s = t
+    s = _ODD_DECIMAL.sub(".", s)
+    s = _ODD_GROUP.sub(",", s)
+    s = _DOTTED_GROUPS.sub(lambda m: m.group(1).replace(".", ",") + "." + m.group(2), s)
+    return s if s != text else None
+
+
 def find_amounts(text: str) -> list[tuple[Decimal, int, int]]:
     """All amount-like tokens in a line, with their character span."""
     out: list[tuple[Decimal, int, int]] = []

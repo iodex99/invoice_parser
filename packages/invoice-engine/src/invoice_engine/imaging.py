@@ -14,6 +14,9 @@ from PIL import Image, ImageOps
 
 TARGET_TEXT_HEIGHT_PX = 28  # OCR works best with x-height around 20-30 px
 MAX_SIDE = 4200
+MOTION_BLUR_MIN_PX = 6.0  # shorter blur is left to OCR: deconvolution would add ringing for little gain
+MOTION_BLUR_MAX_EDGE = 0.28  # steepest step along the motion, as a share of the contrast; sharp pages 0.3+
+MOTION_BLUR_MIN_STRENGTH = 5.0  # cepstrum dip in standard deviations; at 6 px or more, unblurred pages stay under 4
 
 
 @dataclass
@@ -303,12 +306,126 @@ def invert_light_text_regions(gray: np.ndarray) -> np.ndarray | None:
     return out
 
 
+@dataclass
+class MotionBlur:
+    length_px: float
+    angle_deg: float
+    strength: float  # how far the cepstrum dip stands out (standard deviations); larger is clearer
+
+
+def estimate_motion_blur(gray: np.ndarray, radius: int = 24) -> MotionBlur | None:
+    """Detect straight-line motion blur (a hand or a document moving during a photo) and measure it.
+
+    Blurring along a line of length L multiplies the page's spectrum by a sinc whose zeros repeat every 1/L, and
+    that shows in the cepstrum as a deep dip at distance L in the direction of the motion. A sharp page, a faded
+    or noisy one and an ordinary out-of-focus photo have no such dip, or only a shallow or short one. Returns None
+    unless the blur is long and clear enough to undo."""
+    h, w = gray.shape
+    if min(h, w) < 4 * radius:
+        return None
+    s = min(1.0, 2600 / max(h, w))  # cap the cost on very large photos; the blur length is scaled back below
+    img = cv2.resize(gray, None, fx=s, fy=s, interpolation=cv2.INTER_AREA) if s < 1 else gray
+    c = img.astype(np.float32)
+    c -= c.mean()
+    win = np.outer(np.hanning(c.shape[0]), np.hanning(c.shape[1])).astype(np.float32)
+    cep = np.fft.irfft2(np.log1p(np.abs(np.fft.rfft2(c * win))), s=c.shape)
+    r = radius
+    near = np.concatenate([cep[-r:, :], cep[: r + 1, :]], axis=0)
+    near = np.concatenate([near[:, -r:], near[:, : r + 1]], axis=1)
+    yy, xx = np.mgrid[-r : r + 1, -r : r + 1]
+    rr = np.hypot(yy, xx)
+    ring = (rr >= 3) & (rr <= r)
+    vals = near[ring]
+    i = np.unravel_index(np.argmin(np.where(ring, near, np.inf)), near.shape)
+    strength = float((vals.mean() - near[i]) / (vals.std() or 1.0))
+    length = float(rr[i]) / s
+    if length < MOTION_BLUR_MIN_PX or strength < MOTION_BLUR_MIN_STRENGTH:
+        return None
+    angle = float(np.degrees(np.arctan2(yy[i], xx[i])))
+    # Solid bars or thick rules of one width give the same dip. A page that really moved has no sharp edge along
+    # the motion: the steepest step is about the ink contrast spread over the blur length.
+    f = img.astype(np.float32)
+    along = np.abs(
+        cv2.Sobel(f, cv2.CV_32F, 1, 0, ksize=3) * np.cos(np.radians(angle))
+        + cv2.Sobel(f, cv2.CV_32F, 0, 1, ksize=3) * np.sin(np.radians(angle))
+    ) / 8
+    contrast = float(np.percentile(f, 99) - np.percentile(f, 1))
+    if float(np.percentile(along, 99.9)) >= MOTION_BLUR_MAX_EDGE * max(contrast, 1.0):
+        return None
+    return MotionBlur(length, angle, strength)
+
+
+def _line_psf(length: float, angle_deg: float, size: int) -> np.ndarray:
+    k = np.zeros((size, size), np.float32)
+    c = size // 2
+    dx = np.cos(np.radians(angle_deg)) * (length - 1) / 2
+    dy = np.sin(np.radians(angle_deg)) * (length - 1) / 2
+    p0 = (round((c - dx) * 16), round((c - dy) * 16))
+    p1 = (round((c + dx) * 16), round((c + dy) * 16))
+    cv2.line(k, p0, p1, 1.0, 1, cv2.LINE_AA, 4)  # sub-pixel end points (4 fractional bits)
+    return k / k.sum()
+
+
+def remove_motion_blur(gray: np.ndarray, blur: MotionBlur, noise_to_signal: float = 0.02) -> np.ndarray:
+    """Wiener deconvolution with a straight-line blur kernel. The kernel is centred, so nothing moves on the page
+    and evidence boxes need no extra mapping."""
+    g = gray.astype(np.float32) / 255.0
+    h, w = g.shape
+    size = int(np.ceil(blur.length_px)) * 2 + 3
+    pad = size
+    gp = cv2.copyMakeBorder(g, pad, pad, pad, pad, cv2.BORDER_REPLICATE)
+    kp = np.zeros(gp.shape, np.float32)
+    kp[:size, :size] = _line_psf(blur.length_px, blur.angle_deg, size)
+    kp = np.roll(kp, (-(size // 2), -(size // 2)), axis=(0, 1))
+    kf = np.fft.rfft2(kp)
+    # (1 + k) keeps the page's overall brightness: the kernel sums to 1, so the plain filter's gain at zero
+    # frequency is 1 / (1 + k) and would grey the paper
+    gain = np.conj(kf) * (1 + noise_to_signal) / (np.abs(kf) ** 2 + noise_to_signal)
+    out = np.fft.irfft2(np.fft.rfft2(gp) * gain, s=gp.shape)
+    return np.asarray(np.clip(out[pad : pad + h, pad : pad + w] * 255, 0, 255).astype(np.uint8))
+
+
+def is_bilevel(gray: np.ndarray) -> bool:
+    """A fax or a black-and-white scan: almost every pixel is pure black or pure white."""
+    return float(np.mean((gray < 16) | (gray > 239))) >= 0.99
+
+
+def despeckle(gray: np.ndarray, text_height_px: float) -> tuple[np.ndarray, int]:
+    """Remove isolated specks from a black-and-white page: black dots on the paper and white holes in strokes.
+
+    Fax lines and black-and-white scanners leave single-pixel noise. Upscaled, a speck between two words reads
+    as "." or "-" and a speck beside a comma turns it into ";". A component counts as a speck only when it is
+    far smaller than any printed mark: a full stop or decimal point is several times larger. Returns the
+    cleaned page and the number of specks removed."""
+    limit = max(2, round(text_height_px * text_height_px / 128)) if text_height_px > 0 else 2
+    out = gray.copy()
+    removed = 0
+    for ink, fill in ((gray < 128, 255), (gray >= 128, 0)):
+        _, lab, stats, _ = cv2.connectedComponentsWithStats(ink.astype(np.uint8), connectivity=8)
+        small = np.flatnonzero(stats[:, cv2.CC_STAT_AREA] <= limit)
+        small = small[small > 0]
+        if small.size:
+            out[np.isin(lab, small)] = fill
+            removed += int(small.size)
+    return out, removed
+
+
 def prepare(img: Image.Image | np.ndarray, *, source_is_photo: bool = False) -> Prepared:
     gray = to_gray(img)
     q = assess(gray)
     steps: list[str] = ["grayscale"]
     scale = 1.0
     transform = np.eye(3)
+
+    if is_bilevel(gray):
+        gray, specks = despeckle(gray, q.text_height_px)
+        if specks:
+            steps.append(f"despeckle({specks})")
+    else:
+        motion = estimate_motion_blur(gray)
+        if motion is not None:  # undone first: it happened when the picture was taken, before any later warp
+            gray = remove_motion_blur(gray, motion)
+            steps.append(f"motion_deblur({motion.length_px:.1f}px,{motion.angle_deg:.0f}deg)")
 
     if source_is_photo and q.document_quad is not None:
         src = _order_quad(q.document_quad)

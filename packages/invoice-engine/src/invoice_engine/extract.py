@@ -234,7 +234,7 @@ def _is_inv_no(v: str) -> bool:
 # ------------------------------------------------------------------------------------------ parties
 _BUYER_LABEL = re.compile(
     r"(?i)\b(bill(?:ed)?[\s:.]*to|buyer(?:'s)?(?!'?s?\s*(?:order|ref|p\.?\s?o\b|purchase))"
-    r"(?:\s*[(\[]?\s*[bs]ill(?:ed)?\s*to\s*[)\]]?)?|sold\s*to|customer(?:\s+name)?|"
+    r"(?:\s*[(\[]?\s*[bs]il+(?:ed)?\s*to\s*[)\]]?)?|sold\s*to|customer(?:\s+name)?|"
     r"details\s+of\s+(?:receiver|recipient|buyer)|recipient|invoice\s+to|m/s\.?)(?![A-Za-z])"
 )
 _SHIP_LABEL = re.compile(
@@ -386,7 +386,7 @@ def _clean_name(s: str) -> str:
 
 
 _LABEL_PREFIX = re.compile(
-    r"(?i)^[(\[]?\s*(m/s\.?|messrs\.?|name\s*[:\-]?|[bs]ill(?:ed)?[\s:.]*to|ship(?:ped)?\s*to|buyer|consignee|"
+    r"(?i)^[(\[]?\s*(m/s\.?|messrs\.?|name\s*[:\-]?|[bs]il+(?:ed)?[\s:.]*to|ship(?:ped)?\s*to|buyer|consignee|"
     r"sold\s*by|sel+er|supplier|customer\s+name|details\s+of\s+\w+|from|billed\s*by|vendor)(?![A-Za-z])"
     r"\s*[)\]'`]?\s*[:\-]?\s*"  # also a label fragment left in brackets: "(Ship to)", "Bill to)"
 )
@@ -596,7 +596,7 @@ _TOTAL_RULES: list[tuple[str, re.Pattern[str]]] = [
     ("total_discount", re.compile(r"(?i)\b((?:less\s*:?\s*)?(?:trade\s+|cash\s+)?discount)\b")),
     ("cgst", re.compile(r"(?i)\b(c\.?\s?gst|central\s+(?:gst|tax))\b")),
     ("sgst", re.compile(r"(?i)\b(s\.?\s?gst|state\s+(?:gst|tax))\b")),
-    ("utgst", re.compile(r"(?i)\b(ut\.?\s?gst)\b")),
+    ("utgst", re.compile(r"(?i)\b(ut?\.?\s?gst)\b")),  # UTGST is also printed "UGST"
     ("igst", re.compile(r"(?i)\b(i\.?\s?gst|integrated\s+(?:gst|tax))\b")),
     ("cess", re.compile(r"(?i)\b((?:gst\s+)?cess)\b")),
     (
@@ -657,6 +657,10 @@ def extract_totals(doc: Doc, after_line: int) -> Totals:
             current: Field[Decimal] = getattr(totals, name)
             # "Total" rows of the item table repeat column sums; only accept lines where label is a cell start
             amounts = list(numbers.find_amounts(text[m.end() :]))
+            repaired = None
+            if not amounts and line.words and line.words[0].source == "ocr":
+                repaired = numbers.repair_ocr_number(text[m.end() :])
+                amounts = list(numbers.find_amounts(repaired)) if repaired else []
             if not amounts:
                 continue
             # take the right-most amount on the line (the value column)
@@ -680,6 +684,10 @@ def extract_totals(doc: Doc, after_line: int) -> Totals:
                 continue
             hit = doc.hit(line, li, f"total:{name}", s, e, text[s:e])
             setattr(totals, name, _field(val, hit))
+            if repaired is not None:  # same length as the text, so the span still points at what OCR read
+                f = getattr(totals, name)
+                f.status = FieldStatus.UNCERTAIN
+                f.messages.append(f"OCR read '{text[s:e]}'; taken as {val}. Check it against the page.")
             break  # one total per line
         wm = _AMOUNT_WORDS.search(text)
         if wm and totals.amount_in_words.value is None:

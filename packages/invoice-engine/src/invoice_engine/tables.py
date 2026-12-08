@@ -256,19 +256,16 @@ def _num_field(ws: list[Word] | None, page: int, source: str, *, percent: bool =
     if not ws:
         return Field()
     text = _cell_text(ws)
-    if percent:
-        val = numbers.parse_percent(text) or numbers.parse_amount(text.replace("%", ""))
-    else:
-        val = numbers.parse_amount(text)
-        if val is None:
-            amts = numbers.find_amounts(text)
-            val = amts[-1][0] if amts else None
+    val = _read_number(text, percent=percent)
+    repaired = numbers.repair_ocr_number(text) if val is None and source == "ocr" else None
+    if repaired is not None:
+        val = _read_number(repaired, percent=percent)
     if val is None:
         f: Field[Decimal] = Field(raw=text, status=FieldStatus.INVALID)
         f.messages.append(f"Could not read a number from '{text}'")
         return f
     conf = min(w.conf for w in ws)
-    return Field.found(
+    out = Field.found(
         val,
         text,
         Method.OCR if source == "ocr" else Method.PDF_TEXT,
@@ -276,8 +273,21 @@ def _num_field(ws: list[Word] | None, page: int, source: str, *, percent: bool =
         bbox=_cell_box(ws),
         confidence=conf,
         rule="table_cell",
-        status=FieldStatus.UNCERTAIN if source == "ocr" and conf < 0.8 else FieldStatus.OK,
+        status=FieldStatus.UNCERTAIN if (source == "ocr" and conf < 0.8) or repaired is not None else FieldStatus.OK,
     )
+    if repaired is not None:
+        out.messages.append(f"OCR read '{text}'; taken as {val}. Check it against the page.")
+    return out
+
+
+def _read_number(text: str, *, percent: bool = False) -> Decimal | None:
+    if percent:
+        return numbers.parse_percent(text) or numbers.parse_amount(text.replace("%", ""))
+    val = numbers.parse_amount(text)
+    if val is None:
+        amts = numbers.find_amounts(text)
+        val = amts[-1][0] if amts else None
+    return val
 
 
 def _str_field(ws: list[Word] | None, page: int, source: str) -> Field[str]:
@@ -305,6 +315,10 @@ def _row_has_numbers(cells: dict[str, list[Word]]) -> bool:
     return False
 
 
+# OCR reads a small "l" as a capital "I" inside a word ("PaneI", "DoubIe"). A capital I after two small letters
+# of the same word is not how a word is spelt.
+_CAPITAL_I_FOR_L = re.compile(r"(?<=[a-z]{2})I(?=[a-z]|(?![A-Za-z0-9]))")
+_HSN_THEN_QTY = re.compile(r"^(\d{4,8})\s+(\d\S*(?:\s+[A-Za-z.]{1,8})?)\s*$")
 _QTY_UOM = re.compile(r"^\s*([\d,]+(?:\.\d+)?)\s*([A-Za-z.]{1,8})?\s*$")
 
 
@@ -318,6 +332,13 @@ def _build_item(index: int, cells: dict[str, list[Word]], page: int, source: str
         if m and int(m.group(1)) == index:
             item.description.value = m.group(2)
             item.description.messages.append("Leading serial number removed from the description.")
+    if item.description.value and source == "ocr":
+        fixed = _CAPITAL_I_FOR_L.sub("l", item.description.value)
+        if fixed != item.description.value:
+            item.description.messages.append(f"OCR read '{item.description.value}'; taken as '{fixed}'.")
+            item.description.value = fixed
+            if item.description.status == FieldStatus.OK:
+                item.description.status = FieldStatus.UNCERTAIN
     item.hsn_sac = _str_field(cells.get("hsn"), page, source)
     if item.hsn_sac.value:
         hs = re.search(r"\d{4,8}", item.hsn_sac.value)
@@ -328,8 +349,27 @@ def _build_item(index: int, cells: dict[str, list[Word]], page: int, source: str
             item.hsn_sac.messages.append("HSN/SAC should be 4 to 8 digits")
     q = cells.get("quantity")
     if q:
-        m = _QTY_UOM.match(_cell_text(q))
+        qtext = _cell_text(q)
+        lead = _HSN_THEN_QTY.match(qtext) if not item.hsn_sac.value else None
+        if lead:
+            # OCR read the HSN code and the quantity as one word ("85362010 12NOS") that ends in this column
+            item.hsn_sac = Field.found(
+                lead.group(1),
+                qtext,
+                Method.OCR if source == "ocr" else Method.PDF_TEXT,
+                page=page,
+                bbox=_cell_box(q),
+                confidence=min(w.conf for w in q),
+                rule="hsn_before_quantity",
+                status=FieldStatus.UNCERTAIN if source == "ocr" else FieldStatus.OK,
+            )
+            qtext = lead.group(2)
+        m = _QTY_UOM.match(qtext)
         item.quantity = _num_field(q, page, source)
+        qfixed = numbers.repair_ocr_number(qtext) if source == "ocr" and m is None else None
+        if qfixed is not None and (m := _QTY_UOM.match(qfixed)):
+            item.quantity.status = FieldStatus.UNCERTAIN
+            item.quantity.messages = [f"OCR read '{qtext}'; taken as {qfixed}. Check it against the page."]
         if m:
             item.quantity.value = numbers.parse_amount(m.group(1))
             if item.quantity.value is not None and item.quantity.status == FieldStatus.INVALID:

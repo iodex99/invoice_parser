@@ -179,6 +179,24 @@ def validate_invoice(inv: ExtractedInvoice, cfg: ValidationConfig | None = None,
             )
         )
 
+    # UTGST is charged only with CGST, inside one union territory. An invoice between two states whose only tax
+    # head OCR read as "UGST"/"UTGST" had "IGST" misread; the amount is kept and moved, never changed.
+    ut, sup_code = inv.totals.utgst, inv.supplier.state_code.effective
+    pos_code = d.place_of_supply_code.effective or inv.buyer.state_code.effective
+    if (
+        ut.effective is not None
+        and ut.evidence is not None
+        and ut.evidence.method == Method.OCR
+        and all(getattr(inv.totals, n).effective is None for n in ("cgst", "sgst", "igst"))
+        and sup_code
+        and pos_code
+        and sup_code != pos_code
+    ):
+        moved = ut.model_copy(deep=True)
+        moved.status = FieldStatus.UNCERTAIN
+        moved.messages.append("Read as UGST, but UTGST is never charged between two states: taken as IGST.")
+        inv.totals.igst, inv.totals.utgst = moved, Field()
+
     # ------------------------------------------------------------------ line arithmetic
     line_taxable_sum = ZERO
     line_cgst = line_sgst = line_igst = line_cess = ZERO
@@ -196,6 +214,12 @@ def validate_invoice(inv: ExtractedInvoice, cfg: ValidationConfig | None = None,
                 it.taxable_value = _derive(
                     it.taxable_value, (gross - disc).quantize(Decimal("0.01")), "qty x rate - discount"
                 )
+                if it.taxable_value.is_derived and _read_by_ocr(it):
+                    # the amount column was unreadable; a misread quantity or rate gives a plausible wrong amount
+                    it.taxable_value.status = FieldStatus.UNCERTAIN
+                    it.taxable_value.messages.append(
+                        "Quantity and rate were read by OCR; check the amount on the page."
+                    )
                 tv = it.taxable_value.effective
             elif not _close(gross - disc, tv, cfg.line_tolerance) and not _close(gross, tv, cfg.line_tolerance):
                 # a discount percentage column is common: accept qty x rate x (1 - disc%) when it fits
