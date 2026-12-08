@@ -345,10 +345,13 @@ def estimate_motion_blur(gray: np.ndarray, radius: int = 24) -> MotionBlur | Non
     # Solid bars or thick rules of one width give the same dip. A page that really moved has no sharp edge along
     # the motion: the steepest step is about the ink contrast spread over the blur length.
     f = img.astype(np.float32)
-    along = np.abs(
-        cv2.Sobel(f, cv2.CV_32F, 1, 0, ksize=3) * np.cos(np.radians(angle))
-        + cv2.Sobel(f, cv2.CV_32F, 0, 1, ksize=3) * np.sin(np.radians(angle))
-    ) / 8
+    along = (
+        np.abs(
+            cv2.Sobel(f, cv2.CV_32F, 1, 0, ksize=3) * np.cos(np.radians(angle))
+            + cv2.Sobel(f, cv2.CV_32F, 0, 1, ksize=3) * np.sin(np.radians(angle))
+        )
+        / 8
+    )
     contrast = float(np.percentile(f, 99) - np.percentile(f, 1))
     if float(np.percentile(along, 99.9)) >= MOTION_BLUR_MAX_EDGE * max(contrast, 1.0):
         return None

@@ -129,7 +129,7 @@ All notable changes. Versions follow semantic versioning. Dates are IST.
     "Amount" and lost every rate.
 - **Wrong values marked OK on faxed, faded and crumpled scans** (found by the damage scoring):
   - an amount whose separator OCR read as ";" or ":" was cut to its tail ("91;214.00" became a grand total of
-    214.00). Such a number is now left for review;
+    214.00). Such a number is now read whole and marked uncertain, with what OCR read kept as evidence;
   - the taxable value was computed from misread lines although the printed sub-total disagreed. When they
     disagree nothing is computed and the mismatch is reported;
   - a credit note whose own number label ("Note #") was not recognised took the original invoice's number and
@@ -139,6 +139,21 @@ All notable changes. Versions follow semantic versioning. Dates are IST.
     was marked OK. A sum of lines read by OCR is now uncertain;
   - a name whose company suffix OCR glued to the word before it ("Delta RetailLLP") is marked uncertain, and
     "Seler" (the Seller label missing a letter) is no longer taken as the supplier's name.
+- **Faxes and motion-blurred photos:**
+  - black-and-white pages (fax, black-and-white scanners) are cleaned of single-pixel specks before OCR. A speck
+    between two words read as "." ("MCB.32A") and a speck beside a comma turned it into ";";
+  - straight-line motion blur (a hand or the page moving during a photo) is detected from the image, measured
+    and removed before OCR. A page with sharp edges along the measured direction is left alone;
+  - OCR'd amounts and quantities with a letter for a zero ("1Q MTR"), commas read as dots ("1.450.00") or an
+    odd separator ("1,966:20") are read and always marked uncertain, with what OCR read kept as evidence;
+  - "PaneI" is read as "Panel" (uncertain); an HSN code glued to the quantity is split off; an item amount
+    computed from an OCR'd quantity and rate is uncertain;
+  - "UGST" as the only tax head on an invoice between two states is taken as IGST (uncertain): UTGST is only
+    charged with CGST, inside one union territory. "Bil to" is a buyer label;
+  - a low-confidence page that already reads as an invoice is no longer tried in every rotation; a blurred page
+    took up to five minutes;
+  - an OCR'd supplier or buyer name is marked OK only when the GSTIN printed with it reads as valid: a cleaner
+    fax read "Kaveri Electricais Pvt Ltd" confidently, with nothing on the page to confirm it.
 - **Invoice layouts:** HSN tax summaries and "Output CGST" rows are no longer read as items; "Buyer's Order No."
   is not a buyer label; an address is never taken as a name; the supplier name falls back to the letterhead
   (uncertain unless its GSTIN is printed beneath); a bare "Total" counts as the grand total only when the
@@ -163,6 +178,20 @@ All notable changes. Versions follow semantic versioning. Dates are IST.
   minimum; one TOTP code cannot start two sessions; signed Razorpay events that are not handled are
   acknowledged, so retries cannot disable the webhook; the pay page does not offer "Pay" again for an authorised
   payment.
+- **Control plane (found by browsing every page with demo data):**
+  - a role without a page's permission got an HTTP 500 error page; it now gets a 403 page in the normal layout;
+  - an issued tax invoice changed when the firm edited its billing address. Invoices now store the buyer's
+    address and Off Manual's supplier details when issued (`SUPPLIER_ADDRESS` is new); existing invoices are
+    backfilled with the firm's current address;
+  - a paid seat increase or plan change left a scheduled seat decrease in place, so the next renewal dropped
+    below what had just been bought. It is now cancelled, with an audit record;
+  - the renewal quote for a lapsed subscription named a start date that payment would not use;
+  - the start-subscription form defaulted to a plan and seat count it then refused;
+  - date-times showed as "6 Dec 2026, 11:00 am" and quote text used ISO dates; both are DD-MM-YYYY (IST);
+  - a failed sign-in cleared the email;
+  - button labels spilled out of their buttons, totals rows looked like headers, keys and invoice numbers broke
+    over several lines, the audit log was wider than the screen, and phones lost the navigation and Sign out;
+  - the pay page shows the GST breakdown and says when Razorpay's checkout cannot load.
 
 ### Known gaps
 - Tesseract is not benchmarked.

@@ -219,6 +219,20 @@ def _flag_glued_suffix(f: Field[str]) -> None:
         f.messages.append("OCR may have lost a space in this name; check it against the page.")
 
 
+def _flag_unconfirmed_name(p: Party) -> None:
+    """Mark, never change, an OCR'd party name when the GSTIN printed with it could not be read.
+
+    A valid GSTIN (its checksum) shows that OCR read the party's block cleanly. Without one, nothing on the page
+    confirms a confident misreading such as "Electricais" for "Electricals"."""
+    f, ev = p.legal_name, p.legal_name.evidence
+    if not (f.value and ev and ev.method == Method.OCR and f.status == FieldStatus.OK):
+        return
+    if p.gstin.value and gstin.validate(p.gstin.value).valid:
+        return
+    f.status = FieldStatus.UNCERTAIN
+    f.messages.append("The GSTIN printed with this name could not be read, so nothing confirms the name.")
+
+
 def _flag_slash_misread(f: Field[str]) -> None:
     """Mark, never change, an OCR'd number where a letter sits in the usual place of a "/"."""
     ev = f.evidence
@@ -814,6 +828,8 @@ def extract_document(pages: list[PageText]) -> ExtractedInvoice:
     _assign_unplaced_gstins(doc, inv, blocks, gst_hits)
     for p in (inv.supplier, inv.buyer, inv.consignee):
         _flag_glued_suffix(p.legal_name)
+    for p in (inv.supplier, inv.buyer):
+        _flag_unconfirmed_name(p)
 
     # line items and totals
     items, table_end, tax_summary = extract_line_items(doc)

@@ -8,11 +8,12 @@ from decimal import Decimal
 import cv2
 import numpy as np
 import pytest
+from invoice_engine.extract import extract_document
 from invoice_engine.imaging import despeckle, is_bilevel, prepare
 from invoice_engine.models import ExtractedInvoice, Field, FieldStatus, LineItem, Method
 from invoice_engine.numbers import repair_ocr_number
 from invoice_engine.tables import _build_item
-from invoice_engine.text import Word
+from invoice_engine.text import PageText, Word
 from invoice_engine.validate import validate_invoice
 
 
@@ -129,3 +130,29 @@ def test_an_amount_computed_from_an_ocr_quantity_and_rate_is_uncertain() -> None
     inv2 = ExtractedInvoice(items=[pdf])
     validate_invoice(inv2)
     assert inv2.items[0].taxable_value.status == FieldStatus.OK
+
+
+def _ocr_page(*rows: list[tuple[str, float]]) -> PageText:
+    words = []
+    for r, cells in enumerate(rows):
+        y = 0.05 + r * 0.02
+        for text, x in cells:
+            for k, part in enumerate(text.split()):
+                x0 = x + k * 0.05
+                words.append(Word(part, x0, y, x0 + 0.045, y + 0.012, 0.97, "ocr"))
+    return PageText(index=0, width_pt=595, height_pt=842, words=words, source="ocr")
+
+
+@pytest.mark.parametrize(
+    ("gstin_line", "status"), [("GSTIN: 27AAKFS4821M1ZQ", "ok"), ("CSTIN: 20AAKFS4821M1ZQ", "uncertain")]
+)
+def test_an_ocr_supplier_name_is_ok_only_when_its_gstin_reads_valid(gstin_line: str, status: str) -> None:
+    page = _ocr_page(
+        [("TAX INVOICE", 0.4)],
+        [("Seller", 0.05)],
+        [("Kaveri Electricais Pvt Ltd", 0.05), ("Invoice No. KAV/25-26/0054", 0.6)],
+        [(gstin_line, 0.05)],
+    )
+    inv = extract_document([page])
+    assert inv.supplier.legal_name.value == "Kaveri Electricais Pvt Ltd"
+    assert inv.supplier.legal_name.status.value == status
