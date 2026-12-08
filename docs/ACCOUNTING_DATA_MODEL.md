@@ -78,7 +78,8 @@ Rules:
 ## 4. Ledger mapping (per company)
 
 `LedgerMapping` holds the client's own Tally ledger names. Templates use `{rate}` (18) and `{half}` (9).
-Explicit overrides (`"sales:18": "Local Sales 18%"`), party ledgers by GSTIN or name, stock-item names by
+Explicit overrides (`"sales:18": "Local Sales 18%"`; inter-state sales and purchases use `sales_interstate:18` and
+`purchase_interstate:18` when an inter-state ledger is set), party ledgers by GSTIN or name, stock-item names by
 description, unit aliases (`NOS → Nos`), voucher type names and the narration template are all configurable.
 The export lists every voucher type, ledger, stock item and unit it uses under **Masters required**, because Tally
 imports vouchers only when those masters already exist with exactly those names.

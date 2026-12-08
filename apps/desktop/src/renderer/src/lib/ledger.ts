@@ -91,7 +91,7 @@ export const PAIR_LISTS: PairList[] = [
   {
     key: 'overrides',
     label: 'Ledger for one rate',
-    hint: 'Overrides a name pattern above for one GST rate (in-state and inter-state alike). Keys: sales:18, purchase:5, output_igst:12, input_cgst:18 — always the full rate.',
+    hint: 'Overrides a name pattern above for one GST rate. Keys: sales:18, purchase:5, output_igst:12, input_cgst:18 — always the full rate. When an inter-state ledger is set, inter-state invoices use sales_interstate:18 and purchase_interstate:18 instead.',
     example: 'sales:18 = Local Sales 18%',
   },
   {
