@@ -75,10 +75,10 @@ python tests/synthetic-invoices/degrade.py SRC2 OUT2 --limit 6 --evaluate --json
     --kinds clean_scan,coffee_stain,water_damage,crumpled,phone_photo,phone_photo_glare,faded_thermal,stamp_signature,fax,low_resolution,skewed,worst_case
 ```
 
-The damage seed is the default (31). Engine: commit `94a4d32`; each kind was read in a fresh process. Machine
-as above (Intel Core i3-1115G4, CPU only). Other work shared the CPU for the first half of the run (clean scan
-to upside down), which roughly doubled those times, so treat the seconds as pessimistic and not comparable
-between rows.
+The damage seed is the default (31). Engine: commit `222d3ba` (the tables below; the previous run, on `94a4d32`,
+is quoted where it differs); each kind was read in a fresh process. Machine as above (Intel Core i3-1115G4, CPU
+only). Other work (test suites, a browser) shared the CPU during parts of the run, which inflated some times
+(fax, sideways, upside down, motion blur), so treat the seconds as pessimistic and not comparable between rows.
 
 How to read the columns:
 
@@ -99,51 +99,54 @@ almost every scan goes to review.
 
 | Damage | Files | Header fields | Line items | Missing | Wrong | Wrong but marked OK | Auto-ready with a wrong value | Auto-ready / review / blocked | s per file |
 |---|---|---|---|---|---|---|---|---|---|
-| clean scan | 10 | 100.0% | 100.0% | 0 | 0 | 0 | 0 | 0 / 10 / 0 | 16.564 |
-| photocopy | 10 | 96.2% | 82.1% | 0 | 11 | 0 | 0 | 0 / 9 / 1 | 15.536 |
-| carbon copy | 10 | 96.9% | 89.3% | 0 | 8 | 0 | 0 | 0 / 9 / 1 | 13.888 |
-| faded thermal | 10 | 98.8% | 96.4% | 0 | 3 | 0 | 0 | 0 / 10 / 0 | 17.331 |
-| fax | 10 | 93.1% | 89.3% | 3 | 11 | 0 | 0 | 2 / 6 / 2 | 12.834 |
-| low resolution | 10 | 97.5% | 78.6% | 0 | 10 | 0 | 0 | 0 / 10 / 0 | 16.328 |
-| heavy jpeg | 10 | 93.1% | 46.4% | 3 | 23 | 0 | 0 | 0 / 8 / 2 | 19.074 |
-| skewed | 10 | 98.1% | 71.4% | 3 | 8 | 0 | 0 | 0 / 8 / 2 | 20.67 |
-| sideways | 10 | 98.8% | 96.4% | 0 | 3 | 0 | 0 | 0 / 10 / 0 | 64.551 |
-| upside down | 10 | 98.1% | 96.4% | 0 | 4 | 0 | 0 | 0 / 10 / 0 | 58.164 |
-| phone photo | 10 | 98.8% | 100.0% | 0 | 2 | 0 | 0 | 0 / 10 / 0 | 17.204 |
-| phone photo glare | 10 | 98.8% | 96.4% | 0 | 3 | 0 | 0 | 0 / 10 / 0 | 18.031 |
-| hand shadow | 10 | 97.5% | 100.0% | 0 | 4 | 0 | 0 | 0 / 10 / 0 | 11.338 |
-| motion blur | 10 | 67.5% | 17.9% | 19 | 47 | 0 | 0 | 0 / 3 / 7 | 12.665 |
-| crumpled | 10 | 98.8% | 100.0% | 0 | 2 | 0 | 0 | 0 / 10 / 0 | 16.645 |
-| fold crease | 10 | 98.8% | 92.9% | 0 | 4 | 0 | 0 | 0 / 10 / 0 | 10.08 |
-| coffee stain | 10 | 98.1% | 100.0% | 0 | 3 | 0 | 0 | 0 / 10 / 0 | 9.745 |
-| water damage | 10 | 97.5% | 92.9% | 0 | 6 | 0 | 0 | 0 / 10 / 0 | 10.345 |
-| ink smudge | 10 | 98.8% | 96.4% | 0 | 3 | 0 | 0 | 0 / 10 / 0 | 10.178 |
-| stamp signature | 10 | 98.1% | 100.0% | 2 | 1 | 0 | 0 | 0 / 8 / 2 | 12.22 |
-| handwritten marks | 10 | 96.2% | 82.1% | 1 | 10 | 0 | 0 | 0 / 10 / 0 | 11.11 |
-| watermark | 10 | 97.5% | 96.4% | 0 | 5 | 0 | 0 | 0 / 10 / 0 | 10.47 |
-| punched torn | 10 | 97.5% | 100.0% | 0 | 4 | 0 | 0 | 0 / 10 / 0 | 10.39 |
-| worst case | 10 | 94.4% | 57.1% | 5 | 16 | 0 | 0 | 0 / 7 / 3 | 11.228 |
+| clean scan | 10 | 100.0% | 100.0% | 0 | 0 | 0 | 0 | 0 / 10 / 0 | 18.708 |
+| photocopy | 10 | 96.2% | 82.1% | 0 | 11 | 0 | 0 | 0 / 9 / 1 | 16.601 |
+| carbon copy | 10 | 96.9% | 89.3% | 0 | 8 | 0 | 0 | 0 / 9 / 1 | 15.443 |
+| faded thermal | 10 | 98.8% | 96.4% | 0 | 3 | 0 | 0 | 0 / 10 / 0 | 13.983 |
+| fax | 10 | 93.1% | 89.3% | 3 | 11 | 0 | 0 | 2 / 6 / 2 | 39.043 |
+| low resolution | 10 | 97.5% | 78.6% | 0 | 10 | 0 | 0 | 0 / 10 / 0 | 9.531 |
+| heavy jpeg | 10 | 98.1% | 89.3% | 0 | 6 | 0 | 0 | 0 / 9 / 1 | 9.241 |
+| skewed | 10 | 100.0% | 100.0% | 0 | 0 | 0 | 0 | 0 / 10 / 0 | 10.88 |
+| sideways | 10 | 98.8% | 96.4% | 0 | 3 | 0 | 0 | 0 / 10 / 0 | 33.446 |
+| upside down | 10 | 98.1% | 96.4% | 0 | 4 | 0 | 0 | 0 / 10 / 0 | 26.665 |
+| phone photo | 10 | 98.8% | 100.0% | 0 | 2 | 0 | 0 | 0 / 10 / 0 | 10.783 |
+| phone photo glare | 10 | 98.8% | 96.4% | 0 | 3 | 0 | 0 | 0 / 10 / 0 | 11.146 |
+| hand shadow | 10 | 97.5% | 100.0% | 0 | 4 | 0 | 0 | 0 / 10 / 0 | 10.155 |
+| motion blur | 10 | 67.5% | 17.9% | 19 | 47 | 0 | 0 | 0 / 3 / 7 | 52.909 |
+| crumpled | 10 | 98.8% | 100.0% | 0 | 2 | 0 | 0 | 0 / 10 / 0 | 10.188 |
+| fold crease | 10 | 98.8% | 92.9% | 0 | 4 | 0 | 0 | 0 / 10 / 0 | 10.714 |
+| coffee stain | 10 | 98.1% | 100.0% | 0 | 3 | 0 | 0 | 0 / 10 / 0 | 10.391 |
+| water damage | 10 | 97.5% | 92.9% | 0 | 6 | 0 | 0 | 0 / 10 / 0 | 9.711 |
+| ink smudge | 10 | 98.8% | 96.4% | 0 | 3 | 0 | 0 | 0 / 10 / 0 | 10.364 |
+| stamp signature | 10 | 98.1% | 100.0% | 2 | 1 | 0 | 0 | 0 / 8 / 2 | 10.872 |
+| handwritten marks | 10 | 96.2% | 82.1% | 1 | 10 | 0 | 0 | 0 / 10 / 0 | 9.514 |
+| watermark | 10 | 97.5% | 96.4% | 0 | 5 | 0 | 0 | 0 / 10 / 0 | 9.673 |
+| punched torn | 10 | 97.5% | 100.0% | 0 | 4 | 0 | 0 | 0 / 10 / 0 | 9.618 |
+| worst case | 10 | 95.0% | 67.9% | 4 | 13 | 0 | 0 | 0 / 7 / 3 | 10.956 |
 
-Mean over the 24 kinds: 96.2% of header fields, 86.6% of line items (engine `5abdbcb`: 94.2% and 82.6%).
+Mean over the 24 kinds: 96.5% of header fields, 90.0% of line items (engine `94a4d32`: 96.2% and 86.6%;
+`5abdbcb`: 94.2% and 82.6%). Only three rows changed from `94a4d32`: heavy JPEG (93.1% / 46.4% before), skewed
+(98.1% / 71.4%) and worst case (94.4% / 57.1%); every other row is identical in accuracy.
 
 ### Other layouts (72 images)
 
 | Damage | Files | Header fields | Line items | Missing | Wrong | Wrong but marked OK | Auto-ready with a wrong value | Auto-ready / review / blocked | s per file |
 |---|---|---|---|---|---|---|---|---|---|
-| clean scan | 6 | 99.0% | 93.5% | 0 | 3 | 0 | 0 | 0 / 6 / 0 | 10.565 |
-| coffee stain | 6 | 100.0% | 100.0% | 0 | 0 | 0 | 0 | 0 / 6 / 0 | 10.604 |
-| crumpled | 6 | 97.9% | 93.5% | 2 | 2 | 0 | 0 | 0 / 5 / 1 | 10.427 |
-| faded thermal | 6 | 89.6% | 71.0% | 2 | 12 | 0 | 0 | 0 / 5 / 1 | 10.272 |
-| fax | 6 | 82.3% | 93.5% | 9 | 10 | 0 | 0 | 0 / 4 / 2 | 10.164 |
-| low resolution | 6 | 97.9% | 61.3% | 0 | 14 | 0 | 0 | 0 / 6 / 0 | 9.504 |
-| phone photo | 6 | 99.0% | 83.9% | 0 | 6 | 0 | 0 | 0 / 6 / 0 | 11.113 |
-| phone photo glare | 6 | 90.6% | 93.5% | 0 | 6 | 0 | 0 | 0 / 6 / 0 | 11.573 |
-| skewed | 6 | 100.0% | 93.5% | 0 | 2 | 0 | 0 | 0 / 6 / 0 | 11.847 |
-| stamp signature | 6 | 95.8% | 96.8% | 3 | 2 | 0 | 0 | 0 / 6 / 0 | 10.675 |
-| water damage | 6 | 100.0% | 80.7% | 0 | 6 | 0 | 0 | 0 / 6 / 0 | 10.585 |
-| worst case | 6 | 90.6% | 61.3% | 9 | 12 | 0 | 0 | 0 / 3 / 3 | 13.599 |
+| clean scan | 6 | 99.0% | 93.5% | 0 | 3 | 0 | 0 | 0 / 6 / 0 | 10.689 |
+| coffee stain | 6 | 100.0% | 100.0% | 0 | 0 | 0 | 0 | 0 / 6 / 0 | 11.039 |
+| crumpled | 6 | 97.9% | 93.5% | 2 | 2 | 0 | 0 | 0 / 5 / 1 | 11.291 |
+| faded thermal | 6 | 89.6% | 71.0% | 2 | 12 | 0 | 0 | 0 / 5 / 1 | 11.83 |
+| fax | 6 | 82.3% | 93.5% | 9 | 10 | 0 | 0 | 0 / 4 / 2 | 10.841 |
+| low resolution | 6 | 97.9% | 61.3% | 0 | 14 | 0 | 0 | 0 / 6 / 0 | 10.039 |
+| phone photo | 6 | 99.0% | 83.9% | 0 | 6 | 0 | 0 | 0 / 6 / 0 | 11.546 |
+| phone photo glare | 6 | 90.6% | 93.5% | 0 | 6 | 0 | 0 | 0 / 6 / 0 | 11.359 |
+| skewed | 6 | 100.0% | 93.5% | 0 | 2 | 0 | 0 | 0 / 6 / 0 | 12.559 |
+| stamp signature | 6 | 95.8% | 96.8% | 3 | 2 | 0 | 0 | 0 / 6 / 0 | 12.713 |
+| water damage | 6 | 100.0% | 80.7% | 0 | 6 | 0 | 0 | 0 / 6 / 0 | 10.752 |
+| worst case | 6 | 90.6% | 61.3% | 9 | 12 | 0 | 0 | 0 / 3 / 3 | 14.016 |
 
-Mean over the 12 kinds: 95.2% of header fields, 85.2% of line items (engine `5abdbcb`: 94.4% and 76.6%).
+Mean over the 12 kinds: 95.2% of header fields, 85.2% of line items, identical to `94a4d32` (engine `5abdbcb`:
+94.4% and 76.6%).
 
 ### What still goes wrong
 
@@ -158,9 +161,9 @@ Mean over the 12 kinds: 95.2% of header fields, 85.2% of line items (engine `5ab
   93.5% on the other layouts (72.9% and 3.2% before). Amounts whose separators a fax turned into ";" or ":",
   or whose 0 became O, are now read but marked uncertain with the raw OCR text kept. Header fields on the other
   layouts are still the lowest of any kind: names and addresses lose letters.
-* **Line items are still weak** on heavy JPEG compression (46.4%), skew (71.4% on the main set), low resolution
-  (78.6% and 61.3%) and the combined worst case (57.1% and 61.3%). These rows go to review, where each is shown
-  against the highlighted image.
+* **Line items are still weak** on low resolution (78.6% and 61.3%) and the combined worst case (67.9% and
+  61.3%), which mixes low resolution, blur, stains and skew. Heavy JPEG compression is now at 89.3% (46.4%
+  before) and skew at 100% (71.4%). These rows go to review, where each is shown against the highlighted image.
 * **Faded thermal paper on the other layouts** (89.6% header fields, 71.0% items) and **glare across the dark
   header band** of the designed invoice (90.6% header fields) lose header values that the classic layouts keep.
 * **Turned pages are slow:** a sideways or upside-down page is read again after it is turned, so it takes about
@@ -252,11 +255,27 @@ Mean over the 12 kinds: 95.2% of header fields, 85.2% of line items (engine `5ab
 30. A taxable value derived from quantity and rate on a scanned page is marked uncertain.
 
     On engine `94a4d32` both sets have no wrong value marked OK and no auto-ready invoice with a wrong value.
+31. Heavily compressed JPEG pages lost their line items (46.4%): upscaling magnified the 8x8 block artefacts
+    into specks read as full stops ("Stretch Wrap.Film"), and amounts split. Such a page is now recognised by
+    its JPEG ghost: compressing it again at its original quality changes it far less than at the qualities on
+    either side, even after a later re-save at a milder quality. It is then smoothed with an edge-preserving
+    (bilateral) filter before any warp or resize. The check fires on all 10 heavy-JPEG pages and on none of
+    the 230 other pages of the main set; it costs about 0.1-0.7 s per page. Line items 46.4% -> 89.3%,
+    header fields 93.1% -> 98.1%, wrong values 23 -> 6.
+32. On skewed pages the first item row, once deskewed, sat as close under the table header as a "Rate / Amount"
+    sub-header, with its two tax amounts inside the CGST column; it was taken for the sub-header and lost.
+    Only rows of titles now count as a sub-header, never rows with figures. "SI" (OCR for "Sl") is recognised as
+    the serial-number title. Skewed: line items 71.4% -> 100%, header fields 98.1% -> 100%.
+
+    On engine `222d3ba` both sets still have no wrong value marked OK and no auto-ready invoice with a wrong
+    value.
 
 ## Next
 
 * A real-invoice benchmark on firm-provided, anonymised samples (scans, phone photos, thermal receipts). The
   damaged-image results above are simulated and say nothing certain about real damage.
-* Motion-blurred photos (curved shake, defocus) and heavy JPEG line items, the weakest cases above.
+* Motion-blurred photos (curved shake, defocus), the weakest case above, and low-resolution line items.
+* Photos from real phones through phone capture (`docs/PHONE_CAPTURE.md`), to check the photo advice
+  thresholds, which are calibrated on simulated damage only.
 * Tesseract comparison on the same set, once installed on a test machine.
 * Timing on the recommended server specification (8+ cores) instead of a 2-core laptop.
