@@ -1,0 +1,62 @@
+"""Freight, packing and other charges carry GST at the rate of the goods they go with. The printed tax total then
+exceeds the sum of the line taxes by exactly that tax, which is not a misread. Synthetic values only."""
+
+from __future__ import annotations
+
+from decimal import Decimal
+
+from invoice_engine.models import ExtractedInvoice, Field, LineItem, Method
+from invoice_engine.validate import validate_invoice
+
+
+def _f(v: str) -> Field[Decimal]:
+    return Field.found(Decimal(v), v, Method.PDF_TEXT)
+
+
+def _line(i: int, taxable: str, rate: str, *, igst: str | None = None, cgst: str | None = None) -> LineItem:
+    it = LineItem(index=i)
+    it.quantity = _f("1")
+    it.rate = _f(taxable)
+    it.taxable_value = _f(taxable)
+    it.gst_rate = _f(rate)
+    if igst is not None:
+        it.igst = _f(igst)
+    if cgst is not None:
+        it.cgst = _f(cgst)
+        it.sgst = _f(cgst)
+    return it
+
+
+def _codes(inv: ExtractedInvoice) -> set[str]:
+    return {i.code for i in inv.issues}
+
+
+def test_igst_on_freight_is_not_a_line_sum_mismatch() -> None:
+    inv = ExtractedInvoice(items=[_line(1, "1000.00", "18", igst="180.00")])
+    t = inv.totals
+    t.taxable_amount, t.freight, t.igst, t.grand_total = _f("1000.00"), _f("250.00"), _f("225.00"), _f("1475.00")
+    validate_invoice(inv)
+    assert "igst_sum_mismatch" not in _codes(inv)
+
+
+def test_cgst_and_sgst_on_freight_are_not_line_sum_mismatches() -> None:
+    inv = ExtractedInvoice(items=[_line(1, "1000.00", "12", cgst="60.00"), _line(2, "2000.00", "18", cgst="180.00")])
+    t = inv.totals
+    t.taxable_amount, t.freight = _f("3000.00"), _f("500.00")
+    t.cgst, t.sgst, t.grand_total = _f("285.00"), _f("285.00"), _f("4070.00")  # freight at the 18% line rate
+    validate_invoice(inv)
+    assert not {"cgst_sum_mismatch", "sgst_sum_mismatch"} & _codes(inv)
+
+
+def test_a_gap_that_is_not_tax_on_the_charges_is_still_flagged() -> None:
+    inv = ExtractedInvoice(items=[_line(1, "1000.00", "18", igst="180.00")])
+    t = inv.totals
+    t.taxable_amount, t.freight, t.igst, t.grand_total = _f("1000.00"), _f("250.00"), _f("270.00"), _f("1520.00")
+    validate_invoice(inv)
+    assert "igst_sum_mismatch" in _codes(inv)
+
+    no_charges = ExtractedInvoice(items=[_line(1, "1000.00", "18", igst="180.00")])
+    t = no_charges.totals
+    t.taxable_amount, t.igst, t.grand_total = _f("1000.00"), _f("225.00"), _f("1225.00")
+    validate_invoice(no_charges)
+    assert "igst_sum_mismatch" in _codes(no_charges)

@@ -124,6 +124,15 @@ All notable changes. Versions follow semantic versioning. Dates are IST.
   still works.
 
 ### Fixed
+- **False "possible duplicate" on bills printed from one template:** the visual check compares a 16x16 thumbnail
+  of page one, so a supplier's invoices (or a firm's own, from its Tally print layout) all looked alike. Two
+  documents read with different invoice numbers and different totals are no longer shown as visual duplicates; a
+  re-scan whose number OCR misread keeps its total and is still shown.
+- **GST on freight and other charges:** a tax total above the sum of the line taxes by exactly the GST on the
+  printed freight, packing or other charges, at one of the invoice's line rates, is no longer warned about.
+- **Party names containing a contact word** ("Galaxy Mobile Distributors", "Vision Contact Lenses"): the word was
+  taken for a "Mobile:" or "Contact:" label and the name was skipped. Such a word now counts as a label only at the
+  start of the line or before a number, a separator or "No"/"Code"/"Name".
 - **Heavily compressed JPEG pages** (a forwarded photo, a "small size" export): the 8x8 block artefacts were
   magnified by upscaling and read as full stops, joining words and splitting amounts. Such pages are now
   recognised from their recompression signature ("JPEG ghost"), even if saved again later at a milder quality,

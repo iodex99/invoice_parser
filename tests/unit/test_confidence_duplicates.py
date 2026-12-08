@@ -95,3 +95,18 @@ def test_visual_duplicate() -> None:
     a = _fp("a", first_page_hash=h, invoice_no_key=None)
     m = find_duplicates(_fp("b", first_page_hash=near, invoice_no_key=None), [a])
     assert m and m[0].kind == DuplicateKind.VISUAL
+
+
+def test_other_bill_on_the_same_template_is_not_a_visual_duplicate() -> None:
+    h = "01" * 128
+    a = _fp("a", first_page_hash=h)
+    other_bill = _fp(
+        "b", first_page_hash=h, invoice_no_key=invoice_no_key("INV/25-26/0102"), grand_total=Decimal("590")
+    )
+    assert find_duplicates(other_bill, [a]) == []
+    # a re-scan whose number OCR misread still has the same total, so it is still shown
+    misread = _fp("c", first_page_hash=h, invoice_no_key=invoice_no_key("INV/25-26/0181"))
+    assert [m.kind for m in find_duplicates(misread, [a])] == [DuplicateKind.VISUAL]
+    # nothing read on one side: the picture is all there is to go on
+    unread = _fp("d", first_page_hash=h, invoice_no_key=None, grand_total=None)
+    assert [m.kind for m in find_duplicates(unread, [a])] == [DuplicateKind.VISUAL]

@@ -40,6 +40,15 @@ def _close(a: Decimal, b: Decimal, tol: Decimal) -> bool:
     return abs(a - b) <= tol
 
 
+def _tax_on_charges(gap: Decimal, charges: Decimal, rates: set[Decimal], head: str, tol: Decimal) -> bool:
+    """A total tax head above the sum of its lines by exactly the GST on freight, packing or other charges, taxed at
+    one of the invoice's own line rates (charges follow the rate of the supply they belong to)."""
+    if charges <= 0 or gap <= 0 or head == "cess":
+        return False
+    share = Decimal(2) if head in ("cgst", "sgst") else Decimal(1)
+    return any(_close(gap, (charges * r / 100 / share).quantize(Decimal("0.01")), tol) for r in rates if r > 0)
+
+
 def _words_agree(words: Decimal, total: Decimal) -> bool:
     """The amount in words states the total exactly, or states it rounded to whole rupees (either way round).
 
@@ -200,6 +209,7 @@ def validate_invoice(inv: ExtractedInvoice, cfg: ValidationConfig | None = None,
     # ------------------------------------------------------------------ line arithmetic
     line_taxable_sum = ZERO
     line_cgst = line_sgst = line_igst = line_cess = ZERO
+    line_rates: set[Decimal] = set()
     items = inv.active_items
     lines_complete = bool(items)
     for line_no, it in enumerate(inv.items):
@@ -241,6 +251,8 @@ def validate_invoice(inv: ExtractedInvoice, cfg: ValidationConfig | None = None,
             continue
         line_taxable_sum += tv
         rate = _v(it.gst_rate)
+        if rate is not None:
+            line_rates.add(rate)
         if rate is not None and rate not in cfg.standard_gst_rates:
             it.gst_rate.status = FieldStatus.UNCERTAIN
             issues.append(
@@ -273,6 +285,7 @@ def validate_invoice(inv: ExtractedInvoice, cfg: ValidationConfig | None = None,
 
     # ------------------------------------------------------------------ totals
     if items and lines_complete:
+        charges = sum(((_v(x) or ZERO) for x in (t.freight, t.packing, t.other_charges)), ZERO)
         if (
             t.taxable_amount.effective is None
             and t.subtotal.effective is not None
@@ -303,26 +316,33 @@ def validate_invoice(inv: ExtractedInvoice, cfg: ValidationConfig | None = None,
                 # nothing printed confirms a sum of OCR'd lines: one misread digit changes it
                 t.taxable_amount.status = FieldStatus.UNCERTAIN
                 t.taxable_amount.messages.append("Sum of lines read by OCR; check it against the page.")
-        elif not _close(t.taxable_amount.effective, line_taxable_sum, cfg.sum_tolerance):
+        elif not _close(t.taxable_amount.effective, line_taxable_sum, cfg.sum_tolerance) and not _close(
             # printed taxable may include freight; checked again in the grand total equation
-            charges = sum((_v(x) or ZERO) for x in (t.freight, t.packing, t.other_charges))
-            if not _close(t.taxable_amount.effective, line_taxable_sum + charges, cfg.sum_tolerance):
-                t.taxable_amount.status = FieldStatus.CONFLICT
-                issues.append(
-                    Issue(
-                        code="taxable_sum_mismatch",
-                        severity="error",
-                        message=f"Sum of line amounts {line_taxable_sum:.2f} does not match taxable total {t.taxable_amount.effective:.2f}.",
-                        fields=["totals.taxable_amount"],
-                        expected=f"{line_taxable_sum:.2f}",
-                        actual=f"{t.taxable_amount.effective:.2f}",
-                    )
+            t.taxable_amount.effective,
+            line_taxable_sum + charges,
+            cfg.sum_tolerance,
+        ):
+            t.taxable_amount.status = FieldStatus.CONFLICT
+            issues.append(
+                Issue(
+                    code="taxable_sum_mismatch",
+                    severity="error",
+                    message=f"Sum of line amounts {line_taxable_sum:.2f} does not match taxable total {t.taxable_amount.effective:.2f}.",
+                    fields=["totals.taxable_amount"],
+                    expected=f"{line_taxable_sum:.2f}",
+                    actual=f"{t.taxable_amount.effective:.2f}",
                 )
+            )
         for name, line_sum in (("cgst", line_cgst), ("sgst", line_sgst), ("igst", line_igst), ("cess", line_cess)):
             f: Field[Decimal] = getattr(t, name)
             if line_sum and f.effective is None:
                 setattr(t, name, _derive(f, line_sum, f"sum of line {name}"))
-            elif line_sum and f.effective is not None and not _close(f.effective, line_sum, cfg.sum_tolerance):
+            elif (
+                line_sum
+                and f.effective is not None
+                and not _close(f.effective, line_sum, cfg.sum_tolerance)
+                and not _tax_on_charges(f.effective - line_sum, charges, line_rates, name, cfg.sum_tolerance)
+            ):
                 issues.append(
                     Issue(
                         code=f"{name}_sum_mismatch",
@@ -397,7 +417,7 @@ def validate_invoice(inv: ExtractedInvoice, cfg: ValidationConfig | None = None,
     taxable = _v(t.taxable_amount)
     if gt is not None and taxable is not None:
         taxes = sum((x or ZERO) for x in (cg, sg, ug, ig, _v(t.cess)))
-        charges = sum((_v(x) or ZERO) for x in (t.freight, t.packing, t.other_charges))
+        charges = sum(((_v(x) or ZERO) for x in (t.freight, t.packing, t.other_charges)), ZERO)
         tcs = _v(t.tcs) or ZERO
         discount = _v(t.total_discount) or ZERO
         ro = _v(t.round_off)

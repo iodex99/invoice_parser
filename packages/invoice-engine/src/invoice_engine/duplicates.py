@@ -2,7 +2,8 @@
 
 * exact: the same file bytes (SHA-256);
 * visual: a different file of the same page (re-scan, re-saved PDF, phone photo of a printout), by perceptual
-  hash distance of the first page;
+  hash distance of the first page. Not when both were read with different invoice numbers and different totals:
+  bills printed from one template look alike at that resolution;
 * accounting: a different document carrying the same supplier + invoice number in the same financial year (the
   same bill uploaded twice, or the original and a duplicate copy). Same total and date make it near-certain.
 
@@ -70,6 +71,17 @@ def supplier_key(gstin: str | None, name: str | None) -> str | None:
 VISUAL_MAX_DISTANCE = 12  # of 256 bits in a 16x16 average hash
 
 
+def _read_as_different_invoices(a: Fingerprint, b: Fingerprint) -> bool:
+    return (
+        a.invoice_no_key is not None
+        and b.invoice_no_key is not None
+        and a.invoice_no_key != b.invoice_no_key
+        and a.grand_total is not None
+        and b.grand_total is not None
+        and a.grand_total != b.grand_total
+    )
+
+
 def find_duplicates(new: Fingerprint, candidates: list[Fingerprint]) -> list[DuplicateMatch]:
     out: list[DuplicateMatch] = []
     for c in candidates:
@@ -101,6 +113,10 @@ def find_duplicates(new: Fingerprint, candidates: list[Fingerprint]) -> list[Dup
             else:
                 detail += "."
             out.append(DuplicateMatch(DuplicateKind.ACCOUNTING, c.doc_id, score, detail))
+            continue
+        if _read_as_different_invoices(new, c):
+            # Same print template (a supplier's own Tally layout) looks alike at 16x16; numbers and totals were read
+            # and both differ, so this is another bill, not a re-scan. A re-scan whose number OCR misread keeps its total.
             continue
         if new.first_page_hash and c.first_page_hash and len(new.first_page_hash) == len(c.first_page_hash):
             d = hamming(new.first_page_hash, c.first_page_hash)

@@ -163,3 +163,24 @@ def test_a_seller_label_missing_a_letter_is_not_the_name() -> None:
         [("Delta Retail LLP", 0.05)],
     )
     assert extract_document([page]).supplier.legal_name.value == "Kaveri Electricals Pvt Ltd"
+
+
+@pytest.mark.parametrize(
+    "name", ["Galaxy Mobile Distributors - Navi Mumbai", "Vision Contact Lenses Pvt Ltd", "Metro Phone Mart"]
+)
+def test_a_contact_word_inside_a_party_name_is_part_of_the_name(name: str) -> None:
+    page = _page(
+        [("TAX INVOICE", 0.45)],
+        [(name, 0.06), ("Invoice No. GMD/2026/1187", 0.55)],
+        [("Sector 19, Vashi", 0.06)],
+        [("Mobile: 9876543210", 0.06)],
+        [("GSTIN/UIN: 27AALCG6677B1ZC", 0.06)],
+        [("Buyer (Bill to)", 0.06)],
+        [("Delta Retail LLP", 0.06)],
+        [("Contact 022-28361234", 0.06)],
+    )
+    inv = extract_document([page])
+    assert inv.supplier.legal_name.value == name
+    assert inv.supplier.phone.value == "9876543210"
+    assert "Mobile: 9876543210" not in inv.supplier.address_lines
+    assert inv.buyer.legal_name.value == "Delta Retail LLP"

@@ -259,6 +259,17 @@ _ADDRESS_STOP = re.compile(
     r"(?i)\b(gstin|gst\s*no|state\s*(?:code|name)?|pan|phone|ph\.?|mobile|mob|tel|email|e-mail|contact|"
     r"invoice|date|place\s+of\s+supply|cin|fssai|website)(?![a-z])"  # not \b: OCR may glue "Phone020-..."
 )
+# what follows a detail label: a number, a separator before one, "No"/"Code"/"Name", or the end of the line
+_DETAIL_AFTER = re.compile(r"(?i)\s*(?:(?:no|number|code|name|id)\b|[-.]?\s*[:#=+\d]|\.?\s*$)")
+
+
+def _is_detail_line(s: str) -> bool:
+    """A contact or reference line ("Mobile: 98...", "State Code 27", "Invoice No ..."), not a name or address.
+    The label word inside a name ("Galaxy Mobile Distributors", "Vision Contact Lenses") does not count."""
+    s = s.strip()
+    return any(m.start() == 0 or _DETAIL_AFTER.match(s, m.end()) for m in _ADDRESS_STOP.finditer(s))
+
+
 _PINCODE = re.compile(r"(?<!\d)([1-9]\d{2})\s?(\d{3})(?!\d)")
 _PHONE = re.compile(
     r"(?i)(?:ph(?:one)?|mob(?:ile)?|tel|contact)\.?\s*(?:no\.?)?\s*[:\-]?\s*(\+?91[\s-]?)?([6-9]\d{4}[\s-]?\d{5}|0\d{2,4}[\s-]?\d{6,8})"
@@ -421,7 +432,7 @@ def _fill_party(
             continue
         if not name_set and _only_references(cleaned):
             continue
-        if not name_set and not _ADDRESS_STOP.search(cleaned) and re.search(r"[A-Za-z]{2}", cleaned):
+        if not name_set and not _is_detail_line(cleaned) and re.search(r"[A-Za-z]{2}", cleaned):
             if _looks_like_address(cleaned):
                 name_set = True  # the block starts with its address: there is no name to read here
             else:
@@ -451,7 +462,7 @@ def _fill_party(
         pan = re.search(r"(?i)\bpan\s*(?:no)?\.?\s*[:\-]?\s*([A-Z]{5}\d{4}[A-Z])\b", text)
         if pan and not party.pan.value:
             party.pan = _field(pan.group(1).upper(), doc.hit(ln, li, f"{rule}:pan", text=pan.group(1)))
-        if _ADDRESS_STOP.search(text):
+        if _is_detail_line(text):
             continue
         address.append(cleaned)
         boxes.append(ln.bbox)
@@ -540,9 +551,7 @@ def _letterhead_column(lines: list[tuple[int, Line]]) -> list[tuple[int, Line]]:
         (
             ln
             for _, ln in lines
-            if not _ADDRESS_STOP.search(ln.text)
-            and re.search(r"[A-Za-z]{2}", ln.text)
-            and not _only_references(ln.text)
+            if not _is_detail_line(ln.text) and re.search(r"[A-Za-z]{2}", ln.text) and not _only_references(ln.text)
         ),
         None,
     )
@@ -572,7 +581,7 @@ def _name_from_letterhead(doc: Doc, exclude: set[str]) -> Field[str]:
             txt = " ".join(w.text for w in seg).strip()
             if (
                 not _COMPANY_SUFFIX.search(txt)
-                or _ADDRESS_STOP.search(txt)
+                or _is_detail_line(txt)
                 or _looks_like_address(txt)
                 or re.match(r"(?i)(for|from|to|bill|ship)\b", txt)
                 or txt.lower() in exclude
