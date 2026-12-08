@@ -134,7 +134,11 @@ All notable changes. Versions follow semantic versioning. Dates are IST.
     disagree nothing is computed and the mismatch is reported;
   - a credit note whose own number label ("Note #") was not recognised took the original invoice's number and
     date. "Original Invoice No./Date" never fills the document's own number or date;
-  - an invoice number and date that OCR placed beside the seller's name were taken as the name.
+  - an invoice number and date that OCR placed beside the seller's name were taken as the name;
+  - with no sub-total printed, a taxable value summed from misread lines (1,673,659,386.25 on a blurred photo)
+    was marked OK. A sum of lines read by OCR is now uncertain;
+  - a name whose company suffix OCR glued to the word before it ("Delta RetailLLP") is marked uncertain, and
+    "Seler" (the Seller label missing a letter) is no longer taken as the supplier's name.
 - **Invoice layouts:** HSN tax summaries and "Output CGST" rows are no longer read as items; "Buyer's Order No."
   is not a buyer label; an address is never taken as a name; the supplier name falls back to the letterhead
   (uncertain unless its GSTIN is printed beneath); a bare "Total" counts as the grand total only when the
