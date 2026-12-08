@@ -223,7 +223,12 @@ def test_totp_and_recovery_codes(client: TestClient, monkeypatch: pytest.MonkeyP
 
     assert setup["qr_png"].startswith("data:image/png;base64,")
     png = np.frombuffer(base64.b64decode(setup["qr_png"].split(",", 1)[1]), np.uint8)
-    decoded, _, _ = cv2.QRCodeDetector().detectAndDecode(cv2.imdecode(png, cv2.IMREAD_GRAYSCALE))
+    img = cv2.imdecode(png, cv2.IMREAD_GRAYSCALE)
+    # OpenCV's default detector misses about 1 in 20 of these perfectly sharp codes (the codes are valid: the ArUco
+    # detector, or the default one on a slightly scaled copy, reads them), which made this test flaky. Try both.
+    decoded = next(
+        (d for det in (cv2.QRCodeDetectorAruco(), cv2.QRCodeDetector()) if (d := det.detectAndDecode(img)[0])), ""
+    )
     assert decoded == setup["uri"] and secret in decoded
     assert client.post("/api/auth/totp/enable", headers=auth(admin), json={"code": "000000"}).status_code == 422
     codes = client.post(
