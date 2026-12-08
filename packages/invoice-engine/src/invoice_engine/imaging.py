@@ -336,12 +336,17 @@ def estimate_motion_blur(gray: np.ndarray, radius: int = 24) -> MotionBlur | Non
     rr = np.hypot(yy, xx)
     ring = (rr >= 3) & (rr <= r)
     vals = near[ring]
-    i = np.unravel_index(np.argmin(np.where(ring, near, np.inf)), near.shape)
-    strength = float((vals.mean() - near[i]) / (vals.std() or 1.0))
-    length = float(rr[i]) / s
+    iy, ix = np.unravel_index(np.argmin(np.where(ring, near, np.inf)), near.shape)
+    strength = float((vals.mean() - near[iy, ix]) / (vals.std() or 1.0))
+    # the dip lies between pixels: a parabola through each axis's neighbours finds it. On a whole-pixel grid a
+    # 10 px blur is only measured to about 5 degrees, enough to leave OCR misreading characters.
+    inner = 0 < iy < 2 * r and 0 < ix < 2 * r
+    y = yy[iy, ix] + (_parabola_vertex(near[iy - 1, ix], near[iy, ix], near[iy + 1, ix]) if inner else 0.0)
+    x = xx[iy, ix] + (_parabola_vertex(near[iy, ix - 1], near[iy, ix], near[iy, ix + 1]) if inner else 0.0)
+    length = float(np.hypot(x, y)) / s
     if length < MOTION_BLUR_MIN_PX or strength < MOTION_BLUR_MIN_STRENGTH:
         return None
-    angle = float(np.degrees(np.arctan2(yy[i], xx[i])))
+    angle = float(np.degrees(np.arctan2(y, x)))
     # Solid bars or thick rules of one width give the same dip. A page that really moved has no sharp edge along
     # the motion: the steepest step is about the ink contrast spread over the blur length.
     f = img.astype(np.float32)
@@ -356,6 +361,12 @@ def estimate_motion_blur(gray: np.ndarray, radius: int = 24) -> MotionBlur | Non
     if float(np.percentile(along, 99.9)) >= MOTION_BLUR_MAX_EDGE * max(contrast, 1.0):
         return None
     return MotionBlur(length, angle, strength)
+
+
+def _parabola_vertex(left: float, mid: float, right: float) -> float:
+    """Offset (-0.5..0.5) of the extremum of the parabola through (-1, left), (0, mid), (1, right)."""
+    d = left - 2 * mid + right
+    return 0.0 if d == 0 else float(max(-0.5, min(0.5, 0.5 * (left - right) / d)))
 
 
 def _line_psf(length: float, angle_deg: float, size: int) -> np.ndarray:

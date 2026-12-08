@@ -126,3 +126,14 @@ def test_words_equal_to_an_uncertain_total_confirm_it() -> None:
     inv.totals.amount_in_words_value = Field.found(Decimal("1180"), "One Thousand One Hundred Eighty", M)
     validate_invoice(inv, today=TODAY)
     assert inv.totals.grand_total.status == FieldStatus.OK
+
+
+def test_unequal_cgst_and_sgst_are_both_left_for_review() -> None:
+    """A blurred photo lost the decimal point of SGST (928.73 read as 92873); neither half may stay OK."""
+    from invoice_engine.models import FieldStatus
+
+    inv = _inv(taxable_amount="11623.75", cgst="928.73", sgst="92873", grand_total="13481")
+    validate_invoice(inv, today=TODAY)
+    assert inv.totals.cgst.status == FieldStatus.UNCERTAIN
+    assert inv.totals.sgst.status == FieldStatus.UNCERTAIN
+    assert inv.totals.sgst.value is not None and str(inv.totals.sgst.value) == "92873"  # flagged, never changed

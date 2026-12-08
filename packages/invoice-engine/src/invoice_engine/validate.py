@@ -346,6 +346,11 @@ def validate_invoice(inv: ExtractedInvoice, cfg: ValidationConfig | None = None,
     # The state/UT head that carries the tax: a printed 0.00 SGST must not hide a non-zero CGST (0 is falsy).
     state_head = sg if sg else ug if ug is not None else sg
     if cg is not None and state_head is not None and not _close(cg, state_head, cfg.tax_tolerance):
+        # the two halves are always equal, so at least one of them was misread: neither can stand unchecked
+        for half in (t.cgst, t.utgst if not sg and ug is not None else t.sgst):
+            if half.status == FieldStatus.OK:
+                half.status = FieldStatus.UNCERTAIN
+                half.messages.append("CGST and SGST/UTGST must be equal; check both against the page.")
         issues.append(
             Issue(
                 code="cgst_sgst_unequal",
