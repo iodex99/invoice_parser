@@ -1,13 +1,15 @@
 import Link from "next/link";
 import { notFound } from "next/navigation";
 import { toIstDate, type InvoiceBreakdown } from "@invoice-parser/billing-engine";
-import { requireAdmin } from "@/lib/auth/session";
+import { requirePageAdmin } from "@/lib/auth/session";
 import { can } from "@/lib/auth/roles";
 import { quotePlanChange, quoteRenewal, quoteSeatChange, type Quote } from "@/lib/billing";
 import { getAppConfig } from "@/lib/config";
 import { prisma } from "@/lib/db";
 import { bpPlain, inr, ist, rupeesPlain } from "@/lib/format";
 import { dbDateDisplay } from "@/lib/ist";
+import { paymentStatusBadge, purposeLabel, severityTone } from "@/lib/labels";
+import { defaultStartSelection, sortPlansForPicker } from "@/lib/plan-picker";
 import {
   createNotification,
   revokeLicenseKey,
@@ -15,14 +17,14 @@ import {
   setFirmGraceDays,
   setFirmStatus,
   setSubscriptionStatus,
-  startSubscription,
   unbindInstallation,
   updatePricing,
 } from "../../actions";
-import { LicenseKeyForm, OrderForm } from "./client-forms";
+import { LicenseKeyForm, OrderForm, StartSubscriptionForm } from "./client-forms";
 
 function Breakdown({ b }: { b: InvoiceBreakdown }) {
   return (
+    <div className="table-wrap">
     <table>
       <thead>
         <tr>
@@ -45,16 +47,19 @@ function Breakdown({ b }: { b: InvoiceBreakdown }) {
             <td className="num">{inr(l.totalPaise)}</td>
           </tr>
         ))}
-        <tr>
-          <th>Total ({b.supplyType === "intra_state" ? "intra-state: CGST + SGST" : "inter-state: IGST"})</th>
-          <th className="num">{inr(b.taxablePaise)}</th>
-          <th className="num">{inr(b.cgstPaise)}</th>
-          <th className="num">{inr(b.sgstPaise)}</th>
-          <th className="num">{inr(b.igstPaise)}</th>
-          <th className="num">{inr(b.totalPaise)}</th>
-        </tr>
       </tbody>
+      <tfoot>
+        <tr>
+          <th scope="row">Total ({b.supplyType === "intra_state" ? "intra-state: CGST + SGST" : "inter-state: IGST"})</th>
+          <td className="num">{inr(b.taxablePaise)}</td>
+          <td className="num">{inr(b.cgstPaise)}</td>
+          <td className="num">{inr(b.sgstPaise)}</td>
+          <td className="num">{inr(b.igstPaise)}</td>
+          <td className="num">{inr(b.totalPaise)}</td>
+        </tr>
+      </tfoot>
     </table>
+    </div>
   );
 }
 
@@ -74,7 +79,7 @@ function QuoteView({ quote }: { quote: Quote }) {
 type Search = { seats?: string; plan?: string; interval?: string };
 
 export default async function FirmPage({ params, searchParams }: { params: Promise<{ id: string }>; searchParams: Promise<Search> }) {
-  const admin = await requireAdmin("firms:read");
+  const admin = await requirePageAdmin("firms:read");
   const { id } = await params;
   const sp = await searchParams;
   const firm = await prisma.firm.findUnique({
@@ -88,7 +93,8 @@ export default async function FirmPage({ params, searchParams }: { params: Promi
     },
   });
   if (!firm) notFound();
-  const plans = await prisma.plan.findMany({ where: { active: true }, orderBy: { code: "asc" } });
+  const plans = sortPlansForPicker(await prisma.plan.findMany({ where: { active: true } }));
+  const startDefault = defaultStartSelection(plans);
   const cfg = getAppConfig();
   const sub = firm.subscription;
   const today = toIstDate(new Date());
@@ -100,7 +106,7 @@ export default async function FirmPage({ params, searchParams }: { params: Promi
   let quoteError: string | null = null;
   if (sub) {
     try {
-      renewalQuote = quoteRenewal(firm, sub, sub.plan, cfg.supplierStateCode);
+      renewalQuote = quoteRenewal(firm, sub, sub.plan, today, cfg.supplierStateCode);
       if (sp.seats && /^\d{1,6}$/.test(sp.seats) && !sp.plan) {
         seatQuote = quoteSeatChange(firm, sub, sub.plan, Number(sp.seats), today, cfg.supplierStateCode);
       }
@@ -127,6 +133,7 @@ export default async function FirmPage({ params, searchParams }: { params: Promi
           <div>{firm.contactPhone ?? ""}</div>
           <div>GSTIN: {firm.gstin ?? "-"}</div>
           <div>State code: {firm.stateCode}</div>
+          {firm.billingAddress ? <div>Billing address: {firm.billingAddress}</div> : null}
           <div className="muted">Firm id: {firm.id}</div>
           {can(admin.role, "firms:write") ? (
             <>
@@ -185,35 +192,16 @@ export default async function FirmPage({ params, searchParams }: { params: Promi
               ) : null}
             </>
           ) : canBill ? (
-            <form action={startSubscription} className="stack">
-              <input type="hidden" name="firmId" value={firm.id} />
-              <label>
-                Plan
-                <select name="planId" required>
-                  {plans.map((p) => (
-                    <option key={p.id} value={p.id}>
-                      {p.name} ({p.code})
-                    </option>
-                  ))}
-                </select>
-              </label>
-              <label>
-                Seats
-                <input name="seats" type="number" min={1} defaultValue={1} required />
-              </label>
-              <label>
-                Interval
-                <select name="interval" defaultValue="year">
-                  <option value="month">month</option>
-                  <option value="year">year</option>
-                </select>
-              </label>
-              <label>
-                Start date (IST, blank = today)
-                <input name="startDate" type="date" />
-              </label>
-              <button type="submit">Start subscription (trial / offline payment)</button>
-            </form>
+            startDefault ? (
+              <StartSubscriptionForm
+                firmId={firm.id}
+                plans={plans.map((p) => ({ id: p.id, label: `${p.name} (${p.code})`, minSeats: p.minSeats, maxSeats: p.maxSeats }))}
+                defaultPlanId={startDefault.plan.id}
+                defaultSeats={startDefault.seats}
+              />
+            ) : (
+              <div className="muted">No active plan: create or activate a plan first.</div>
+            )
           ) : (
             <div className="muted">No subscription.</div>
           )}
@@ -347,6 +335,7 @@ export default async function FirmPage({ params, searchParams }: { params: Promi
       ) : null}
 
       <h2>Licence keys</h2>
+      <div className="table-wrap">
       <table>
         <thead>
           <tr>
@@ -356,25 +345,34 @@ export default async function FirmPage({ params, searchParams }: { params: Promi
             <th>Installation</th>
             <th>App version</th>
             <th>Last seen</th>
-            <th className="num">Peak seats (last / max)</th>
+            <th className="num" title="Peak seats in use at the last refresh / highest peak ever reported">
+              Peak seats
+            </th>
             <th />
           </tr>
         </thead>
         <tbody>
+          {firm.licenseKeys.length === 0 ? (
+            <tr>
+              <td colSpan={8} className="empty">
+                No licence keys yet.
+              </td>
+            </tr>
+          ) : null}
           {firm.licenseKeys.map((k) => (
             <tr key={k.id}>
               <td>
                 <code>{k.id}</code>
               </td>
-              <td>XXXX-XXXX-XXXX-{k.last4}</td>
+              <td className="mono">XXXX-XXXX-XXXX-{k.last4}</td>
               <td>
                 <span className={`badge ${k.status === "active" ? "ok" : "bad"}`}>{k.status}</span>
               </td>
-              <td>{k.installation?.installationId ?? "unbound"}</td>
-              <td>{k.installation?.appVersion ?? "-"}</td>
-              <td>{ist(k.installation?.lastSeenAt)}</td>
+              <td>{k.installation ? <code>{k.installation.installationId}</code> : <span className="muted">unbound</span>}</td>
+              <td className="nowrap">{k.installation?.appVersion ?? "-"}</td>
+              <td className="nowrap">{ist(k.installation?.lastSeenAt)}</td>
               <td className="num">{k.installation ? `${k.installation.seatsInUsePeak} / ${k.installation.seatsInUseMax}` : "-"}</td>
-              <td>
+              <td className="actions">
                 {can(admin.role, "licenses:write") ? (
                   <>
                     {k.installation ? (
@@ -384,7 +382,7 @@ export default async function FirmPage({ params, searchParams }: { params: Promi
                           Unbind (transfer)
                         </button>
                       </form>
-                    ) : null}{" "}
+                    ) : null}
                     {k.status === "active" ? (
                       <form action={revokeLicenseKey} className="inline">
                         <input type="hidden" name="licenseId" value={k.id} />
@@ -400,6 +398,7 @@ export default async function FirmPage({ params, searchParams }: { params: Promi
           ))}
         </tbody>
       </table>
+      </div>
       {can(admin.role, "licenses:write") ? (
         <div className="card" style={{ marginTop: 12 }}>
           <LicenseKeyForm firmId={firm.id} />
@@ -409,6 +408,7 @@ export default async function FirmPage({ params, searchParams }: { params: Promi
       {can(admin.role, "payments:read") ? (
         <>
           <h2>Payments</h2>
+          <div className="table-wrap">
           <table>
             <thead>
               <tr>
@@ -421,12 +421,24 @@ export default async function FirmPage({ params, searchParams }: { params: Promi
               </tr>
             </thead>
             <tbody>
-              {firm.payments.map((p) => (
+              {firm.payments.length === 0 ? (
+                <tr>
+                  <td colSpan={6} className="empty">
+                    No payments yet.
+                  </td>
+                </tr>
+              ) : null}
+              {firm.payments.map((p) => {
+                const st = paymentStatusBadge(p.status);
+                return (
                 <tr key={p.id}>
-                  <td>{ist(p.createdAt)}</td>
-                  <td>{p.purpose}</td>
+                  <td className="nowrap">{ist(p.createdAt)}</td>
+                  <td className="nowrap">{purposeLabel(p.purpose)}</td>
                   <td className="num">{inr(p.amountPaise)}</td>
-                  <td>{p.status}</td>
+                  <td>
+                    <span className={`badge ${st.tone}`}>{st.label}</span>
+                    {p.failureCode ? <div className="muted mono">{p.failureCode}</div> : null}
+                  </td>
                   <td>
                     <code>{p.razorpayOrderId}</code>
                   </td>
@@ -434,10 +446,13 @@ export default async function FirmPage({ params, searchParams }: { params: Promi
                     <code>{p.razorpayPaymentId ?? "-"}</code>
                   </td>
                 </tr>
-              ))}
+                );
+              })}
             </tbody>
           </table>
+          </div>
           <h2>Invoices</h2>
+          <div className="table-wrap">
           <table>
             <thead>
               <tr>
@@ -448,18 +463,26 @@ export default async function FirmPage({ params, searchParams }: { params: Promi
               </tr>
             </thead>
             <tbody>
+              {firm.invoices.length === 0 ? (
+                <tr>
+                  <td colSpan={4} className="empty">
+                    No invoices yet.
+                  </td>
+                </tr>
+              ) : null}
               {firm.invoices.map((inv) => (
                 <tr key={inv.id}>
-                  <td>
+                  <td className="nowrap">
                     <Link href={`/admin/invoices/${inv.id}`}>{inv.number}</Link>
                   </td>
-                  <td>{dbDateDisplay(inv.issueDate)}</td>
+                  <td className="nowrap">{dbDateDisplay(inv.issueDate)}</td>
                   <td className="num">{inr(inv.taxablePaise)}</td>
                   <td className="num">{inr(inv.totalPaise)}</td>
                 </tr>
               ))}
             </tbody>
           </table>
+          </div>
         </>
       ) : null}
 
@@ -488,17 +511,35 @@ export default async function FirmPage({ params, searchParams }: { params: Promi
           </form>
         </div>
       ) : null}
-      <table>
-        <tbody>
-          {firm.notifications.map((n) => (
-            <tr key={n.id}>
-              <td>{ist(n.createdAt)}</td>
-              <td>{n.severity}</td>
-              <td>{n.title}</td>
+      <div className="table-wrap compact">
+        <table>
+          <thead>
+            <tr>
+              <th>When</th>
+              <th>Severity</th>
+              <th>Title</th>
             </tr>
-          ))}
-        </tbody>
-      </table>
+          </thead>
+          <tbody>
+            {firm.notifications.length === 0 ? (
+              <tr>
+                <td colSpan={3} className="empty">
+                  No notifications sent to this firm.
+                </td>
+              </tr>
+            ) : null}
+            {firm.notifications.map((n) => (
+              <tr key={n.id}>
+                <td className="nowrap">{ist(n.createdAt)}</td>
+                <td>
+                  <span className={`badge ${severityTone(n.severity)}`}>{n.severity}</span>
+                </td>
+                <td>{n.title}</td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      </div>
     </>
   );
 }

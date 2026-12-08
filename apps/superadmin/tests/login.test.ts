@@ -85,3 +85,13 @@ describe("login TOTP replay protection", () => {
     expect(h.sessions).toEqual(["u1"]);
   });
 });
+
+describe("login form state after a failure", () => {
+  it("echoes the email back (so the form keeps it) but never the password or code", async () => {
+    const r = await login({}, form("000000"));
+    expect(r.error).toMatch(/Invalid/);
+    expect(r).toEqual({ error: r.error, email: "a@example.com" });
+    expect(JSON.stringify(r)).not.toContain("correct horse battery");
+    expect(JSON.stringify(r)).not.toContain("000000");
+  });
+});

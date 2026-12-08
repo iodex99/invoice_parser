@@ -63,3 +63,22 @@ export function artifactHostAllowed(url: string, allowedHosts: readonly string[]
     return false;
   }
 }
+
+export type ReleaseStatus = "live" | "superseded" | "rolled_back";
+
+/**
+ * Status of each release for the admin list, by the same rule as buildManifestPayload: on each channel the
+ * highest version that is not rolled back is live (it is what the manifest serves); other releases that are not
+ * rolled back are superseded.
+ */
+export function releaseStatuses<T extends Pick<ReleaseRecord, "version" | "channel" | "rolledBack">>(releases: readonly T[]): Map<T, ReleaseStatus> {
+  const out = new Map<T, ReleaseStatus>();
+  const live = new Map<string, T>();
+  for (const r of releases) {
+    if (r.rolledBack) continue;
+    const cur = live.get(r.channel);
+    if (!cur || compareSemver(r.version, cur.version) > 0) live.set(r.channel, r);
+  }
+  for (const r of releases) out.set(r, r.rolledBack ? "rolled_back" : live.get(r.channel) === r ? "live" : "superseded");
+  return out;
+}

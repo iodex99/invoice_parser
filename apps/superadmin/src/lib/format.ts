@@ -5,9 +5,21 @@ export function inr(v: bigint | number): string {
   return formatInr(typeof v === "bigint" ? paise(v) : v);
 }
 
+const IST_PARTS = new Intl.DateTimeFormat("en-GB", {
+  timeZone: "Asia/Kolkata",
+  year: "numeric",
+  month: "2-digit",
+  day: "2-digit",
+  hour: "2-digit",
+  minute: "2-digit",
+  hourCycle: "h23",
+});
+
+/** A timestamp for display in India: "DD-MM-YYYY HH:mm" in IST (24-hour clock). */
 export function ist(d: Date | null | undefined): string {
   if (!d) return "-";
-  return d.toLocaleString("en-IN", { timeZone: "Asia/Kolkata", dateStyle: "medium", timeStyle: "short" });
+  const p = Object.fromEntries(IST_PARTS.formatToParts(d).map((x) => [x.type, x.value]));
+  return `${p.day}-${p.month}-${p.year} ${p.hour}:${p.minute}`;
 }
 
 /** Integer-only rendering of paise as a plain rupee string for form inputs, e.g. 99950n -> "999.50". */

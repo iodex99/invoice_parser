@@ -1,15 +1,16 @@
-import { requireAdmin } from "@/lib/auth/session";
+import { requirePageAdmin } from "@/lib/auth/session";
 import { can } from "@/lib/auth/roles";
 import { prisma } from "@/lib/db";
 import { inr } from "@/lib/format";
 import { createPlan, setPlanActive } from "../actions";
 
 export default async function PlansPage() {
-  const admin = await requireAdmin("firms:read");
+  const admin = await requirePageAdmin("firms:read");
   const plans = await prisma.plan.findMany({ orderBy: { code: "asc" }, include: { _count: { select: { subscriptions: true } } } });
   return (
     <>
       <h1>Plans</h1>
+      <div className="table-wrap">
       <table>
         <thead>
           <tr>
@@ -26,17 +27,24 @@ export default async function PlansPage() {
           </tr>
         </thead>
         <tbody>
+          {plans.length === 0 ? (
+            <tr>
+              <td colSpan={10} className="empty">
+                No plans yet.
+              </td>
+            </tr>
+          ) : null}
           {plans.map((p) => (
             <tr key={p.id}>
-              <td>{p.code}</td>
-              <td>{p.name}</td>
+              <td className="mono">{p.code}</td>
+              <td>
+                {p.name} {p.active ? null : <span className="badge warn">inactive</span>}
+              </td>
               <td className="num">{inr(p.perSeatMonthlyPaise)}</td>
               <td className="num">{inr(p.perSeatAnnualPaise)}</td>
               <td className="num">{inr(p.baseFeeMonthlyPaise)}</td>
               <td className="num">{inr(p.baseFeeAnnualPaise)}</td>
-              <td className="num">
-                {p.minSeats}-{p.maxSeats ?? "any"}
-              </td>
+              <td className="num nowrap">{p.maxSeats === null ? `${p.minSeats}+` : `${p.minSeats}-${p.maxSeats}`}</td>
               <td className="num">{p.graceDays}</td>
               <td className="num">{p._count.subscriptions}</td>
               <td>
@@ -49,15 +57,16 @@ export default async function PlansPage() {
                     </button>
                   </form>
                 ) : p.active ? (
-                  "yes"
+                  <span className="badge ok">active</span>
                 ) : (
-                  "no"
+                  <span className="badge warn">inactive</span>
                 )}
               </td>
             </tr>
           ))}
         </tbody>
       </table>
+      </div>
       {can(admin.role, "plans:write") ? (
         <>
           <h2>New plan</h2>

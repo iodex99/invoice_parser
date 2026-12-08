@@ -15,6 +15,8 @@ import { clientIp, limiters } from "@/lib/rate-limit";
 
 export interface LoginState {
   error?: string;
+  /** The email as typed, echoed back after a failed attempt so the form keeps it. Never the password or code. */
+  email?: string;
 }
 
 const MAX_FAILED = 5;
@@ -30,19 +32,22 @@ const loginSchema = z
   .strict();
 
 export async function login(_prev: LoginState, fd: FormData): Promise<LoginState> {
+  const typed = fd.get("email");
+  const email0 = typeof typed === "string" ? typed.trim().slice(0, 200) : "";
+  const fail = (error: string): LoginState => ({ error, email: email0 });
   const h = await headers();
-  if (limiters.login.take(clientIp(h, getAppConfig().trustProxy)) > 0) return { error: "Too many attempts. Try again in a few minutes." };
+  if (limiters.login.take(clientIp(h, getAppConfig().trustProxy)) > 0) return fail("Too many attempts. Try again in a few minutes.");
   const parsed = loginSchema.safeParse(formFields(fd, ["email", "password", "totp"]));
-  if (!parsed.success) return { error: GENERIC };
+  if (!parsed.success) return fail(GENERIC);
   const { email, password, totp } = parsed.data;
 
   const user = await prisma.adminUser.findUnique({ where: { email: email.toLowerCase() } });
   if (!user) {
     await verifyPassword(password, DUMMY_HASH); // uniform timing
-    return { error: GENERIC };
+    return fail(GENERIC);
   }
   const now = new Date();
-  if (user.disabled || (user.lockedUntil && user.lockedUntil > now)) return { error: GENERIC };
+  if (user.disabled || (user.lockedUntil && user.lockedUntil > now)) return fail(GENERIC);
 
   const passwordOk = await verifyPassword(password, user.passwordHash);
   let step: number | null = null;
@@ -60,7 +65,7 @@ export async function login(_prev: LoginState, fd: FormData): Promise<LoginState
       data: { failedLogins: failed >= MAX_FAILED ? 0 : failed, lockedUntil: failed >= MAX_FAILED ? new Date(now.getTime() + LOCK_MINUTES * 60_000) : user.lockedUntil },
     });
     await audit(user.id, failed >= MAX_FAILED ? "login.locked" : "login.failed");
-    return { error: GENERIC };
+    return fail(GENERIC);
   }
 
   // Claim the TOTP step atomically: two sign-ins racing with the same code both passed the check against the
@@ -71,7 +76,7 @@ export async function login(_prev: LoginState, fd: FormData): Promise<LoginState
   });
   if (claimed.count !== 1) {
     await audit(user.id, "login.failed");
-    return { error: GENERIC };
+    return fail(GENERIC);
   }
   await createSession(user.id);
   await audit(user.id, "login");

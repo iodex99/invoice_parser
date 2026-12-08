@@ -231,8 +231,31 @@ th, td { text-align: left; padding: 10px 12px; border-bottom: 1px solid var(--li
 tbody tr:last-child > td { border-bottom: 0; }
 tbody tr { transition: background 0.12s; }
 tbody tr:hover { background: var(--surface-2); }
-th { font-weight: 650; color: var(--muted); font-size: 11px; text-transform: uppercase; letter-spacing: 0.06em; background: var(--surface-2); white-space: nowrap; }
+thead th { font-weight: 650; color: var(--muted); font-size: 11px; text-transform: uppercase; letter-spacing: 0.06em; background: var(--surface-2); white-space: nowrap; }
 td.num, th.num { text-align: right; font-variant-numeric: tabular-nums; }
+/* Totals: an emphasised data row, not a second header. */
+tfoot th, tfoot td { font-weight: 650; color: var(--fg); background: var(--surface-2); border-top: 1px solid var(--line-strong); border-bottom: 0; }
+tfoot th { text-align: left; }
+/* Wide tables scroll inside their own box instead of widening the page. */
+.table-wrap { overflow-x: auto; margin-bottom: 16px; border-radius: 12px; -webkit-overflow-scrolling: touch; }
+.table-wrap > table { margin-bottom: 0; }
+.card .table-wrap { margin-top: 8px; }
+td.empty { color: var(--muted); text-align: center; padding: 18px 12px; }
+table.attention td.sev { width: 90px; }
+table.attention td.firm { width: 260px; }
+/* Values that must stay on one line: dates, invoice numbers, masked keys, versions, ids. */
+.nowrap { white-space: nowrap; }
+.mono { font-family: var(--mono); font-size: 12px; white-space: nowrap; }
+td code { font-family: var(--mono); font-size: 12px; }
+td.actions { white-space: nowrap; }
+/* Row actions stack vertically so a two-button cell stays narrow. */
+td.actions form.inline { display: block; }
+td.actions form.inline + form.inline { margin-top: 6px; }
+td.actions button { width: 100%; }
+/* Audit details: compact JSON that wraps inside its column. */
+td.details { min-width: 260px; max-width: 460px; }
+td.details code { font-family: var(--mono); font-size: 12px; white-space: pre-wrap; overflow-wrap: anywhere; word-break: break-word; }
+td.target { overflow-wrap: anywhere; min-width: 140px; }
 
 /* ---------------------------------------------------------------- forms */
 form.inline { display: inline; }
@@ -256,8 +279,13 @@ textarea { height: auto; min-height: 96px; padding: 8px 11px; font-family: var(-
 button {
   font: inherit;
   font-weight: 600;
-  height: 36px;
-  padding: 0 16px;
+  min-height: 36px;
+  padding: 7px 16px;
+  line-height: 1.3;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  text-align: center;
   border-radius: 8px;
   border: 1px solid transparent;
   background: var(--grad);
@@ -266,6 +294,7 @@ button {
   box-shadow: 0 1px 0 rgba(255, 255, 255, 0.2) inset, 0 6px 16px -6px rgba(80, 70, 229, 0.6);
   transition: filter 0.15s, transform 0.08s, background 0.15s;
 }
+td button, form.inline button, form.row button { white-space: nowrap; }
 button:hover { filter: brightness(1.07); }
 button:active { transform: translateY(1px); }
 button:disabled { opacity: 0.5; cursor: not-allowed; }
@@ -342,6 +371,38 @@ button.danger:hover { background: var(--danger-soft); filter: none; }
 
 @media (max-width: 1100px) {
   header.top .who span { display: none; }
+}
+/* Narrow screens: the header wraps onto two rows (brand, badge and sign-out; then the sections, which scroll
+   sideways if they do not fit). No JavaScript needed. */
+@media (max-width: 900px) {
+  header.top { position: static; flex-wrap: wrap; height: auto; padding: 10px 14px 0; row-gap: 8px; }
+  header.top .brand { margin-right: 8px; }
+  header.top .brand small { display: none; }
+  header.top .who { display: none; }
+  header.top nav.sections {
+    order: 10;
+    flex: 1 0 100%;
+    flex-wrap: wrap;
+    gap: 2px 4px;
+    padding-bottom: 8px;
+  }
+  header.top nav.sections a { white-space: nowrap; padding: 6px 10px; }
+  header.top a.active::after { bottom: -2px; }
+  .testmode { font-size: 10px; padding: 3px 8px; }
+  .testmode .wide-only { display: none; }
+  header.top button.secondary { min-height: 32px; padding: 5px 12px; }
+  /* Wide tables keep a readable width and scroll sideways inside their box. */
+  .table-wrap > table { min-width: 640px; }
+  .table-wrap.compact > table { min-width: 0; }
+  .table-wrap:not(.compact) > table td:first-child { min-width: 10em; }
+  /* The dashboard attention list stacks its cells. */
+  table.attention tr { display: block; padding: 8px 0; border-bottom: 1px solid var(--line); }
+  table.attention tr:last-child { border-bottom: 0; }
+  table.attention td { display: block; width: auto; border: 0; padding: 2px 12px; }
+  main { padding: 20px 14px 40px; }
+  h1 { font-size: 22px; }
+  .card { padding: 14px; }
+  form.stack { max-width: none; }
 }
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after { animation-duration: 0.001ms !important; transition-duration: 0.001ms !important; }

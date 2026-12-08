@@ -22,6 +22,8 @@ const nextConfig: NextConfig = {
   serverExternalPackages: ["@prisma/client", "bcryptjs"],
   experimental: {
     serverActions: { bodySizeLimit: "200kb" },
+    // Enables forbidden() so a role without a page's permission gets a 403 page (src/app/admin/forbidden.tsx).
+    authInterrupts: true,
   },
   async headers() {
     return [{ source: "/:path*", headers: securityHeaders }];

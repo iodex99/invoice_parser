@@ -110,6 +110,7 @@ export interface AppConfig {
   supplierStateCode: string;
   supplierName: string;
   supplierGstin: string | null;
+  supplierAddress: string | null;
   invoicePrefix: string;
   defaultGraceDays: number;
   sessionTtlHours: number;
@@ -129,6 +130,7 @@ export function loadAppConfig(env: Env = process.env): AppConfig {
     supplierStateCode,
     supplierName: env.SUPPLIER_NAME?.trim() || "Off Manual",
     supplierGstin: env.SUPPLIER_GSTIN?.trim() || null,
+    supplierAddress: env.SUPPLIER_ADDRESS?.trim() || null,
     invoicePrefix,
     defaultGraceDays: intVar(env, "DEFAULT_GRACE_DAYS", 15),
     sessionTtlHours: intVar(env, "SESSION_TTL_HOURS", 8, 1),

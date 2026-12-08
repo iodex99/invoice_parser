@@ -10,7 +10,8 @@ export function LoginForm() {
       {state.error ? <div className="error">{state.error}</div> : null}
       <label>
         Email
-        <input name="email" type="email" autoComplete="username" required />
+        {/* React resets the form after the action; the default value keeps the email typed (never the password or code). */}
+        <input name="email" type="email" autoComplete="username" required defaultValue={state.email ?? ""} />
       </label>
       <label>
         Password

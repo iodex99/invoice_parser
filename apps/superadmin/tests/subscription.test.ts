@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { applyPurchase, billingPeriodOn, type SubscriptionState } from "@/lib/payments/intent";
+import { applyPurchase, billingPeriodOn, renewalTerm, type SubscriptionState } from "@/lib/payments/intent";
 
 const sub: SubscriptionState = {
   planId: "plan_basic",
@@ -37,6 +37,33 @@ describe("applyPurchase", () => {
       15,
     );
     expect(changed).toMatchObject({ planId: "plan_pro", seats: 4, interval: "year", periodStart: "2026-02-10", periodEnd: "2027-02-10", anchorDay: 10 });
+  });
+});
+
+describe("scheduled seat decrease", () => {
+  it("a paid seat increase cancels it, so the next renewal does not drop below the seats just bought", () => {
+    const next = applyPurchase({ ...sub, seats: 25, pendingSeats: 22 }, { purpose: "seat_increase", planId: "plan_basic", planCode: "basic", seats: 28, interval: "month" }, "2026-02-10", 15);
+    expect(next).toMatchObject({ seats: 28, pendingSeats: null });
+  });
+
+  it("a paid plan change cancels it too (the seat count was chosen with the new plan)", () => {
+    const next = applyPurchase(sub, { purpose: "plan_change", planId: "plan_pro", planCode: "pro", seats: 4, interval: "month" }, "2026-02-10", 15);
+    expect(next).toMatchObject({ seats: 4, pendingSeats: null });
+  });
+});
+
+describe("renewalTerm", () => {
+  it("continues the term until the grace window ends, then starts a fresh term on the payment date", () => {
+    expect(renewalTerm(sub, "month", "2026-03-14", 15)).toEqual({
+      lapsed: false,
+      periodStart: "2026-01-31",
+      from: "2026-02-28",
+      periodEnd: "2026-03-31",
+      anchorDay: 31,
+      graceEnd: "2026-03-15",
+    });
+    // today == periodEnd + grace: lapsed (applyPurchase uses the same rule)
+    expect(renewalTerm(sub, "month", "2026-03-15", 15)).toMatchObject({ lapsed: true, periodStart: "2026-03-15", from: "2026-03-15", periodEnd: "2026-04-15", anchorDay: 15 });
   });
 });
 

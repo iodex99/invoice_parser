@@ -1,5 +1,5 @@
 import type { ReactNode } from "react";
-import { requireAdmin } from "@/lib/auth/session";
+import { requirePageAdmin } from "@/lib/auth/session";
 import { can } from "@/lib/auth/roles";
 import { BrandMark } from "@/components/BrandMark";
 import { NavLink } from "@/components/NavLink";
@@ -8,7 +8,7 @@ import { logout } from "./actions";
 export const dynamic = "force-dynamic";
 
 export default async function AdminLayout({ children }: { children: ReactNode }) {
-  const admin = await requireAdmin();
+  const admin = await requirePageAdmin();
   const testMode = !(process.env.RAZORPAY_KEY_ID ?? "").startsWith("rzp_live_");
   return (
     <>
@@ -29,7 +29,11 @@ export default async function AdminLayout({ children }: { children: ReactNode })
           {can(admin.role, "audit:read") ? <NavLink href="/admin/audit">Audit log</NavLink> : null}
         </nav>
         <span className="spacer" />
-        {testMode ? <span className="testmode">RAZORPAY TEST MODE</span> : null}
+        {testMode ? (
+          <span className="testmode">
+            <span className="wide-only">RAZORPAY </span>TEST MODE
+          </span>
+        ) : null}
         <span className="who" title={`${admin.email} (${admin.role})`}>
           <span className="avatar" aria-hidden="true">
             {admin.email.slice(0, 2)}

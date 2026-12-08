@@ -4,7 +4,7 @@
  */
 import { randomBytes } from "node:crypto";
 import { cookies } from "next/headers";
-import { redirect } from "next/navigation";
+import { forbidden, redirect } from "next/navigation";
 import { getAppConfig } from "../config";
 import { prisma } from "../db";
 import { sha256Hex } from "../license-key";
@@ -38,11 +38,33 @@ export async function getAdmin(): Promise<AdminContext | null> {
   return { id: session.adminUser.id, email: session.adminUser.email, role: session.adminUser.role, sessionId: session.id };
 }
 
-/** For server components and actions: the signed-in admin with the permission, else redirect/throw. */
+/** Thrown by requireAdmin when the signed-in admin's role lacks the permission. */
+export class ForbiddenError extends Error {
+  constructor(message = "Forbidden: your role does not allow this action") {
+    super(message);
+    this.name = "ForbiddenError";
+  }
+}
+
+/**
+ * For server actions: the signed-in admin with the permission. Redirects to /login without a session and
+ * throws ForbiddenError (the action is refused, nothing is changed) when the role lacks the permission.
+ */
 export async function requireAdmin(permission?: Permission): Promise<AdminContext> {
   const admin = await getAdmin();
   if (!admin) redirect("/login");
-  if (permission && !can(admin.role, permission)) throw new Error("Forbidden: your role does not allow this action");
+  if (permission && !can(admin.role, permission)) throw new ForbiddenError();
+  return admin;
+}
+
+/**
+ * For server components (pages and layouts): like requireAdmin, but a role without the permission gets the
+ * 403 page (src/app/admin/forbidden.tsx, rendered inside the admin layout) instead of an error.
+ */
+export async function requirePageAdmin(permission?: Permission): Promise<AdminContext> {
+  const admin = await getAdmin();
+  if (!admin) redirect("/login");
+  if (permission && !can(admin.role, permission)) forbidden();
   return admin;
 }
 

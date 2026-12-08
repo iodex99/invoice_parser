@@ -7,6 +7,7 @@ import { randomBytes } from "node:crypto";
 import { computeGstInvoice } from "@invoice-parser/billing-engine";
 import { PrismaClient } from "@prisma/client";
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
+import { getAppConfig } from "@/lib/config";
 import { hmacSha256Hex } from "@/lib/payments/razorpay-signature";
 import { PrismaWebhookRepo } from "@/lib/payments/prisma-webhook-repo";
 import { handleRazorpayWebhook } from "@/lib/payments/webhook";
@@ -26,7 +27,7 @@ describe.skipIf(!url)("Razorpay webhook with PostgreSQL", () => {
   });
   beforeEach(async () => {
     await db.$executeRawUnsafe(
-      'TRUNCATE "Invoice", "InvoiceSequence", "WebhookEvent", "Payment", "Subscription", "LicenseKey", "Firm", "Plan" CASCADE',
+      'TRUNCATE "Invoice", "InvoiceSequence", "WebhookEvent", "Payment", "Subscription", "LicenseKey", "Firm", "Plan", "AdminAuditLog" CASCADE',
     );
   });
 
@@ -125,5 +126,52 @@ describe.skipIf(!url)("Razorpay webhook with PostgreSQL", () => {
     // four paid renewals extend the term by four months; none is lost to a concurrent read-modify-write
     const sub = await db.subscription.findUniqueOrThrow({ where: { firmId } });
     expect(sub.currentPeriodEnd.toISOString().slice(0, 10)).toBe("2027-04-01");
+  });
+
+  it("snapshots the buyer's and supplier's details on the invoice, so a later firm edit does not change it", async () => {
+    const { firmId, amount } = await seed(["order_DB0020"]);
+    await db.firm.update({ where: { id: firmId }, data: { gstin: null, billingAddress: "1 Old Road, Mumbai (TEST)" } });
+    expect((await deliver("evt_db_20", "order_DB0020", "pay_DB0020", amount)).body.outcome).toBe("captured");
+    await db.firm.update({ where: { id: firmId }, data: { name: "Renamed Firm (TEST)", billingAddress: "9 New Street, Pune (TEST)" } });
+    const inv = await db.invoice.findFirstOrThrow();
+    const cfg = getAppConfig();
+    expect(inv).toMatchObject({
+      customerName: "Test Firm (TEST)",
+      customerGstin: null,
+      customerAddress: "1 Old Road, Mumbai (TEST)",
+      customerStateCode: "27",
+      supplierName: cfg.supplierName,
+      supplierGstin: cfg.supplierGstin,
+      supplierAddress: cfg.supplierAddress,
+    });
+  });
+
+  it("a captured seat increase cancels a scheduled seat decrease and audits it", async () => {
+    const { firmId } = await seed([]);
+    await db.subscription.update({ where: { firmId }, data: { pendingSeats: 2 } });
+    const plan = await db.plan.findFirstOrThrow();
+    const breakdown = computeGstInvoice([{ description: "Invoice Parser Pro: +2 seat(s) (TEST)", taxablePaise: 100_000 }], {
+      supplierStateCode: "27",
+      customerStateCode: "27",
+    });
+    await db.payment.create({
+      data: {
+        firmId,
+        purpose: "seat_increase",
+        amountPaise: BigInt(breakdown.totalPaise),
+        razorpayOrderId: "order_DB0030",
+        payTokenHash: randomBytes(32).toString("hex"),
+        intent: { purpose: "seat_increase", planId: plan.id, planCode: "pro", seats: 5, interval: "month" },
+        breakdown: JSON.parse(JSON.stringify(breakdown)),
+      },
+    });
+    expect((await deliver("evt_db_30", "order_DB0030", "pay_DB0030", breakdown.totalPaise)).body.outcome).toBe("captured");
+    const sub = await db.subscription.findUniqueOrThrow({ where: { firmId } });
+    expect(sub.seats).toBe(5);
+    expect(sub.pendingSeats).toBeNull();
+    expect(sub.currentPeriodEnd.toISOString().slice(0, 10)).toBe("2026-12-01");
+    const log = await db.adminAuditLog.findFirstOrThrow({ where: { action: "subscription.seat_decrease_cancelled" } });
+    expect(log).toMatchObject({ adminUserId: null, targetType: "firm", targetId: firmId });
+    expect(log.details).toMatchObject({ purpose: "seat_increase", cancelledPendingSeats: 2, seats: 5 });
   });
 });

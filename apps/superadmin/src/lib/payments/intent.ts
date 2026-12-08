@@ -38,43 +38,73 @@ export interface SubscriptionState {
   pendingSeats: number | null;
 }
 
+/** The paid term a renewal paid on `today` buys. */
+export interface RenewalTerm {
+  /** True when today is on or after the end of the grace window: the renewal starts a fresh term today. */
+  lapsed: boolean;
+  /** Start of the paid term after the renewal (inclusive). For a continuing term this is unchanged. */
+  periodStart: IstDate;
+  /** Start of the newly paid interval: the old term end, or today for a lapsed subscription. */
+  from: IstDate;
+  /** End of the paid term after the renewal (exclusive). */
+  periodEnd: IstDate;
+  anchorDay: number;
+  /** Last day a payment still continues the old term (exclusive bound: periodEnd + grace). */
+  graceEnd: IstDate;
+}
+
+/**
+ * What a renewal paid on `today` does: extend the paid term by one interval from its current end, or, if the
+ * subscription lapsed beyond the grace window, start a fresh term today (new anchor day). Used both to quote
+ * the renewal and to apply it, so the quote and the result agree.
+ */
+export function renewalTerm(
+  sub: Pick<SubscriptionState, "periodStart" | "periodEnd" | "anchorDay">,
+  interval: BillingInterval,
+  today: IstDate,
+  graceDays: number,
+): RenewalTerm {
+  const graceEnd = addDays(sub.periodEnd, graceDays);
+  if (compareIstDate(today, graceEnd) >= 0) {
+    const anchorDay = parseIstDate(today).day;
+    return { lapsed: true, periodStart: today, from: today, periodEnd: nextPeriodEnd(today, interval, anchorDay), anchorDay, graceEnd };
+  }
+  return {
+    lapsed: false,
+    periodStart: sub.periodStart,
+    from: sub.periodEnd,
+    periodEnd: nextPeriodEnd(sub.periodEnd, interval, sub.anchorDay),
+    anchorDay: sub.anchorDay,
+    graceEnd,
+  };
+}
+
 /**
  * Applies a captured purchase.
- *  - renewal: extends the paid term by one interval from its current end; if the subscription
- *    lapsed beyond the grace window, a fresh term starts today (new anchor day).
- *  - seat_increase: new seat count, same term.
- *  - plan_change: new plan/interval/seats; a new term if the interval changed.
+ *  - renewal: see renewalTerm. Clears a scheduled seat decrease (the renewal was priced at it).
+ *  - seat_increase: new seat count, same term. Cancels a scheduled seat decrease: the firm has just paid for
+ *    more seats, so the next renewal must not drop below them.
+ *  - plan_change: new plan/interval/seats; a new term if the interval changed. Also cancels a scheduled
+ *    seat decrease, since the seat count was chosen explicitly with the new plan.
  */
 export function applyPurchase(sub: SubscriptionState, intent: PurchaseIntent, today: IstDate, graceDays: number): SubscriptionState {
   switch (intent.purpose) {
     case "renewal": {
-      const lapsed = compareIstDate(today, addDays(sub.periodEnd, graceDays)) >= 0;
-      if (lapsed) {
-        const anchorDay = parseIstDate(today).day;
-        return {
-          ...sub,
-          planId: intent.planId,
-          seats: intent.seats,
-          interval: intent.interval,
-          status: "active",
-          anchorDay,
-          periodStart: today,
-          periodEnd: nextPeriodEnd(today, intent.interval, anchorDay),
-          pendingSeats: null,
-        };
-      }
+      const term = renewalTerm(sub, intent.interval, today, graceDays);
       return {
         ...sub,
         planId: intent.planId,
         seats: intent.seats,
         interval: intent.interval,
         status: "active",
-        periodEnd: nextPeriodEnd(sub.periodEnd, intent.interval, sub.anchorDay),
+        anchorDay: term.anchorDay,
+        periodStart: term.periodStart,
+        periodEnd: term.periodEnd,
         pendingSeats: null,
       };
     }
     case "seat_increase":
-      return { ...sub, seats: Math.max(sub.seats, intent.seats) };
+      return { ...sub, seats: Math.max(sub.seats, intent.seats), pendingSeats: null };
     case "plan_change": {
       const p: Period | undefined = intent.newPeriod;
       return {
@@ -82,6 +112,7 @@ export function applyPurchase(sub: SubscriptionState, intent: PurchaseIntent, to
         planId: intent.planId,
         seats: intent.seats,
         interval: intent.interval,
+        pendingSeats: null,
         ...(p ? { periodStart: p.start, periodEnd: p.end, anchorDay: parseIstDate(p.start).day } : {}),
       };
     }

@@ -4,7 +4,8 @@ import { getAppConfig } from "../config";
 import { paise } from "../db";
 import { istToDbDate } from "../ist";
 import { applyPurchase, purchaseIntentSchema } from "./intent";
-import { subscriptionState } from "../billing";
+import { graceDaysFor, subscriptionState } from "../billing";
+import { invoicePartySnapshot } from "../invoice-parties";
 import type { PaymentRecord, WebhookRepo, WebhookTx } from "./webhook";
 
 type Tx = Prisma.TransactionClient;
@@ -71,7 +72,7 @@ class PrismaWebhookTx implements WebhookTx {
     if (!sub) throw new Error(`payment ${paymentId}: firm has no subscription`);
     const intent = purchaseIntentSchema.parse(payment.intent);
     const today = toIstDate(at);
-    const graceDays = payment.firm.graceDaysOverride ?? sub.plan.graceDays;
+    const graceDays = graceDaysFor(payment.firm, sub.plan);
     const next = applyPurchase(subscriptionState(sub), intent, today, graceDays);
     await this.tx.subscription.update({
       where: { id: sub.id },
@@ -86,6 +87,19 @@ class PrismaWebhookTx implements WebhookTx {
         pendingSeats: next.pendingSeats,
       },
     });
+    if (sub.pendingSeats !== null && next.pendingSeats === null && intent.purpose !== "renewal") {
+      // A paid seat increase or plan change cancels a scheduled seat decrease (see applyPurchase). Recorded in the
+      // same transaction; there is no admin user behind a webhook.
+      await this.tx.adminAuditLog.create({
+        data: {
+          adminUserId: null,
+          action: "subscription.seat_decrease_cancelled",
+          targetType: "firm",
+          targetId: payment.firmId,
+          details: { paymentId: payment.id, purpose: intent.purpose, cancelledPendingSeats: sub.pendingSeats, seats: next.seats },
+        },
+      });
+    }
     const breakdown = payment.breakdown as unknown as InvoiceBreakdown;
     const num = await allocateInvoiceNumber(this.tx, today, cfg.invoicePrefix);
     await this.tx.invoice.create({
@@ -96,8 +110,7 @@ class PrismaWebhookTx implements WebhookTx {
         firmId: payment.firmId,
         paymentId: payment.id,
         issueDate: istToDbDate(today),
-        customerName: payment.firm.name,
-        customerGstin: payment.firm.gstin,
+        ...invoicePartySnapshot(payment.firm, cfg),
         supplierStateCode: breakdown.supplierStateCode,
         customerStateCode: breakdown.customerStateCode,
         taxablePaise: BigInt(breakdown.taxablePaise),

@@ -1,7 +1,7 @@
 import { generateKeyPairSync } from "node:crypto";
 import { describe, expect, it } from "vitest";
 import { publicKeyFromRaw, rawPublicKey, verifyEnvelope } from "@/lib/envelope";
-import { artifactHostAllowed, buildManifestPayload, signManifest, type ReleaseRecord } from "@/lib/releases/manifest";
+import { artifactHostAllowed, buildManifestPayload, releaseStatuses, signManifest, type ReleaseRecord } from "@/lib/releases/manifest";
 import { compareSemver } from "@/lib/releases/semver";
 
 const art = [{ name: "Setup.exe", url: "https://releases.offmanual.example/Setup.exe", sha256: "a".repeat(64), size: 1000 }];
@@ -48,5 +48,24 @@ describe("release manifest", () => {
     expect(artifactHostAllowed("https://evil.example/a.exe", hosts)).toBe(false);
     expect(artifactHostAllowed("https://releases.offmanual.example.evil.example/a.exe", hosts)).toBe(false);
     expect(artifactHostAllowed("not a url", hosts)).toBe(false);
+  });
+});
+
+describe("release statuses for the admin list", () => {
+  it("labels only the release the manifest serves on each channel as live", () => {
+    const rs = [rel("0.2.4"), rel("0.3.0"), rel("0.3.1", true), rel("0.3.2"), rel("0.4.0-beta.1", false, "beta"), rel("0.3.9", true, "beta")];
+    const st = releaseStatuses(rs);
+    expect(rs.map((r) => `${r.channel}:${r.version}=${st.get(r)}`)).toEqual([
+      "stable:0.2.4=superseded",
+      "stable:0.3.0=superseded",
+      "stable:0.3.1=rolled_back",
+      "stable:0.3.2=live",
+      "beta:0.4.0-beta.1=live",
+      "beta:0.3.9=rolled_back",
+    ]);
+    for (const ch of ["stable", "beta"] as const) {
+      const live = rs.find((r) => r.channel === ch && st.get(r) === "live");
+      expect(buildManifestPayload(rs, ch, "k1")?.version).toBe(live?.version);
+    }
   });
 });

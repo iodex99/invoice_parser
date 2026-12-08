@@ -263,7 +263,7 @@ export async function createOrder(_prev: OrderState, fd: FormData): Promise<Orde
     const today = toIstDate(new Date());
     let quote: Quote;
     if (f.purpose === "renewal") {
-      quote = quoteRenewal(firm, sub, sub.plan, cfg.supplierStateCode);
+      quote = quoteRenewal(firm, sub, sub.plan, today, cfg.supplierStateCode);
     } else if (f.purpose === "seat_increase") {
       quote = quoteSeatChange(firm, sub, sub.plan, Number(f.seats), today, cfg.supplierStateCode);
     } else {

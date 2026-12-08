@@ -75,6 +75,11 @@ licences (`IPL1`) and release manifests (`IPM1`). A base64 48-byte PKCS#8 DER pr
    signed webhook (`HMAC-SHA256(raw body, webhook secret)`, idempotent on `x-razorpay-event-id`) extends the
    subscription and issues the tax invoice.
 5. Test cards and UPI ids are listed in Razorpay's test-mode documentation.
+6. The tax invoice stores the buyer's name, GSTIN, billing address and state, and the supplier's name, GSTIN
+   and address (`SUPPLIER_NAME`, `SUPPLIER_GSTIN`, `SUPPLIER_ADDRESS`) as they were when it was issued, so an
+   issued invoice does not change when the firm or the configuration is edited. Invoices issued before migration
+   `20261208000000_invoice_party_snapshot` got the firm's address at migration time and show the current supplier
+   configuration.
 
 **Live payments are refused.** If `RAZORPAY_KEY_ID` starts with `rzp_live_`, the server will not start
 unless `ALLOW_LIVE_PAYMENTS=true`. Do not set `ALLOW_LIVE_PAYMENTS` without the business owner's

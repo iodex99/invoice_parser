@@ -1,8 +1,9 @@
 "use client";
 
-import { useActionState } from "react";
+import { useActionState, useState } from "react";
 import { formatInr } from "@invoice-parser/billing-engine";
-import { createLicenseKey, createOrder, type LicenseKeyState, type OrderState } from "../../actions";
+import { clampSeats } from "@/lib/plan-picker";
+import { createLicenseKey, createOrder, startSubscription, type LicenseKeyState, type OrderState } from "../../actions";
 
 export function LicenseKeyForm({ firmId }: { firmId: string }) {
   const [state, action, pending] = useActionState<LicenseKeyState, FormData>(createLicenseKey, {});
@@ -44,6 +45,71 @@ export function OrderForm(props: { firmId: string; purpose: "renewal" | "seat_in
       <button type="submit" disabled={pending}>
         {pending ? "Creating order..." : props.label}
       </button>
+    </form>
+  );
+}
+
+interface StartPlan {
+  id: string;
+  label: string;
+  minSeats: number;
+  maxSeats: number | null;
+}
+
+/**
+ * Start a subscription. Defaults to the smallest plan at its minimum seats; switching plan keeps the seat count
+ * inside the new plan's limits. Without JavaScript the server still checks the limits.
+ */
+export function StartSubscriptionForm(props: { firmId: string; plans: StartPlan[]; defaultPlanId: string; defaultSeats: number }) {
+  const [planId, setPlanId] = useState(props.defaultPlanId);
+  const [seats, setSeats] = useState(String(props.defaultSeats));
+  const plan = props.plans.find((p) => p.id === planId) ?? props.plans[0];
+  return (
+    <form action={startSubscription} className="stack">
+      <input type="hidden" name="firmId" value={props.firmId} />
+      <label>
+        Plan
+        <select
+          name="planId"
+          required
+          value={planId}
+          onChange={(e) => {
+            const next = props.plans.find((p) => p.id === e.target.value);
+            setPlanId(e.target.value);
+            if (next) setSeats(String(clampSeats(Number(seats), next)));
+          }}
+        >
+          {props.plans.map((p) => (
+            <option key={p.id} value={p.id}>
+              {p.label}, {p.maxSeats === null ? `${p.minSeats}+ seats` : `${p.minSeats}-${p.maxSeats} seats`}
+            </option>
+          ))}
+        </select>
+      </label>
+      <label>
+        Seats
+        <input
+          name="seats"
+          type="number"
+          min={plan?.minSeats ?? 1}
+          max={plan?.maxSeats ?? undefined}
+          value={seats}
+          onChange={(e) => setSeats(e.target.value)}
+          required
+        />
+      </label>
+      <label>
+        Interval
+        <select name="interval" defaultValue="year">
+          <option value="month">month</option>
+          <option value="year">year</option>
+        </select>
+      </label>
+      <label>
+        Start date (IST, blank = today)
+        <input name="startDate" type="date" />
+      </label>
+      <button type="submit">Start subscription (trial / offline payment)</button>
     </form>
   );
 }

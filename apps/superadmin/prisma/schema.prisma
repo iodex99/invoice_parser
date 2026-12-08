@@ -253,8 +253,17 @@ model Invoice {
   paymentId         String?  @unique
   payment           Payment? @relation(fields: [paymentId], references: [id])
   issueDate         DateTime @db.Date
+  // Buyer and supplier details as they were when the invoice was issued. An issued invoice never changes when
+  // the firm or the configuration is edited later.
   customerName      String
   customerGstin     String?
+  /// The firm's billing address at issue time.
+  customerAddress   String?
+  /// Off Manual's name, GSTIN and address from configuration at issue time (null on invoices issued before
+  /// these were stored; the invoice page then shows the current configuration).
+  supplierName      String?
+  supplierGstin     String?
+  supplierAddress   String?
   supplierStateCode String   @db.Char(2)
   customerStateCode String   @db.Char(2)
   taxablePaise      BigInt

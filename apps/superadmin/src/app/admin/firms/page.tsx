@@ -1,13 +1,13 @@
 import Link from "next/link";
 import { GST_STATE_CODES } from "@invoice-parser/billing-engine";
-import { requireAdmin } from "@/lib/auth/session";
+import { requirePageAdmin } from "@/lib/auth/session";
 import { can } from "@/lib/auth/roles";
 import { prisma } from "@/lib/db";
 import { dbDateDisplay } from "@/lib/ist";
 import { createFirm } from "../actions";
 
 export default async function FirmsPage({ searchParams }: { searchParams: Promise<{ q?: string }> }) {
-  const admin = await requireAdmin("firms:read");
+  const admin = await requirePageAdmin("firms:read");
   const { q } = await searchParams;
   const query = (q ?? "").slice(0, 100);
   const firms = await prisma.firm.findMany({
@@ -28,7 +28,8 @@ export default async function FirmsPage({ searchParams }: { searchParams: Promis
           Search
         </button>
       </form>
-      <table style={{ marginTop: 12 }}>
+      <div className="table-wrap" style={{ marginTop: 12 }}>
+      <table>
         <thead>
           <tr>
             <th>Name</th>
@@ -41,6 +42,13 @@ export default async function FirmsPage({ searchParams }: { searchParams: Promis
           </tr>
         </thead>
         <tbody>
+          {firms.length === 0 ? (
+            <tr>
+              <td colSpan={7} className="empty">
+                {query ? `No firm matches "${query}".` : "No firms yet."}
+              </td>
+            </tr>
+          ) : null}
           {firms.map((f) => (
             <tr key={f.id}>
               <td>
@@ -53,11 +61,12 @@ export default async function FirmsPage({ searchParams }: { searchParams: Promis
               </td>
               <td>{f.subscription ? `${f.subscription.plan.name} (${f.subscription.interval})` : "-"}</td>
               <td className="num">{f.subscription?.seats ?? "-"}</td>
-              <td>{f.subscription ? dbDateDisplay(f.subscription.currentPeriodEnd) : "-"}</td>
+              <td className="nowrap">{f.subscription ? dbDateDisplay(f.subscription.currentPeriodEnd) : "-"}</td>
             </tr>
           ))}
         </tbody>
       </table>
+      </div>
       {can(admin.role, "firms:write") ? (
         <>
           <h2>New firm</h2>

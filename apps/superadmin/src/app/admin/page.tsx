@@ -1,9 +1,10 @@
 import Link from "next/link";
 import type { ReactNode } from "react";
-import { requireAdmin } from "@/lib/auth/session";
+import { requirePageAdmin } from "@/lib/auth/session";
 import { prisma } from "@/lib/db";
 import { loadAttention, QUIET_AFTER_DAYS, RENEWAL_WINDOW_DAYS } from "@/lib/attention";
 import { ist } from "@/lib/format";
+import { severityTone } from "@/lib/labels";
 import { createNotification } from "./actions";
 
 function Stat({ icon, label, children }: { icon: string; label: string; children: ReactNode }) {
@@ -32,7 +33,7 @@ function Stat({ icon, label, children }: { icon: string; label: string; children
 }
 
 export default async function Dashboard() {
-  await requireAdmin("firms:read");
+  await requirePageAdmin("firms:read");
   const [firms, activeSubs, installations, pendingPayments, notifications, attention] = await Promise.all([
     prisma.firm.count(),
     prisma.subscription.count({ where: { status: "active" } }),
@@ -65,16 +66,17 @@ export default async function Dashboard() {
           subscriptions, and every installation checked in within {QUIET_AFTER_DAYS} days.
         </div>
       ) : (
-        <table>
+        <div className="table-wrap compact">
+        <table className="attention">
           <tbody>
             {attention.map((a, i) => (
               <tr key={`${a.firmId}-${i}`}>
-                <td style={{ width: 90 }}>
+                <td className="sev">
                   <span className={`badge ${a.severity === "critical" ? "bad" : a.severity === "warning" ? "warn" : ""}`}>
                     {a.severity === "critical" ? "urgent" : a.severity === "warning" ? "check" : "upcoming"}
                   </span>
                 </td>
-                <td style={{ width: 260 }}>
+                <td className="firm">
                   <Link href={`/admin/firms/${a.firmId}`}>{a.firmName}</Link>
                 </td>
                 <td>{a.text}</td>
@@ -82,6 +84,7 @@ export default async function Dashboard() {
             ))}
           </tbody>
         </table>
+        </div>
       )}
       <h2>Notifications to all firms</h2>
       <div className="card">
@@ -106,24 +109,35 @@ export default async function Dashboard() {
           <button type="submit">Post to all firms</button>
         </form>
       </div>
-      <table>
-        <thead>
-          <tr>
-            <th>When</th>
-            <th>Severity</th>
-            <th>Title</th>
-          </tr>
-        </thead>
-        <tbody>
-          {notifications.map((n) => (
-            <tr key={n.id}>
-              <td>{ist(n.createdAt)}</td>
-              <td>{n.severity}</td>
-              <td>{n.title}</td>
+      <div className="table-wrap compact">
+        <table>
+          <thead>
+            <tr>
+              <th>When</th>
+              <th>Severity</th>
+              <th>Title</th>
             </tr>
-          ))}
-        </tbody>
-      </table>
+          </thead>
+          <tbody>
+            {notifications.length === 0 ? (
+              <tr>
+                <td colSpan={3} className="empty">
+                  No notifications to all firms yet.
+                </td>
+              </tr>
+            ) : null}
+            {notifications.map((n) => (
+              <tr key={n.id}>
+                <td className="nowrap">{ist(n.createdAt)}</td>
+                <td>
+                  <span className={`badge ${severityTone(n.severity)}`}>{n.severity}</span>
+                </td>
+                <td>{n.title}</td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      </div>
     </>
   );
 }
