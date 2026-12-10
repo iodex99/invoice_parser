@@ -1,20 +1,23 @@
 /**
  * "Photograph with phone": shows a one-time QR code for the phone, and the invoices as they arrive.
  *
- * Closing this window closes the code, so no code is left working on a screen nobody is watching.
+ * The person first chooses how long the code works and, with two-step sign-in on, enters a fresh code from their
+ * authenticator: the QR code is a way into the server, so it is shown only to them. Closing this window closes the
+ * code, so no code is left working on a screen nobody is watching.
  */
 import type { DocumentStatus } from '@invoice-parser/shared-types';
-import { useEffect, useRef, useState, type ReactNode } from 'react';
+import { useEffect, useRef, useState, type FormEvent, type ReactNode } from 'react';
 import { errorMessage, get, post } from '../api';
 import { useInterval } from '../hooks';
 import {
   countdown,
   endedReason,
+  minutesLabel,
   phoneStatus,
   type CaptureConfig,
   type CaptureSessionView,
 } from '../lib/capture';
-import { Button, DOC_STATUS_LABEL, ErrorBox, Loading, Modal, Notice } from './ui';
+import { Button, DOC_STATUS_LABEL, ErrorBox, Loading, Modal, Notice, SelectField, TextField } from './ui';
 
 export function PhoneCaptureDialog({
   companyId,
@@ -33,21 +36,33 @@ export function PhoneCaptureDialog({
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const [now, setNow] = useState(() => Date.now());
+  const [preparing, setPreparing] = useState(true);
+  const [minutes, setMinutes] = useState('15');
+  const [code, setCode] = useState('');
   const live = useRef<string | null>(null);
 
-  const start = async (): Promise<void> => {
+  const start = async (e?: FormEvent): Promise<void> => {
+    e?.preventDefault();
     setBusy(true);
     setError(null);
     try {
-      const s = await post<CaptureSessionView>('/api/capture-sessions', { company_id: companyId, batch_id: batchId });
+      const s = await post<CaptureSessionView>('/api/capture-sessions', {
+        company_id: companyId,
+        // a new code after one ended keeps adding to the same batch
+        batch_id: batchId ?? session?.batch_id ?? null,
+        minutes: Number(minutes),
+        ...(config?.code_required ? { code: code.replace(/\s/g, '') } : {}),
+      });
       // The address holds the code's secrets: keep only the picture of it, and only while the code is open.
       const { url: _url, qr: picture, ...view } = s;
       live.current = s.id;
       setQr(picture ?? null);
       setSession(view);
-    } catch (e) {
-      setError(errorMessage(e));
+      setPreparing(false);
+    } catch (err) {
+      setError(errorMessage(err));
     } finally {
+      setCode('');
       setBusy(false);
     }
   };
@@ -59,7 +74,7 @@ export function PhoneCaptureDialog({
         const c = await get<CaptureConfig>('/api/capture/config');
         if (cancelled) return;
         setConfig(c);
-        if (c.enabled) await start();
+        setMinutes(String(c.default_minutes));
       } catch (e) {
         if (!cancelled) setError(errorMessage(e));
       }
@@ -122,10 +137,8 @@ export function PhoneCaptureDialog({
             <Button busy={busy} onClick={() => void closeCode()}>
               Close the code
             </Button>
-          ) : config?.enabled ? (
-            <Button busy={busy} onClick={() => void start()}>
-              Make a new code
-            </Button>
+          ) : config?.enabled && !preparing ? (
+            <Button onClick={() => setPreparing(true)}>Make a new code</Button>
           ) : null}
           <Button variant="primary" onClick={onClose}>
             Done
@@ -142,7 +155,38 @@ export function PhoneCaptureDialog({
           Help → Phone capture.
         </Notice>
       ) : null}
-      {session ? (
+      {config?.enabled && preparing ? (
+        <form className="stack capture-prepare" onSubmit={(e) => void start(e)}>
+          <p>
+            The phone scans a QR code to send photos to this server. Choose how long the code should work; it stops
+            sooner if you close this window.
+          </p>
+          <SelectField
+            label="Keep the code working for"
+            value={minutes}
+            onChange={setMinutes}
+            options={config.minute_choices.map((m) => ({ value: String(m), label: minutesLabel(m) }))}
+          />
+          {config.code_required ? (
+            <TextField
+              label="Code from your authenticator app"
+              value={code}
+              onChange={setCode}
+              required
+              autoFocus
+              maxLength={10}
+              autoComplete="one-time-code"
+              hint="Two-step sign-in is on for your account, so the QR code is shown only after a fresh code."
+            />
+          ) : null}
+          <div className="row gap">
+            <Button type="submit" variant="primary" busy={busy}>
+              Show QR code
+            </Button>
+          </div>
+        </form>
+      ) : null}
+      {session && !preparing ? (
         <div className="capture-grid">
           <div className="capture-code">
             {open && qr?.startsWith('data:image/png;base64,') ? (
@@ -155,8 +199,7 @@ export function PhoneCaptureDialog({
             {open ? <div className="capture-timer">{countdown(session.ends_at, now)}</div> : null}
             {open ? (
               <p className="small muted capture-caption">
-                Works for one phone. Stops after {config?.idle_minutes ?? 10} minutes unused, or when this window
-                closes.
+                Works for one phone, until the time runs out or this window closes.
               </p>
             ) : (
               <p className="small muted capture-caption">{endedReason(session)}</p>

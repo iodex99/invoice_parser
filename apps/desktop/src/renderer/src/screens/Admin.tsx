@@ -16,7 +16,7 @@ import {
 import { useLoad } from '../hooks';
 import { formatDateTime } from '../lib/format';
 import { useSession } from '../state/session';
-import { ChangePasswordForm } from './Auth';
+import { AuthLayout, ChangePasswordForm } from './Auth';
 
 // Staff do all the daily work; the Firm Admin also runs the installation. ("reviewer" accounts from before the
 // roles were merged have the same permissions as User and are shown as User.)
@@ -41,14 +41,16 @@ function EditUserDialog({
   const [name, setName] = useState(user.display_name);
   const [role, setRole] = useState<Role>(user.role === 'reviewer' ? 'user' : user.role);
   const [active, setActive] = useState(user.active);
+  const [totpRequired, setTotpRequired] = useState(user.totp_required);
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const save = async (e: FormEvent): Promise<void> => {
     e.preventDefault();
-    const change: Partial<Pick<User, 'role' | 'active' | 'display_name'>> = {};
+    const change: Partial<Pick<User, 'role' | 'active' | 'display_name' | 'totp_required'>> = {};
     if (name.trim() !== user.display_name) change.display_name = name.trim();
     if (role !== (user.role === 'reviewer' ? 'user' : user.role)) change.role = role;
     if (active !== user.active) change.active = active;
+    if (totpRequired !== user.totp_required) change.totp_required = totpRequired;
     if (!Object.keys(change).length) {
       onClose();
       return;
@@ -75,6 +77,15 @@ function EditUserDialog({
           sign in
         </label>
         {isMe ? <p className="small muted">You cannot switch off your own account.</p> : null}
+        <label className="check">
+          <input type="checkbox" checked={totpRequired} onChange={(e) => setTotpRequired(e.target.checked)} /> Require
+          two-step sign-in
+        </label>
+        <p className="small muted">
+          {totpRequired && !user.totp_enabled
+            ? 'They will have to set it up before they can do anything else.'
+            : 'When required, they cannot turn it off themselves.'}
+        </p>
         <ErrorBox message={error} />
         <div className="row gap">
           <Button type="submit" variant="primary" busy={busy}>
@@ -93,6 +104,7 @@ function NewUserForm({ onCreated }: { onCreated: () => void }): ReactNode {
   const [name, setName] = useState('');
   const [role, setRole] = useState<Role>('user');
   const [password, setPassword] = useState('');
+  const [totpRequired, setTotpRequired] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const submit = async (e: FormEvent): Promise<void> => {
@@ -105,11 +117,16 @@ function NewUserForm({ onCreated }: { onCreated: () => void }): ReactNode {
         display_name: name.trim(),
         role,
         password,
+        totp_required: totpRequired,
       });
-      notify(`Created ${username}. They must change the password at first sign-in.`, 'success');
+      notify(
+        `Created ${username}. They must change the password${totpRequired ? ' and set up two-step sign-in' : ''} at first sign-in.`,
+        'success',
+      );
       setUsername('');
       setName('');
       setPassword('');
+      setTotpRequired(false);
       onCreated();
     } catch (err) {
       setError(errorMessage(err));
@@ -128,6 +145,10 @@ function NewUserForm({ onCreated }: { onCreated: () => void }): ReactNode {
         <TextField label="Temporary password" type="password" value={password} onChange={setPassword} required
           maxLength={256} autoComplete="new-password" hint="At least 10 characters. Tell the person in person." />
       </div>
+      <label className="check">
+        <input type="checkbox" checked={totpRequired} onChange={(e) => setTotpRequired(e.target.checked)} /> Require
+        two-step sign-in (set up at first sign-in)
+      </label>
       <ErrorBox message={error} />
       <Button type="submit" variant="primary" busy={busy}>
         Create user
@@ -137,9 +158,32 @@ function NewUserForm({ onCreated }: { onCreated: () => void }): ReactNode {
 }
 
 export function UsersScreen(): ReactNode {
-  const { user: me, readOnly, notify } = useSession();
+  const { user: me, setUser, readOnly, notify } = useSession();
   const list = useLoad(() => get<User[]>('/api/users'), []);
   const [error, setError] = useState<string | null>(null);
+  const [requiring, setRequiring] = useState<string | null>(null);
+
+  const setRequired = async (u: User, required: boolean): Promise<void> => {
+    setRequiring(u.id);
+    setError(null);
+    try {
+      const saved = await patch<User>(`/api/users/${u.id}`, { totp_required: required });
+      notify(
+        required
+          ? saved.totp_enabled
+            ? `Two-step sign-in is now required for ${u.username}; they cannot turn it off.`
+            : `${u.username} must set up two-step sign-in before doing anything else.`
+          : `Two-step sign-in is optional for ${u.username} again.`,
+        'success',
+      );
+      if (u.id === me.id) setUser({ ...me, totp_required: saved.totp_required, totp_setup_required: saved.totp_setup_required });
+      await list.reload();
+    } catch (e) {
+      setError(errorMessage(e));
+    } finally {
+      setRequiring(null);
+    }
+  };
   const [resetFor, setResetFor] = useState<User | null>(null);
   const [totpFor, setTotpFor] = useState<User | null>(null);
   const [editing, setEditing] = useState<User | null>(null);
@@ -224,7 +268,24 @@ export function UsersScreen(): ReactNode {
                 </td>
                 <td>{roleName(u.role)}</td>
                 <td>{u.active ? 'Active' : 'Switched off'}</td>
-                <td>{u.totp_enabled ? `On (${u.recovery_codes_left ?? 0} codes left)` : 'Off'}</td>
+                <td>
+                  <div>
+                    {u.totp_enabled
+                      ? `On (${u.recovery_codes_left ?? 0} codes left)`
+                      : u.totp_required
+                        ? 'Not set up yet'
+                        : 'Off'}
+                  </div>
+                  <label className="check small" title="Require two-step sign-in for this person">
+                    <input
+                      type="checkbox"
+                      checked={u.totp_required}
+                      disabled={readOnly || requiring === u.id}
+                      onChange={(e) => void setRequired(u, e.target.checked)}
+                    />{' '}
+                    Required
+                  </label>
+                </td>
                 <td>{formatDateTime(u.last_login_at)}</td>
                 <td className="right nowrap">
                   <Button small disabled={readOnly} onClick={() => setEditing(u)}>
@@ -344,7 +405,13 @@ function TotpSection(): ReactNode {
               <li key={c}>{c}</li>
             ))}
           </ol>
-          <Button small onClick={() => setCodes(null)}>
+          <Button
+            small
+            onClick={() => {
+              setCodes(null);
+              if (user.totp_setup_required) setUser({ ...user, totp_setup_required: false });
+            }}
+          >
             I have saved them
           </Button>
         </Notice>
@@ -353,9 +420,13 @@ function TotpSection(): ReactNode {
           <p>
             On. {user.recovery_codes_left ?? 0} recovery code(s) left.
           </p>
-          <Button disabled={readOnly} onClick={() => setDisabling(true)}>
-            Turn off…
-          </Button>
+          {user.totp_required ? (
+            <p className="small muted">Your Firm Admin requires two-step sign-in for your account.</p>
+          ) : (
+            <Button disabled={readOnly} onClick={() => setDisabling(true)}>
+              Turn off…
+            </Button>
+          )}
         </>
       ) : setup ? (
         <form onSubmit={(e) => void enable(e)} className="stack">
@@ -384,7 +455,7 @@ function TotpSection(): ReactNode {
       ) : (
         <>
           <p>Off. Two-step sign-in asks for a code from your phone in addition to your password.</p>
-          <Button variant="primary" busy={busy} disabled={readOnly} onClick={() => void start()}>
+          <Button variant="primary" busy={busy} disabled={readOnly && !user.totp_setup_required} onClick={() => void start()}>
             Set up two-step sign-in
           </Button>
         </>
@@ -447,3 +518,22 @@ export function AccountScreen(): ReactNode {
   );
 }
 
+/** Shown instead of the app when a Firm Admin requires two-step sign-in and it is not set up yet. */
+export function ForcedTotpSetup(): ReactNode {
+  const { signOut } = useSession();
+  return (
+    <AuthLayout>
+      <div className="auth-card auth-card-wide">
+        <div className="auth-eyebrow">Security</div>
+        <h1>Set up two-step sign-in</h1>
+        <p className="small muted">
+          Your Firm Admin requires two-step sign-in for your account. Set it up to continue; you will need your phone.
+        </p>
+        <TotpSection />
+        <Button variant="ghost" small onClick={() => void signOut()}>
+          Sign out
+        </Button>
+      </div>
+    </AuthLayout>
+  );
+}

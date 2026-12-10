@@ -23,7 +23,7 @@ tested), **Partial**, or **Open** (accepted or planned). Owner of open items: Of
 
 | # | Threat | Control | Status |
 |---|---|---|---|
-| S1 | Another local user or process calls the API pretending to be staff | Bearer sessions (opaque 256-bit tokens, stored hashed), idle and absolute expiry, Argon2id passwords, lockout, optional TOTP; the token never reaches the renderer | Mitigated |
+| S1 | Another local user or process calls the API pretending to be staff | Bearer sessions (opaque 256-bit tokens, stored hashed), idle and absolute expiry, Argon2id passwords, lockout, TOTP (optional, or required per person by a Firm Admin); the token never reaches the renderer | Mitigated |
 | S2 | A web page in a browser on the server reaches the API (DNS rebinding) | Host-header allowlist (127.0.0.1/localhost), no cookies (no ambient credentials), no CORS | Mitigated |
 | S3 | Forged licence | Ed25519 signature over received bytes; keyring shipped in the app; test keys refused unless explicitly enabled | Mitigated |
 | S4 | Malicious update | Signed manifest, HTTPS, size and SHA-256 checks, Authenticode status check; installs are started only by an admin | Partial: Authenticode needs Off Manual's code-signing certificate |

@@ -107,6 +107,20 @@ All notable changes. Versions follow semantic versioning. Dates are IST.
   company (migration `0005`), and each export lists the masters it needs that are not in the client's Tally.
 - Interstate sales/purchase ledgers can be named per rate with `sales_interstate:<rate>` overrides. A
   `sales:<rate>` override no longer names an interstate sale when an interstate ledger is set.
+- **Several Tally masters files at once:** besides *All Masters*, the parts TallyPrime exports (Accounting,
+  Inventory, Statutory and Payroll Masters) can be chosen together and are read as one; a master in more than one
+  file is taken once. The form lists each file read and notes what is missing (no ledgers, no GST registration,
+  no inventory). A transactions export is refused with a reason.
+
+### Added (security and help)
+- **Two-step sign-in required per user:** a Firm Admin ticks *Required* for a person in the user list (or when
+  creating or editing them). Until it is set up that person can do nothing else, and they cannot turn it off
+  (migration `0006`).
+- **Phone capture:** the person chooses how long the QR code works (up to the server's limit), and with two-step
+  sign-in on enters a fresh authenticator code before the QR code is shown. Wrong codes count towards the lockout.
+- **How-to guides** under Help (also found with Ctrl + K): setting up a company from Tally, uploading,
+  phone capture, review, bulk approval, exporting and importing in TallyPrime, downloads, two-step sign-in,
+  users and backups.
 
 ### Changed
 - **Roles:** User now does all the daily work (upload, review, approve, Tally export and download, add and edit
@@ -124,6 +138,7 @@ All notable changes. Versions follow semantic versioning. Dates are IST.
   still works.
 
 ### Fixed
+- After a forced password change, the company list stayed empty until the next sign-in; it now loads at once.
 - **Place of supply in the Tally export** was copied as printed ("29-Karnataka", "Karnataka (29)"). It is now the
   state's name for the code read from it, as Tally expects; the reading itself is unchanged.
 - **Export file name time:** the downloaded workbook was named with the UTC time on a server whose clock is set to

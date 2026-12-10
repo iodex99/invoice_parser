@@ -34,6 +34,7 @@ function mergeLines(current: string, add: string[]): string {
 
 function tallySummary(c: Record<string, number>): string {
   const parts = [
+    ...((c.files ?? 1) > 1 ? [`${formatCount(c.files ?? 0)} files`] : []),
     `${formatCount(c.gst_registrations ?? 0)} GST registration(s)`,
     `${formatCount(c.ledgers ?? 0)} ledgers (${formatCount(c.parties_linked ?? 0)} parties linked by GSTIN)`,
     `${formatCount(c.stock_items ?? 0)} stock items`,
@@ -166,12 +167,14 @@ function CompanyEditor({
           <div>
             <strong>{company ? 'Update from TallyPrime' : 'Fill from TallyPrime'}</strong>
             <p className="small muted">
-              In TallyPrime: Export → Masters → All Masters, format JSON. The file is read on this server and fills the
-              GSTIN, state, PAN and ledger names below. You can change anything before saving.
+              In TallyPrime: Export → Masters, format JSON. Export <strong>All Masters</strong>, or the parts
+              (Accounting, Inventory, Statutory, Payroll Masters) and choose them together. The more the app knows
+              about the company, the better it maps ledgers and checks exports. The files are read on this server and
+              fill the GSTIN, state, PAN and ledger names below; you can change anything before saving.
             </p>
           </div>
           <Button busy={reading} onClick={() => void readTally()}>
-            Choose masters file…
+            Choose masters files…
           </Button>
         </div>
       ) : null}
@@ -179,6 +182,15 @@ function CompanyEditor({
         <Notice kind="success">
           Read from Tally: {tallySummary(tally.counts)}. Check the details below, then{' '}
           {company ? 'save' : 'create the company'}.
+          {tally.sources.length > 1 ? (
+            <ul className="compact-list small">
+              {tally.sources.map((src, i) => (
+                <li key={i}>
+                  File {i + 1}: {src.label}, {formatCount(src.masters)} masters
+                </li>
+              ))}
+            </ul>
+          ) : null}
           {tally.notes.length ? (
             <ul className="compact-list small">
               {tally.notes.map((n) => (

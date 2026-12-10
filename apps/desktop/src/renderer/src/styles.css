@@ -3405,6 +3405,60 @@ tr.sev-warning > td:first-child {
   color: var(--accent-text);
   font-weight: 700;
 }
+.guide-search {
+  width: 300px;
+  max-width: 100%;
+}
+.guide {
+  border-top: 1px solid var(--line);
+  padding: 10px 0;
+}
+.guide summary {
+  cursor: pointer;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 4px 12px;
+  list-style: none;
+}
+.guide summary::-webkit-details-marker {
+  display: none;
+}
+.guide summary::before {
+  content: '';
+  width: 7px;
+  height: 7px;
+  border-right: 2px solid var(--accent-text);
+  border-bottom: 2px solid var(--accent-text);
+  transform: translateY(-2px) rotate(-45deg);
+  transition: transform 0.15s var(--ease);
+  flex: none;
+}
+.guide[open] summary::before {
+  transform: translateY(-4px) rotate(45deg);
+}
+.guide summary:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+.guide-title {
+  font-weight: 600;
+}
+.guide[open] {
+  padding-bottom: 14px;
+}
+.guide[open] .help-steps {
+  margin-top: 10px;
+}
+.capture-prepare {
+  max-width: 460px;
+}
+.auth-card.auth-card-wide {
+  width: 560px;
+}
+.auth-card-wide .card {
+  margin: 0;
+}
 .gloss {
   margin: 0;
 }

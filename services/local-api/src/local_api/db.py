@@ -20,6 +20,7 @@ from sqlalchemy import (
     UniqueConstraint,
     create_engine,
     event,
+    false,
 )
 from sqlalchemy.engine import Engine
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column, relationship, sessionmaker
@@ -51,6 +52,8 @@ class User(Base):
     totp_secret_enc: Mapped[str | None] = mapped_column(String(512))
     totp_enabled: Mapped[bool] = mapped_column(Boolean, default=False)
     totp_last_step: Mapped[int | None] = mapped_column(Integer)  # last TOTP time step used: a code works once
+    # set by a Firm Admin: the person must set up two-step sign-in before doing anything else, and cannot turn it off
+    totp_required: Mapped[bool] = mapped_column(Boolean, default=False, server_default=false())
     recovery_codes: Mapped[list[Any]] = mapped_column(JSON, default=list)  # argon2 hashes, single use
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
     last_login_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))

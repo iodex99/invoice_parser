@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { countdown, endedReason, phoneStatus, type CaptureSessionView } from './capture';
+import { countdown, endedReason, minutesLabel, phoneStatus, type CaptureSessionView } from './capture';
 
 const base: CaptureSessionView = {
   id: 's1',
@@ -34,5 +34,15 @@ describe('phone capture wording', () => {
     expect(endedReason({ status: 'expired', closed_reason: 'idle' })).toContain('not used');
     expect(endedReason({ status: 'locked', closed_reason: 'failed_requests' })).toContain('locked');
     expect(endedReason({ status: 'closed', closed_reason: 'something-new' })).toBe('This code is no longer active.');
+  });
+});
+
+describe('code length', () => {
+  it('reads as minutes and hours', () => {
+    expect(minutesLabel(1)).toBe('1 minute');
+    expect(minutesLabel(15)).toBe('15 minutes');
+    expect(minutesLabel(60)).toBe('1 hour');
+    expect(minutesLabel(90)).toBe('1 hour 30 minutes');
+    expect(minutesLabel(240)).toBe('4 hours');
   });
 });

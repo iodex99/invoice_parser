@@ -41,6 +41,7 @@ const FILES_PER_REQUEST = 10;
 const MAX_PAGE_IMAGE_BYTES = 40 * 1024 * 1024;
 const MAX_EXPORT_BYTES = 1024 * 1024 * 1024;
 const MAX_TALLY_MASTERS_BYTES = 64 * 1024 * 1024;
+const MAX_TALLY_MASTERS_FILES = 10;
 
 export interface IpcContext {
   api: ApiClient;
@@ -162,22 +163,31 @@ async function saveExport(ctx: IpcContext, exportId: string, sha256: string | nu
   return { ok: true, status: 200, data: { cancelled: false, path: choice.filePath } };
 }
 
-/** Send a TallyPrime masters export to the service on the firm's server, which reads it. Nothing goes elsewhere. */
+/**
+ * Send TallyPrime masters exports to the service on the firm's server, which reads them. Nothing goes elsewhere.
+ * One file (All Masters) or several parts of the same company (Accounting, Inventory, Statutory, Payroll Masters).
+ */
 async function readTallyMasters(ctx: IpcContext): Promise<Result<TallyMastersOutcome>> {
   const win = ctx.getWindow();
   if (!win) return failure(0, 'no_window', 'No window.');
   const pick = await dialog.showOpenDialog(win, {
-    title: 'Choose the TallyPrime masters export',
-    properties: ['openFile', 'dontAddToRecent'],
+    title: 'Choose the TallyPrime masters exports',
+    properties: ['openFile', 'multiSelections', 'dontAddToRecent'],
     filters: [{ name: 'TallyPrime masters (JSON)', extensions: ['json'] }],
   });
-  const p = pick.filePaths[0];
-  if (pick.canceled || !p) return { ok: true, status: 200, data: { cancelled: true } };
-  const info = await stat(p).catch(() => null);
-  if (!info?.isFile()) return failure(0, 'not_found', 'File not found.');
-  if (info.size > MAX_TALLY_MASTERS_BYTES) return failure(0, 'too_large', 'The masters file is larger than 64 MB.');
+  if (pick.canceled || pick.filePaths.length === 0) return { ok: true, status: 200, data: { cancelled: true } };
+  if (pick.filePaths.length > MAX_TALLY_MASTERS_FILES) {
+    return failure(0, 'too_many_files', `Choose at most ${MAX_TALLY_MASTERS_FILES} files at a time.`);
+  }
   const form = new FormData();
-  form.append('file', await openAsBlob(p, { type: 'application/json' }), basename(p));
+  let total = 0;
+  for (const p of pick.filePaths) {
+    const info = await stat(p).catch(() => null);
+    if (!info?.isFile()) return failure(0, 'not_found', `File not found: ${basename(p)}`);
+    total += info.size;
+    if (total > MAX_TALLY_MASTERS_BYTES) return failure(0, 'too_large', 'The masters files are larger than 64 MB in all.');
+    form.append('files', await openAsBlob(p, { type: 'application/json' }), basename(p));
+  }
   const r = await ctx.api.raw('POST', '/api/tally-masters', { rawBody: form, timeoutMs: 5 * 60_000 });
   if (!r.ok) return r;
   const suggestion = (await r.res.json()) as TallyMastersSuggestion;

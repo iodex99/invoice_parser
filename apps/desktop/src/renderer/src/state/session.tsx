@@ -16,7 +16,7 @@ export type Route =
   | { name: 'backups' }
   | { name: 'license' }
   | { name: 'privacy' }
-  | { name: 'help' };
+  | { name: 'help'; guide?: string };
 
 export interface Toast {
   id: number;
@@ -97,10 +97,14 @@ export function SessionProvider({
     else localStorage.removeItem(COMPANY_KEY);
   }, []);
 
+  // While a new password or two-step sign-in setup is pending, the server refuses everything else; load again
+  // once it is done, or the company list stays empty until the next sign-in.
+  const gated = user.must_change_password || !!user.totp_setup_required;
   useEffect(() => {
+    if (gated) return;
     void reloadLicense();
     void reloadCompanies();
-  }, [reloadLicense, reloadCompanies]);
+  }, [reloadLicense, reloadCompanies, gated]);
 
   // keep the selection valid when the list changes
   useEffect(() => {
@@ -115,6 +119,7 @@ export function SessionProvider({
       onApiError((e) => {
         if (e.code === 'read_only') void reloadLicense();
         if (e.code === 'password_change_required') setUser((u) => ({ ...u, must_change_password: true }));
+        if (e.code === 'totp_setup_required') setUser((u) => ({ ...u, totp_setup_required: true }));
       }),
     [reloadLicense],
   );

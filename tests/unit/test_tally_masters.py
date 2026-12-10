@@ -238,3 +238,77 @@ def test_missing_masters_compares_without_case() -> None:
     known = master_names(read_masters(export(demo_company())))
     required = {"Ledger": ["cgst", "Sales Account - Local GST", "Freight Charges"], "Unit": ["Nos"], "Stock item": []}
     assert missing_masters(required, known) == {"Ledger": ["Freight Charges"]}
+
+
+# ------------------------------------------------------------------------------------------ several files
+def _parts() -> dict[str, list[dict[str, Any]]]:
+    """demo_company split the way TallyPrime exports the parts: voucher types and currencies are in every part."""
+    every = [*[voucher_type(n, n) for n in ("Sales", "Purchase", "Credit Note", "Debit Note")]]
+    every.append({"metadata": {"type": "Currency", "name": "INR"}})
+    full = demo_company()
+    accounting = [m for m in full if m["metadata"]["type"] in ("Group", "Ledger")]
+    inventory = [m for m in full if m["metadata"]["type"] in ("Unit", "Stock Item")]
+    statutory = [{"metadata": {"type": "IncomeTaxClassification", "name": "Allowance For Transport Employee"}}]
+    payroll = [group("Indirect Expenses"), {"metadata": {"type": "Unit", "name": "Days"}}]
+    return {
+        "accounting": accounting + every,
+        "inventory": inventory + every,
+        "statutory": statutory,
+        "payroll": payroll + every,
+    }
+
+
+def test_the_parts_of_a_masters_export_are_read_as_one() -> None:
+    parts = _parts()
+    m = read_masters(*(export(p) for p in parts.values()))
+    assert [s.label for s in m.sources] == [
+        "Accounting Masters",
+        "Inventory Masters",
+        "Statutory Masters",
+        "Payroll Masters",
+    ]
+    assert len(m.voucher_types) == 4 and m.repeated == 2 * 5  # the 4 voucher types and INR, in three files
+    assert {u.name for u in m.units} == {"Nos", "Days"} and [i.name for i in m.stock_items] == ["Smartphone X1"]
+    whole = suggest(read_masters(export(demo_company())))
+    s = suggest(m)
+    # the ledger settings are the same as from All Masters (plus the payroll part's unit); the GST registration
+    # (TaxUnit) is not in the parts
+    assert s.ledger_mapping.pop("unit_aliases")["DAYS"] == "Days"
+    assert s.ledger_mapping == {k: v for k, v in whole.ledger_mapping.items() if k != "unit_aliases"}
+    assert s.gstins == [] and any("All Masters" in n for n in s.notes)
+    assert s.counts["files"] == 4 and s.counts["ledgers"] == whole.counts["ledgers"]
+
+
+def test_a_master_in_two_files_is_taken_once_without_case() -> None:
+    a = export([*BASE_GROUPS, ledger("Round Off", "Indirect Expenses")])
+    b = export([ledger("ROUND OFF", "Indirect Expenses"), ledger("Freight", "Indirect Expenses")])
+    m = read_masters(a, b)
+    assert [led.name for led in m.ledgers] == ["Round Off", "Freight"] and m.repeated == 1
+
+
+def test_all_masters_is_labelled_and_missing_parts_are_noted() -> None:
+    m = read_masters(export([*demo_company(), {"metadata": {"type": "IncomeTaxSlab", "name": "Slab 1"}}]))
+    assert m.sources[0].label == "All Masters"
+    only_stock = suggest(read_masters(export(_parts()["inventory"])))
+    assert any("Accounting Masters" in n for n in only_stock.notes)
+    no_stock = suggest(read_masters(export(_parts()["accounting"])))
+    assert any("Inventory Masters" in n for n in no_stock.notes)
+
+
+def test_a_bad_file_among_several_is_named() -> None:
+    with pytest.raises(TallyMastersError) as e:
+        read_masters(export(demo_company()), b"<ENVELOPE/>", names=["Master.json", "Day Book.xml"])
+    assert e.value.code == "xml_export" and str(e.value).startswith("Day Book.xml: ")
+
+
+def test_a_transactions_export_is_not_taken_for_masters() -> None:
+    vouchers = [{"metadata": {"type": "Voucher", "name": ""}, "vouchernumber": "1"}]
+    with pytest.raises(TallyMastersError) as e:
+        read_masters(export(vouchers))
+    assert e.value.code == "transactions_export"
+
+
+def test_file_count_is_bounded() -> None:
+    with pytest.raises(TallyMastersError) as e:
+        read_masters(*[export(BASE_GROUPS)] * 11)
+    assert e.value.code == "too_many_files"

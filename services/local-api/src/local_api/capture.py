@@ -12,8 +12,10 @@ Security, in short (the full account is in docs/PHONE_CAPTURE.md):
   neither the photos nor the key, and cannot send anything the server will accept.
 * Every request carries a sequence number that must count up, inside the authenticated data: a recorded request
   cannot be replayed. The first phone to use a code is the only one that may use it.
-* A code stops working after ``capture_idle_minutes`` without use, ``capture_max_minutes`` in all, when the
+* A code stops working at the end of the time the person chose when making it (at most ``capture_max_minutes``;
+  without a choice, after ``capture_idle_minutes`` without use or ``capture_max_minutes`` in all), when the
   desktop closes it, when a new code is made, or after five requests that fail to decrypt.
+* Someone with two-step sign-in on enters a fresh code from their authenticator before the QR code is shown.
 """
 
 from __future__ import annotations
@@ -178,7 +180,17 @@ class Started:
     url: str
 
 
-def start_session(db: DbSession, settings: Settings, box: Any, user: User, company: Company, batch: Batch) -> Started:
+def start_session(
+    db: DbSession,
+    settings: Settings,
+    box: Any,
+    user: User,
+    company: Company,
+    batch: Batch,
+    minutes: int | None = None,
+) -> Started:
+    """``minutes``: how long the code works, as the person chose (the caller keeps it within the server's limit).
+    Without it, the server's idle and overall limits apply."""
     now = _now()
     for old in db.execute(
         select(CaptureSession).where(CaptureSession.user_id == user.id, CaptureSession.status == "open")
@@ -194,8 +206,8 @@ def start_session(db: DbSession, settings: Settings, box: Any, user: User, compa
         batch_id=batch.id,
         created_at=now,
         last_activity_at=now,
-        idle_minutes=settings.capture_idle_minutes,
-        expires_at=now + timedelta(minutes=settings.capture_max_minutes),
+        idle_minutes=minutes or settings.capture_idle_minutes,
+        expires_at=now + timedelta(minutes=minutes or settings.capture_max_minutes),
     )
     db.add(s)
     db.flush()
@@ -205,7 +217,7 @@ def start_session(db: DbSession, settings: Settings, box: Any, user: User, compa
         user=user,
         entity="capture_session",
         entity_id=s.id,
-        details={"company_id": company.id, "batch_id": batch.id, "minutes": settings.capture_max_minutes},
+        details={"company_id": company.id, "batch_id": batch.id, "minutes": minutes or settings.capture_max_minutes},
     )
     return Started(s, capture_url(settings, token, key))
 

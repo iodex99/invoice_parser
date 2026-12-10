@@ -398,3 +398,74 @@ def test_photo_metadata_is_not_needed(invoice_jpeg: bytes) -> None:
     gray = load_photo(invoice_jpeg)
     assert gray.ndim == 2 and check_photo(gray).ok
     assert io.BytesIO(invoice_jpeg).getbuffer().nbytes > 0
+
+
+# ------------------------------------------------------------------------------------------ chosen time, second factor
+def test_the_person_chooses_how_long_the_code_works(desk: TestClient) -> None:
+    from datetime import datetime
+
+    token, company = admin_and_company(desk)
+    cfg = desk.get("/api/capture/config", headers=auth(token)).json()
+    assert cfg["minute_choices"] == [5, 10, 15, 30] and cfg["default_minutes"] == 15
+    assert cfg["code_required"] is False
+    r = desk.post("/api/capture-sessions", headers=auth(token), json={"company_id": company, "minutes": 5})
+    assert r.status_code == 201, r.text
+    s = r.json()
+    left = datetime.fromisoformat(s["ends_at"]) - datetime.fromisoformat(s["created_at"])
+    assert timedelta(minutes=4, seconds=59) <= left <= timedelta(minutes=5, seconds=1)
+    with desk.app_state.sessionmaker() as db:  # type: ignore[attr-defined]
+        assert db.get(CaptureSession, s["id"]).idle_minutes == 5
+    # the whole chosen time counts, not only the server's idle limit (10 minutes here)
+    r = desk.post("/api/capture-sessions", headers=auth(token), json={"company_id": company, "minutes": 30})
+    s = r.json()
+    left = datetime.fromisoformat(s["ends_at"]) - datetime.fromisoformat(s["created_at"])
+    assert left >= timedelta(minutes=29, seconds=59)
+    # never longer than the server allows
+    r = desk.post("/api/capture-sessions", headers=auth(token), json={"company_id": company, "minutes": 31})
+    assert r.status_code == 422 and r.json()["detail"]["code"] == "capture_too_long"
+    assert r.json()["detail"]["max_minutes"] == 30
+    audit = desk.get("/api/audit", headers=auth(token), params={"action": "capture.session_started"}).json()
+    assert [e["details"]["minutes"] for e in audit][:2] == [30, 5]
+
+
+def test_with_two_step_on_the_qr_needs_a_fresh_code(desk: TestClient, monkeypatch: pytest.MonkeyPatch) -> None:
+    import local_api.security as security
+    import pyotp
+
+    clock = [1_800_000_015.0]  # mid-step: no 30-second boundary falls inside the test
+    monkeypatch.setattr(security, "time", type("T", (), {"time": staticmethod(lambda: clock[0])}))
+    token, company = admin_and_company(desk)
+    secret = desk.post("/api/auth/totp/setup", headers=auth(token)).json()["secret"]
+    totp = pyotp.TOTP(secret)
+    assert desk.post("/api/auth/totp/enable", headers=auth(token), json={"code": totp.at(clock[0])}).status_code == 200
+    assert desk.get("/api/capture/config", headers=auth(token)).json()["code_required"] is True
+
+    def ask(**body: Any) -> Any:
+        return desk.post("/api/capture-sessions", headers=auth(token), json={"company_id": company, **body})
+
+    r = ask()
+    assert r.status_code == 403 and r.json()["detail"]["code"] == "totp_code_required"
+    r = ask(code="000000")
+    assert r.status_code == 422 and r.json()["detail"]["code"] == "invalid_code"
+    # the code used to switch two-step on cannot be used again
+    r = ask(code=totp.at(clock[0]))
+    assert r.status_code == 422 and r.json()["detail"]["code"] == "invalid_code"
+    with desk.app_state.sessionmaker() as db:  # type: ignore[attr-defined]
+        assert db.query(CaptureSession).count() == 0  # no code was made, and no batch
+    assert desk.get(f"/api/companies/{company}/batches", headers=auth(token)).json() == []
+    clock[0] += 30
+    code = totp.at(clock[0])
+    r = ask(code=code, minutes=10)
+    assert r.status_code == 201 and r.json()["qr"].startswith("data:image/png;base64,"), r.text
+    # each code shows one QR code
+    r = ask(code=code)
+    assert r.status_code == 422 and r.json()["detail"]["code"] == "invalid_code"
+    # wrong codes count towards the lockout (the good code above reset the count to the one replay since); at the
+    # limit the account is locked and every session signed out
+    for _ in range(desk.app_state.settings.lockout_attempts - 2):  # type: ignore[attr-defined]
+        assert ask(code="123456").status_code == 422
+    assert desk.get("/api/auth/me", headers=auth(token)).status_code == 200
+    assert ask(code="123456").status_code == 422
+    assert desk.get("/api/auth/me", headers=auth(token)).status_code == 401
+    r = desk.post("/api/auth/login", json={"username": "admin", "password": ADMIN_PW})
+    assert r.status_code == 423 and r.json()["detail"]["code"] == "account_locked", r.text

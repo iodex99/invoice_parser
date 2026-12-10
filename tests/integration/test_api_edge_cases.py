@@ -743,3 +743,63 @@ def test_api_edge_malformed_backups(client: TestClient, tmp_path: Path) -> None:
     assert good.name in names and tampered.name in names and not any(p.name in names for p in odd)
     assert client.get("/api/backups", headers=auth(admin)).status_code == 200
     assert client.get("/api/dashboard", headers=auth(admin)).status_code == 200
+
+
+def test_api_edge_admin_requires_two_step_sign_in_per_user(client: TestClient) -> None:
+    admin = setup_admin(client)
+    r = client.post(
+        "/api/users",
+        headers=auth(admin),
+        json={
+            "username": "ravi",
+            "display_name": "Ravi",
+            "role": "user",
+            "password": "Temp-Pass-991",
+            "totp_required": True,
+        },
+    )
+    assert r.status_code == 201 and r.json()["totp_required"] and r.json()["totp_setup_required"], r.text
+    ravi_id = r.json()["id"]
+    r = client.post("/api/auth/login", json={"username": "ravi", "password": "Temp-Pass-991"})
+    assert r.status_code == 200 and not r.json()["mfa_required"], r.text
+    staff = r.json()["token"]
+    # the password first, then two-step sign-in, then the work
+    r = client.post(
+        "/api/auth/change-password",
+        headers=auth(staff),
+        json={"current_password": "Temp-Pass-991", "new_password": "Kite-Run-Pass-7"},
+    )
+    assert r.status_code == 204, r.text
+    assert_error(client.get("/api/companies", headers=auth(staff)), 403, "totp_setup_required")
+    assert client.get("/api/auth/me", headers=auth(staff)).json()["totp_setup_required"] is True
+    secret = client.post("/api/auth/totp/setup", headers=auth(staff)).json()["secret"]
+    r = client.post("/api/auth/totp/enable", headers=auth(staff), json={"code": pyotp.TOTP(secret).now()})
+    assert r.status_code == 200, r.text
+    assert client.get("/api/companies", headers=auth(staff)).status_code == 200
+    me = client.get("/api/auth/me", headers=auth(staff)).json()
+    assert me["totp_enabled"] and me["totp_required"] and not me["totp_setup_required"]
+    # required: the person cannot turn it off
+    r = client.post("/api/auth/totp/disable", headers=auth(staff), json={"password": "Kite-Run-Pass-7"})
+    assert_error(r, 409, "totp_required")
+    # the admin makes it optional again; then it can be turned off
+    r = client.patch(f"/api/users/{ravi_id}", headers=auth(admin), json={"totp_required": False})
+    assert r.status_code == 200 and not r.json()["totp_required"], r.text
+    r = client.post("/api/auth/totp/disable", headers=auth(staff), json={"password": "Kite-Run-Pass-7"})
+    assert r.status_code == 204, r.text
+    # requiring it for someone already signed in stops them at their next step until it is set up
+    r = client.patch(f"/api/users/{ravi_id}", headers=auth(admin), json={"totp_required": True})
+    assert r.json()["totp_setup_required"] is True
+    assert_error(client.get("/api/companies", headers=auth(staff)), 403, "totp_setup_required")
+    secret = client.post("/api/auth/totp/setup", headers=auth(staff)).json()["secret"]
+    r = client.post("/api/auth/totp/enable", headers=auth(staff), json={"code": pyotp.TOTP(secret).now()})
+    assert r.status_code == 200, r.text
+    # only a Firm Admin may change the requirement
+    r = client.patch(f"/api/users/{ravi_id}", headers=auth(staff), json={"totp_required": False})
+    assert_error(r, 403, "forbidden")
+    # after a reset (a lost phone) the requirement stays: it has to be set up again
+    assert client.post(f"/api/users/{ravi_id}/reset-totp", headers=auth(admin)).status_code == 204
+    assert_error(client.get("/api/companies", headers=auth(staff)), 403, "totp_setup_required")
+    # the change is in the audit log
+    trail = client.get("/api/audit", headers=auth(admin), params={"action": "user."}).json()
+    assert any(e["action"] == "user.updated" and e["details"] == {"totp_required": True} for e in trail)
+    assert any(e["action"] == "user.created" and e["details"].get("totp_required") is True for e in trail)

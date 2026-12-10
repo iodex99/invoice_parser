@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from datetime import timedelta
+from pathlib import Path
 from typing import Annotated, Any
 
 from fastapi import APIRouter, File, Query, UploadFile, status
@@ -12,7 +13,14 @@ from pydantic import Field, ValidationError
 from sqlalchemy import func, select, update
 from sqlalchemy.orm import Session as DbSession
 from sqlalchemy.orm.exc import StaleDataError
-from tally_templates.masters import MAX_EXPORT_BYTES, TallyMastersError, master_names, read_masters, suggest
+from tally_templates.masters import (
+    MAX_EXPORT_BYTES,
+    MAX_FILES,
+    TallyMastersError,
+    master_names,
+    read_masters,
+    suggest,
+)
 from tally_templates.vouchers import LedgerMapping
 
 from . import audit
@@ -53,12 +61,14 @@ class UserIn(Strict):
     display_name: str = Field(min_length=1, max_length=128)
     role: Role
     password: str = Field(max_length=256)
+    totp_required: bool = False  # must set up two-step sign-in at first sign-in
 
 
 class UserPatch(Strict):
     display_name: str | None = Field(default=None, min_length=1, max_length=128)
     role: Role | None = None
     active: bool | None = None
+    totp_required: bool | None = None
 
 
 class ResetIn(Strict):
@@ -89,11 +99,17 @@ def create_user(body: UserIn, p: CanManageUsers, db: DbDep) -> dict[str, Any]:
         role=body.role.value,
         password_hash=hash_password(body.password),
         must_change_password=True,
+        totp_required=body.totp_required,
     )
     db.add(u)
     db.flush()
     audit.record(
-        db, "user.created", user=p.user, entity="user", entity_id=u.id, details={"username": u.username, "role": u.role}
+        db,
+        "user.created",
+        user=p.user,
+        entity="user",
+        entity_id=u.id,
+        details={"username": u.username, "role": u.role, "totp_required": u.totp_required},
     )
     db.commit()
     return user_out(u)
@@ -121,6 +137,9 @@ def update_user(user_id: str, body: UserPatch, p: CanManageUsers, db: DbDep) -> 
         u.active = body.active
         if not body.active:
             db.execute(update(Session).where(Session.user_id == u.id).values(revoked=True))
+    if body.totp_required is not None:
+        # signed-in sessions are kept: until it is set up, they can do nothing but set it up
+        u.totp_required = body.totp_required
     audit.record(
         db,
         "user.updated",
@@ -186,7 +205,8 @@ def reset_password(user_id: str, body: ResetIn, p: CanManageUsers, db: DbDep) ->
 
 @router.post("/users/{user_id}/reset-totp", status_code=204)
 def reset_totp(user_id: str, p: CanManageUsers, db: DbDep) -> None:
-    """For a user who lost their authenticator and recovery codes."""
+    """For a user who lost their authenticator and recovery codes. Where two-step sign-in is required for them,
+    they are asked to set it up again at their next step."""
     u = _get_user(db, user_id)
     u.totp_enabled, u.totp_secret_enc, u.recovery_codes, u.totp_last_step = False, None, [], None
     audit.record(db, "user.totp_reset", user=p.user, entity="user", entity_id=u.id)
@@ -395,14 +415,32 @@ def _take_tally_import(db: DbSession, import_id: str, user_id: str) -> dict[str,
 
 
 @router.post("/tally-masters", status_code=201)
-def read_tally_masters(p: CanManageCompanies, db: DbDep, file: Annotated[UploadFile, File()]) -> dict[str, Any]:
-    """Read a TallyPrime masters export (JSON) and suggest the company's details and ledger settings.
+def read_tally_masters(
+    p: CanManageCompanies,
+    db: DbDep,
+    files: Annotated[list[UploadFile] | None, File()] = None,
+    file: Annotated[UploadFile | None, File()] = None,
+) -> dict[str, Any]:
+    """Read TallyPrime masters exports (JSON) and suggest the company's details and ledger settings.
 
-    Nothing about any company changes here: the suggestion fills the form, and the master names are attached to
-    the company when it is saved with the returned ``import_id``."""
-    raw = file.file.read(MAX_EXPORT_BYTES + 1)
+    One file (All Masters) or several parts of the same company (Accounting, Inventory, Statutory, Payroll
+    Masters) read together. Nothing about any company changes here: the suggestion fills the form, and the master
+    names are attached to the company when it is saved with the returned ``import_id``."""
+    uploads = [*(files or []), *([file] if file else [])]
+    if not uploads:
+        raise api_error(422, "empty", "Choose a masters file.")
+    if len(uploads) > MAX_FILES:
+        raise api_error(422, "too_many_files", f"Choose at most {MAX_FILES} files at a time.")
+    raws: list[bytes] = []
+    budget = MAX_EXPORT_BYTES + 1
+    for u in uploads:
+        raws.append(u.file.read(budget))
+        budget -= len(raws[-1])
+        if budget <= 0:
+            raise api_error(422, "too_large", "The masters files are larger than 64 MB in all.")
+    names = [Path(u.filename or "").name[:128] for u in uploads]
     try:
-        masters = read_masters(raw)
+        masters = read_masters(*raws, names=names)
     except TallyMastersError as e:
         raise api_error(422, e.code, str(e)) from e
     sug = suggest(masters)

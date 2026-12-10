@@ -7,6 +7,20 @@ export interface CaptureConfig {
   idle_minutes: number;
   max_minutes: number;
   max_pages: number;
+  /** How long a code can be made to work for, in minutes; the server's limit is the last. */
+  minute_choices: number[];
+  default_minutes: number;
+  /** Two-step sign-in is on: a fresh code from the authenticator is asked for before the QR code is shown. */
+  code_required: boolean;
+}
+
+/** "15 minutes", "1 hour", "1 hour 30 minutes". */
+export function minutesLabel(m: number): string {
+  const h = Math.floor(m / 60);
+  const rest = m % 60;
+  const hours = h ? `${h} hour${h === 1 ? '' : 's'}` : '';
+  const mins = rest || !h ? `${rest} minute${rest === 1 ? '' : 's'}` : '';
+  return [hours, mins].filter(Boolean).join(' ');
 }
 
 export type CaptureStatus = 'open' | 'closed' | 'expired' | 'locked';

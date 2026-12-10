@@ -454,6 +454,28 @@ def test_company_filled_from_tally_masters(client: TestClient, synth: ModuleType
     assert sug["counts"]["ledgers"] == 5
     assert client.get("/api/companies", headers=auth(staff)).json() == []
 
+    # the parts of an export can be read together; each file is described
+    statutory = codecs.BOM_UTF16_LE + json.dumps(
+        {"tallymessage": [{"metadata": {"type": "IncomeTaxClassification", "name": "Allowance"}}]}
+    ).encode("utf-16-le")
+    r = client.post(
+        "/api/tally-masters",
+        headers=auth(staff),
+        files=[
+            ("files", ("AccountingMaster.json", _tally_masters(seller.gstin), "application/json")),
+            ("files", ("StatutoryMaster.json", statutory, "application/json")),
+        ],
+    )
+    assert r.status_code == 201, r.text
+    assert [s["label"] for s in r.json()["sources"]] == ["Accounting Masters", "Statutory Masters"]
+    assert r.json()["counts"]["files"] == 2 and r.json()["counts"]["ledgers"] == 5
+    r = client.post(
+        "/api/tally-masters",
+        headers=auth(staff),
+        files=[("files", ("a.json", _tally_masters(seller.gstin), "application/json")), ("files", ("b.xml", b"<X/>"))],
+    )
+    assert r.status_code == 422 and r.json()["detail"]["message"].startswith("b.xml: ")
+
     # someone else cannot use this reading
     body = {
         "name": seller.name,
@@ -962,3 +984,34 @@ def test_queue_search_sort_counts_and_onboarding(client: TestClient, synth: Modu
     client.post("/api/backups", headers=auth(admin))
     ob = client.get("/api/dashboard", headers=auth(admin)).json()["onboarding"]
     assert ob["companies"] == 1 and ob["documents"] == 3 and ob["users"] == 1 and ob["last_backup_at"]
+
+
+def test_migrations_keep_existing_users(tmp_path: Path) -> None:
+    """Upgrading a database that already has users and their sessions (rows that refer to "users")."""
+    from local_api.db import make_engine
+    from local_api.migrate import current, upgrade
+    from sqlalchemy import text
+
+    eng = make_engine(f"sqlite:///{(tmp_path / 'm.db').as_posix()}")
+    upgrade(eng, "0005")
+    with eng.begin() as conn:
+        conn.execute(
+            text(
+                "INSERT INTO users (id, username, display_name, role, password_hash, must_change_password, active,"
+                " failed_attempts, totp_enabled, recovery_codes, created_at)"
+                " VALUES ('u1', 'priya', 'Priya', 'user', 'x', 0, 1, 0, 0, '[]', '2026-12-01 10:00:00')"
+            )
+        )
+        conn.execute(
+            text(
+                "INSERT INTO sessions (id, token_hash, user_id, kind, created_at, last_seen_at, expires_at, revoked)"
+                " VALUES ('s1', 'h', 'u1', 'session', '2026-12-01 10:00:00', '2026-12-01 10:00:00',"
+                " '2026-12-02 10:00:00', 0)"
+            )
+        )
+    upgrade(eng)
+    with eng.connect() as conn:
+        assert conn.execute(text("SELECT username, totp_required FROM users")).all() == [("priya", 0)]
+        assert conn.execute(text("SELECT count(*) FROM sessions")).scalar() == 1
+    assert current(eng) == "0006"
+    eng.dispose()

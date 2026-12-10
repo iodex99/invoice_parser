@@ -95,6 +95,8 @@ def load_session(db: DbSession, settings: Settings, token: str | None, kind: str
 
 
 _PASSWORD_CHANGE_ALLOWED = {"/api/auth/me", "/api/auth/change-password", "/api/auth/logout"}
+# a Firm Admin requires two-step sign-in for this person and it is not set up yet: only setting it up is allowed
+_TOTP_SETUP_ALLOWED = _PASSWORD_CHANGE_ALLOWED | {"/api/auth/totp/setup", "/api/auth/totp/enable"}
 
 
 def current_principal(request: Request, db: DbDep, state: StateDep) -> Principal:
@@ -103,6 +105,8 @@ def current_principal(request: Request, db: DbDep, state: StateDep) -> Principal
         raise api_error(status.HTTP_401_UNAUTHORIZED, "not_authenticated", "Sign in again.")
     if s.user.must_change_password and request.url.path not in _PASSWORD_CHANGE_ALLOWED:
         raise api_error(status.HTTP_403_FORBIDDEN, "password_change_required", "Change your password to continue.")
+    if s.user.totp_required and not s.user.totp_enabled and request.url.path not in _TOTP_SETUP_ALLOWED:
+        raise api_error(status.HTTP_403_FORBIDDEN, "totp_setup_required", "Set up two-step sign-in to continue.")
     return Principal(s.user, s)
 
 

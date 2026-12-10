@@ -79,6 +79,10 @@ export interface User {
   role: Role;
   active: boolean;
   totp_enabled: boolean;
+  /** Set by a Firm Admin: this person must use two-step sign-in and cannot turn it off. */
+  totp_required: boolean;
+  /** Required but not set up yet: nothing else is allowed until it is. */
+  totp_setup_required: boolean;
   must_change_password: boolean;
   permissions: Permission[];
   last_login_at: string | null;
@@ -119,9 +123,18 @@ export interface TallyMastersInfo {
   counts: Record<string, number>;
 }
 
-/** What a TallyPrime masters export suggests for a company. Save the company with `import_id` to keep the names. */
+/** One masters file read: what it looks like (All Masters, Accounting Masters, …) and how many masters. */
+export interface TallyMastersSource {
+  label: string;
+  masters: number;
+  kinds: Record<string, number>;
+}
+
+/** What TallyPrime masters exports suggest for a company. Save the company with `import_id` to keep the names. */
 export interface TallyMastersSuggestion {
   import_id: string;
+  /** The files read, in the order chosen. A master found in more than one file is counted once in `counts`. */
+  sources: TallyMastersSource[];
   gstins: string[];
   state_code: string | null;
   pans: string[];

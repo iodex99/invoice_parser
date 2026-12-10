@@ -3,6 +3,10 @@
 In TallyPrime: Export → Masters → All Masters, format JSON. The file is a list of ``tallymessage`` objects, one per
 master (group, ledger, stock item, unit, voucher type, GST registration and more), usually UTF-16 with a BOM.
 
+Tally also exports the masters in parts (Accounting, Inventory, Statutory and Payroll Masters). Several files can be
+read together: they are merged, and a master that appears in more than one file (voucher types and currencies are in
+every part) is taken once. Each file is described in ``sources`` so the reviewer sees what was read.
+
 The file is the firm's own data but is still read as untrusted input: size and count limits, no evaluation, every
 name length-checked. Suggestions are taken only from what the file contains. Where it is ambiguous (two ledgers that
 could both be "the" sales ledger, one GSTIN on two party ledgers) nothing is chosen and a note says why, so the
@@ -23,7 +27,8 @@ from pydantic import BaseModel, Field
 
 from .vouchers import LedgerMapping, fmt_rate
 
-MAX_EXPORT_BYTES = 64 * 1024 * 1024
+MAX_EXPORT_BYTES = 64 * 1024 * 1024  # all the files read together
+MAX_FILES = 10
 MAX_MASTERS = 200_000
 MAX_NAME = 256
 
@@ -72,7 +77,16 @@ class VoucherTypeInfo(BaseModel):
     active: bool = True
 
 
+class SourceInfo(BaseModel):
+    """One file read: what it looks like (from the kinds of master in it) and how many of each."""
+
+    label: str
+    masters: int
+    kinds: dict[str, int] = Field(default_factory=dict)
+
+
 class TallyMasters(BaseModel):
+    sources: list[SourceInfo] = Field(default_factory=list)
     gst_registrations: list[GstRegistration] = Field(default_factory=list)
     ledgers: list[LedgerInfo] = Field(default_factory=list)
     stock_items: list[StockItemInfo] = Field(default_factory=list)
@@ -80,9 +94,11 @@ class TallyMasters(BaseModel):
     voucher_types: list[VoucherTypeInfo] = Field(default_factory=list)
     groups: int = 0
     skipped: int = 0  # entries without a usable name
+    repeated: int = 0  # masters already read from an earlier file
 
 
 class Suggestion(BaseModel):
+    sources: list[SourceInfo] = Field(default_factory=list)
     gstins: list[str] = Field(default_factory=list)
     state_code: str | None = None
     pans: list[str] = Field(default_factory=list)
@@ -176,9 +192,72 @@ def _valid_gstin(v: Any) -> str | None:
     return g if gstin_mod.validate(g).valid else None
 
 
-def read_masters(raw: bytes) -> TallyMasters:
-    if len(raw) > MAX_EXPORT_BYTES:
-        raise TallyMastersError("too_large", "The masters file is larger than 64 MB.")
+def _take(
+    m: Any,
+    out: TallyMasters,
+    groups: dict[str, tuple[str | None, str | None]],
+    raw_ledgers: list[tuple[str, dict[str, Any]]],
+    taken: set[tuple[str, str]],
+) -> None:
+    if not isinstance(m, dict):
+        out.skipped += 1
+        return
+    kind, name = _kind(m), _name(m)
+    if name is None:
+        out.skipped += 1
+        return
+    key = (kind, name.casefold())  # Tally names are unique per kind, compared without case
+    if key in taken:
+        out.repeated += 1
+        return
+    taken.add(key)
+    if kind == "Group":
+        meta = m.get("metadata") or {}
+        groups[name] = (_text(m.get("parent")), _text(meta.get("reservedname")) if isinstance(meta, dict) else None)
+    elif kind == "Ledger":
+        raw_ledgers.append((name, m))
+    elif kind == "Stock Item":
+        hsn = _text(_last(m.get("hsndetails")).get("hsncode"))
+        out.stock_items.append(StockItemInfo(name=name, unit=_text(m.get("baseunits")), hsn=hsn))
+    elif kind == "Unit":
+        uqc = _text(_last(m.get("reportinguqcdetails")).get("reportinguqcname"))
+        out.units.append(UnitInfo(name=name, uqc=uqc.split("-")[0].strip().upper() if uqc else None))
+    elif kind == "Voucher Type":
+        out.voucher_types.append(
+            VoucherTypeInfo(name=name, parent=_text(m.get("parent")), active=m.get("isactive") is not False)
+        )
+    elif kind == "TaxUnit":
+        g = _valid_gstin(m.get("gstregnumber"))
+        if g and all(r.gstin != g for r in out.gst_registrations):
+            state = _text(_last(m.get("gstregistrationdetails")).get("state"))
+            out.gst_registrations.append(GstRegistration(gstin=g, state=state))
+
+
+# what each part of Tally's masters export holds; used only to describe a file to the reviewer
+_ACCOUNTING = {"Group", "Ledger"}
+_INVENTORY = {"Stock Item", "Stock Group", "Stock Category", "Godown"}
+_STATUTORY = {"TaxUnit", "IncomeTaxClassification", "IncomeTaxSlab", "TDS Nature Of Payment", "TCS Nature Of Goods"}
+_PAYROLL = {"Employee", "Employee Group", "Pay Head", "Attendance Type"}
+_TRANSACTIONS = {"Voucher", "Attendance Voucher"}
+
+
+def _label(kinds: dict[str, int]) -> str:
+    has = set(kinds)
+    accounting, inventory = "Ledger" in has, bool(has & _INVENTORY)
+    if accounting and inventory and has & _STATUTORY:
+        return "All Masters"
+    if accounting:
+        return "Accounting Masters"
+    if inventory:
+        return "Inventory Masters"
+    if has & _STATUTORY:
+        return "Statutory Masters"
+    if has & _PAYROLL or "Group" in has:
+        return "Payroll Masters"
+    return "Masters"
+
+
+def _messages(raw: bytes) -> list[Any]:
     if not raw.strip():
         raise TallyMastersError("empty", "The file is empty.")
     text = _decode(raw).lstrip("﻿")
@@ -195,38 +274,46 @@ def read_masters(raw: bytes) -> TallyMasters:
         raise TallyMastersError("not_masters", "No Tally masters found. Export Masters → All Masters as JSON.")
     if len(msgs) > MAX_MASTERS:
         raise TallyMastersError("too_many", f"The file has more than {MAX_MASTERS:,} masters.")
+    kinds = {_kind(m) for m in msgs if isinstance(m, dict)}
+    if msgs and kinds <= _TRANSACTIONS | {""}:
+        raise TallyMastersError(
+            "transactions_export", "This file holds vouchers, not masters. In TallyPrime export Masters instead."
+        )
+    return msgs
+
+
+def read_masters(*raws: bytes, names: list[str] | None = None) -> TallyMasters:
+    """Read one or more masters exports of the same Tally company. ``names`` (the file names) only label errors."""
+    if not raws:
+        raise TallyMastersError("empty", "Choose a masters file.")
+    if len(raws) > MAX_FILES:
+        raise TallyMastersError("too_many_files", f"Choose at most {MAX_FILES} files at a time.")
+    if sum(len(r) for r in raws) > MAX_EXPORT_BYTES:
+        raise TallyMastersError("too_large", "The masters files are larger than 64 MB in all.")
+    files: list[list[Any]] = []
+    for i, raw in enumerate(raws):
+        try:
+            files.append(_messages(raw))
+        except TallyMastersError as e:
+            if len(raws) == 1:
+                raise
+            label = names[i] if names and i < len(names) and names[i] else f"File {i + 1}"
+            raise TallyMastersError(e.code, f"{label}: {e}") from e
+    if sum(len(f) for f in files) > MAX_MASTERS:
+        raise TallyMastersError("too_many", f"The files have more than {MAX_MASTERS:,} masters in all.")
 
     out = TallyMasters()
     groups: dict[str, tuple[str | None, str | None]] = {}  # name -> (parent, reservedname)
     raw_ledgers: list[tuple[str, dict[str, Any]]] = []
-    for m in msgs:
-        if not isinstance(m, dict):
-            out.skipped += 1
-            continue
-        kind, name = _kind(m), _name(m)
-        if name is None:
-            out.skipped += 1
-            continue
-        if kind == "Group":
-            meta = m.get("metadata") or {}
-            groups[name] = (_text(m.get("parent")), _text(meta.get("reservedname")) if isinstance(meta, dict) else None)
-        elif kind == "Ledger":
-            raw_ledgers.append((name, m))
-        elif kind == "Stock Item":
-            hsn = _text(_last(m.get("hsndetails")).get("hsncode"))
-            out.stock_items.append(StockItemInfo(name=name, unit=_text(m.get("baseunits")), hsn=hsn))
-        elif kind == "Unit":
-            uqc = _text(_last(m.get("reportinguqcdetails")).get("reportinguqcname"))
-            out.units.append(UnitInfo(name=name, uqc=uqc.split("-")[0].strip().upper() if uqc else None))
-        elif kind == "Voucher Type":
-            out.voucher_types.append(
-                VoucherTypeInfo(name=name, parent=_text(m.get("parent")), active=m.get("isactive") is not False)
-            )
-        elif kind == "TaxUnit":
-            g = _valid_gstin(m.get("gstregnumber"))
-            if g and all(r.gstin != g for r in out.gst_registrations):
-                state = _text(_last(m.get("gstregistrationdetails")).get("state"))
-                out.gst_registrations.append(GstRegistration(gstin=g, state=state))
+    taken: set[tuple[str, str]] = set()
+    for msgs in files:
+        kinds: dict[str, int] = defaultdict(int)
+        for m in msgs:
+            if isinstance(m, dict):
+                kinds[_kind(m) or "Other"] += 1
+        out.sources.append(SourceInfo(label=_label(kinds), masters=len(msgs), kinds=dict(sorted(kinds.items()))))
+        for m in msgs:
+            _take(m, out, groups, raw_ledgers, taken)
     out.groups = len(groups)
 
     def under(group: str | None) -> str | None:
@@ -331,7 +418,7 @@ class _Mapper:
 
 
 def suggest(m: TallyMasters) -> Suggestion:
-    s = Suggestion()
+    s = Suggestion(sources=m.sources)
     s.gstins = [r.gstin for r in m.gst_registrations]
     s.state_code = s.gstins[0][:2] if s.gstins else None
     s.pans = list(dict.fromkeys(g[2:12] for g in s.gstins))
@@ -461,11 +548,21 @@ def suggest(m: TallyMasters) -> Suggestion:
             f"{len(m.stock_items)} stock item(s) read. Exports name items as printed on the invoice; turn on "
             "inventory only if those names match Tally."
         )
+    labels = {src.label for src in m.sources}
+    if not m.ledgers:
+        mp.notes.append(
+            "No ledgers read: the ledger settings come from Accounting Masters (or All Masters). Add that file."
+        )
     if not s.gstins:
-        mp.notes.append("No GST registration in the file; enter the company's GSTIN yourself.")
+        mp.notes.append(
+            "No GST registration in the file(s); enter the company's GSTIN yourself, or add the All Masters export."
+        )
+    if not m.stock_items and not labels & {"All Masters", "Inventory Masters"}:
+        mp.notes.append("No inventory masters read; add Inventory Masters if this company keeps stock items in Tally.")
     s.ledger_mapping = mp.mapping
     s.notes = mp.notes
     s.counts = {
+        "files": len(m.sources),
         "gst_registrations": len(m.gst_registrations),
         "ledgers": len(m.ledgers),
         "parties_linked": len(parties),

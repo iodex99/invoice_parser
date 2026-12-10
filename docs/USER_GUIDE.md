@@ -24,7 +24,11 @@ The **Dashboard** shows a getting-started checklist. Work through it top to bott
 1. **Add a client company** (Companies → New company): its name, GSTIN(s) and state. The GSTIN decides whether
    an invoice is a purchase or a sale for this company.
    **Quickest:** in the client's TallyPrime, *Export → Masters → All Masters* with format **JSON**, then in the
-   new-company form click *Choose masters file…*. The file is read on this server and fills the GSTIN, state, PAN
+   new-company form click *Choose masters files…*. Tally can also export the masters in parts (Accounting,
+   Inventory, Statutory and Payroll Masters): choose all the parts together and they are read as one. Ledgers,
+   groups and voucher types come from Accounting Masters and stock items and units from Inventory Masters.
+   If the company's GSTIN is not filled in from the parts, add the All Masters file or type it yourself.
+   The files are read on this server and fill the GSTIN, state, PAN
    and the Tally ledger names: sales and purchase (local, interstate, exempt), CGST/SGST/IGST, round-off,
    voucher types, units, and each party's ledger by its GSTIN. Where the file is ambiguous (two possible sales
    ledgers, one GSTIN on two ledgers) nothing is chosen and the form says so. Type the company name, check the
@@ -34,10 +38,16 @@ The **Dashboard** shows a getting-started checklist. Work through it top to bott
 2. **Set the Tally ledger names** (Companies → Edit → *Tally ledger names*), if not filled from Tally above. Use
    the names exactly as they exist in the client's TallyPrime company. `{rate}` stands for the full GST rate and `{half}` for the CGST/SGST rate;
    the form shows what each pattern gives at 18%. Leave a field empty to use the standard name.
-3. **Add your team** (Users → New user). Give everyone their own sign-in.
+3. **Add your team** (Users → New user). Give everyone their own sign-in. Tick *Require two-step sign-in* for
+   anyone who must use it; they set it up at their first sign-in and cannot turn it off. The *Required* tick in
+   the user list's *Two-step* column changes it later for each person. Someone already signed in when it is
+   required is asked to set it up before they can do anything else.
 4. **Turn on two-step sign-in** for your account (click your name, top right).
 5. **Take a backup** (Backups → Back up now). Automatic backups also run every 24 hours. Copy the backup folder
    to encrypted media off the server.
+
+**Help → How to…** has step-by-step guides for each of these tasks, and Ctrl + K finds them by any word (for
+example “tally masters” or “phone”).
 
 ## Every day
 
@@ -46,8 +56,9 @@ The **Dashboard** shows a getting-started checklist. Work through it top to bott
    **Paper invoices without a scanner:** *Photograph with phone…* shows a QR code. Scan it with a phone on the
    office Wi-Fi, photograph each page (the phone says if a photo is too dark, too far or blurred) and tap *Send
    invoice*. Photos already on the phone can be chosen several at a time, as the pages of one invoice or as one
-   invoice each. The code works for one phone, stops after 10 idle minutes (30 at most) and is closed when you click
-   *Done*. A Firm Admin must turn phone capture on first; see `docs/PHONE_CAPTURE.md`.
+   invoice each. Before the code appears, choose how long it should work; with two-step sign-in on, also enter the
+   current code from your authenticator app. The code works for one phone, until its time runs out, and is closed
+   when you click *Done*. A Firm Admin must turn phone capture on first; see `docs/PHONE_CAPTURE.md`.
 2. **Review.** *Dashboard → Next up → Start reviewing*, or the *Document queue*. Use the search box (press `/`)
    to find a file, invoice number, GSTIN, party or amount.
    - Click a field to see where it was read on the page.

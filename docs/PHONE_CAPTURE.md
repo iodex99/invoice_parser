@@ -73,8 +73,8 @@ Other settings (in `service.env`):
 
 | Setting | Default | Meaning |
 |---|---|---|
-| `IP_CAPTURE_IDLE_MINUTES` | 10 | A code not used for this long stops working (2-60) |
-| `IP_CAPTURE_MAX_MINUTES` | 30 | No code works for longer than this (5-240) |
+| `IP_CAPTURE_IDLE_MINUTES` | 10 | A code made without choosing a time stops working after this long unused (2-60) |
+| `IP_CAPTURE_MAX_MINUTES` | 30 | No code works for longer than this; the longest time the desktop offers (5-240) |
 | `IP_CAPTURE_TLS_CERT`, `IP_CAPTURE_TLS_KEY` | none | The firm's own certificate for the address, to serve the page over HTTPS |
 
 ## Security
@@ -100,9 +100,17 @@ is stored only as a SHA-256 hash; the key is stored sealed with the server's sec
 server can open what the phone sends. A browser never sends the part after `#` over the network, so the key reaches
 the phone only through its camera. The desktop shows the code as a picture and does not keep the address.
 
+Before the code is shown, the person chooses how long it works: 5, 10, 15 or 30 minutes and so on, up to
+`IP_CAPTURE_MAX_MINUTES` (the server refuses anything longer). Someone with two-step sign-in on also enters a fresh
+code from their authenticator app, so the QR code, which opens a way into the server, is shown only to them and not
+to whoever is at their unlocked desk. That code works once, recovery codes are not accepted here, and wrong codes
+count towards the same lockout as signing in: at the limit the account is locked and all its sessions are signed
+out.
+
 A code stops working when any of these happens:
 
-* it is unused for `IP_CAPTURE_IDLE_MINUTES` (10), or `IP_CAPTURE_MAX_MINUTES` (30) have passed since it was made;
+* the time chosen for it has passed (a code made without a choice, by an older desktop, stops after
+  `IP_CAPTURE_IDLE_MINUTES` unused or `IP_CAPTURE_MAX_MINUTES` in all);
 * the desktop window is closed, or **Close the code** / **Finish** is pressed;
 * the same person makes a new code;
 * five requests fail to decrypt (someone has the address but not the key).

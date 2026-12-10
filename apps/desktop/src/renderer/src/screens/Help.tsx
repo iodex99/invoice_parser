@@ -1,6 +1,7 @@
 import type { DocumentStatus, FieldStatus, Method } from '@invoice-parser/shared-types';
-import type { ReactNode } from 'react';
-import { DocStatusBadge, FieldStatusBadge, Kbd, MethodTag, PageHeader } from '../components/ui';
+import { useEffect, useRef, useState, type ReactNode } from 'react';
+import { Button, DocStatusBadge, FieldStatusBadge, Kbd, MethodTag, PageHeader } from '../components/ui';
+import { findGuides, type Guide } from '../lib/guides';
 import { useSession } from '../state/session';
 
 const STEPS: [string, string][] = [
@@ -70,7 +71,7 @@ const TERMS: [string, string][] = [
   ['Voucher type', 'Purchase, sales, debit note or credit note, decided from the company’s point of view using its GSTIN.'],
   ['Place of supply', 'The state where the supply is taxed. Same state as the supplier: CGST + SGST. Different state: IGST.'],
   ['Masters', 'Ledgers, stock items and units that must already exist in Tally before vouchers referring to them can be imported. Every export lists the ones it needs.'],
-  ['Tally masters', 'The client’s ledgers, parties, stock items and units, exported from TallyPrime (All Masters, JSON). Read in the company form to fill its details and to check exports.'],
+  ['Tally masters', 'The client’s ledgers, parties, stock items and units, exported from TallyPrime as JSON (All Masters, or the Accounting, Inventory, Statutory and Payroll parts together). Read in the company form to fill its details and to check exports.'],
   ['Learned rule', 'A correction remembered for one supplier GSTIN, for example a party name or an item’s HSN code. Rules can be switched off under Companies.'],
   ['Read-only mode', 'When the licence has lapsed past its grace period you can still view documents, export what is already approved, take backups, manage users and delete, but not upload, review or approve.'],
 ];
@@ -85,11 +86,66 @@ const KEYS: [string, string][] = [
   ['/', 'Search in the document queue'],
 ];
 
-export function HelpScreen(): ReactNode {
+function GuideItem({ g, open }: { g: Guide; open: boolean }): ReactNode {
+  const { navigate } = useSession();
+  const ref = useRef<HTMLDetailsElement>(null);
+  useEffect(() => {
+    if (open) ref.current?.scrollIntoView({ block: 'start' });
+  }, [open]);
+  return (
+    <details ref={ref} className="guide" open={open || undefined} id={`guide-${g.id}`}>
+      <summary>
+        <span className="guide-title">{g.title}</span>
+        <span className="small muted">{g.summary}</span>
+      </summary>
+      <ol className="help-steps">
+        {g.steps.map((s) => (
+          <li key={s}>{s}</li>
+        ))}
+      </ol>
+      {g.tip ? <p className="small muted">{g.tip}</p> : null}
+      {g.go ? (
+        <Button small onClick={() => navigate({ name: g.go!.screen })}>
+          {g.go.label}
+        </Button>
+      ) : null}
+    </details>
+  );
+}
+
+function HowTo({ guide }: { guide?: string }): ReactNode {
+  const { can } = useSession();
+  const [query, setQuery] = useState('');
+  const guides = findGuides(query, can);
+  return (
+    <section className="card" aria-labelledby="h-howto">
+      <div className="row gap between wrap">
+        <h2 id="h-howto">How to…</h2>
+        <input
+          className="input guide-search"
+          type="search"
+          placeholder="Search the guides, e.g. tally masters"
+          aria-label="Search the how-to guides"
+          value={query}
+          onChange={(e) => setQuery(e.target.value)}
+        />
+      </div>
+      {guides.length ? (
+        guides.map((g) => <GuideItem key={g.id} g={g} open={g.id === guide} />)
+      ) : (
+        <p className="small muted">No guide matches. Try fewer words.</p>
+      )}
+    </section>
+  );
+}
+
+export function HelpScreen({ guide }: { guide?: string }): ReactNode {
   const { navigate, can } = useSession();
   return (
     <div className="help">
-      <PageHeader title="Help" sub="How Invoice Parser works and what its labels mean" />
+      <PageHeader title="Help" sub="Step-by-step guides, how Invoice Parser works and what its labels mean" />
+
+      <HowTo guide={guide} />
 
       <section className="card" aria-labelledby="h-flow">
         <h2 id="h-flow">From invoice to Tally</h2>
@@ -118,7 +174,9 @@ export function HelpScreen(): ReactNode {
         <h2 id="h-phone">Paper invoices: photograph with a phone</h2>
         <ol className="help-steps">
           <li>
-            In <strong>Batches & upload</strong>, choose <strong>Photograph with phone…</strong>. A QR code appears.
+            In <strong>Batches & upload</strong>, choose <strong>Photograph with phone…</strong>, choose how long the
+            code should work and click <strong>Show QR code</strong>. With two-step sign-in on, enter the current code
+            from your authenticator app first.
           </li>
           <li>
             Scan it with a phone on the office Wi-Fi. No app is needed. Photograph each page; the phone says if a
@@ -134,8 +192,7 @@ export function HelpScreen(): ReactNode {
           </li>
         </ol>
         <p className="small muted">
-          Each code is new, works for one phone only and stops after 10 idle minutes (30 at most), or when you click
-          Done. Photos go only to this server over the office network, encrypted. Lay the page flat and avoid
+          Each code is new, works for one phone only and stops when its time runs out or when you click Done. Photos go only to this server over the office network, encrypted. Lay the page flat and avoid
           shadows and reflections. Handwritten bill-book entries are not read reliably. A Firm Admin has to turn
           phone capture on first.
         </p>

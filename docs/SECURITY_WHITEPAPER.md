@@ -36,7 +36,9 @@ of guessing.
   in earlier versions have the User permissions. Every action is checked on the server; staff receive only the
   licence state and dates, not its identifiers.
 * Passwords are stored with Argon2id. Accounts lock after repeated failures. Two-step sign-in (authenticator
-  app, plus single-use recovery codes) is available for every user.
+  app, plus single-use recovery codes) is available for every user, and a Firm Admin can require it per person:
+  until it is set up that person can do nothing else, and they cannot turn it off. With it on, the phone-capture
+  QR code is shown only after a fresh authenticator code.
 * Sessions expire after 30 minutes idle and after 12 hours in total.
 * A complete audit trail records sign-ins, edits, approvals, exports, downloads and administrative changes. It
   is tamper-evident (hash-chained) and can be verified from the app.

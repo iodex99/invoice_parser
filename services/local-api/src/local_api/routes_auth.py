@@ -8,10 +8,11 @@ from typing import Any
 from fastapi import APIRouter, Request, status
 from pydantic import BaseModel, ConfigDict, Field
 from sqlalchemy import func, select, update
+from sqlalchemy.orm import Session as DbSession
 
 from . import audit
 from .db import Session, User, utcnow
-from .deps import DbDep, PrincipalDep, StateDep, api_error, aware, load_session
+from .deps import AppState, DbDep, PrincipalDep, StateDep, api_error, aware, load_session
 from .security import (
     ROLE_PERMS,
     Role,
@@ -49,6 +50,8 @@ def user_out(u: User) -> dict[str, Any]:
         "role": u.role,
         "active": u.active,
         "totp_enabled": u.totp_enabled,
+        "totp_required": u.totp_required,
+        "totp_setup_required": u.totp_required and not u.totp_enabled,
         "must_change_password": u.must_change_password,
         "permissions": sorted(p.value for p in ROLE_PERMS[Role(u.role)]),
         "last_login_at": u.last_login_at.isoformat() if u.last_login_at else None,
@@ -278,6 +281,27 @@ def change_password(body: ChangePasswordIn, p: PrincipalDep, db: DbDep) -> None:
 
 
 # ------------------------------------------------------------------------------------------ TOTP
+def confirm_totp(db: DbSession, state: AppState, u: User, code: str) -> bool:
+    """Check a fresh code from the signed-in user's authenticator app, for an action that asks for it again.
+
+    Recovery codes are not accepted here: they are kept for signing in after losing the phone. A wrong code counts
+    towards the same lockout as signing in; at the limit the account is locked and every session signed out."""
+    secret = state.box.open(u.totp_secret_enc) if u.totp_secret_enc and u.totp_enabled else None
+    step = totp_step(secret, code, after=u.totp_last_step) if secret else None
+    if step is not None:
+        u.totp_last_step = step
+        u.failed_attempts = 0
+        return True
+    u.failed_attempts += 1
+    if u.failed_attempts >= state.settings.lockout_attempts:
+        u.locked_until = utcnow() + timedelta(minutes=state.settings.lockout_minutes)
+        u.failed_attempts = 0
+        db.execute(update(Session).where(Session.user_id == u.id).values(revoked=True))
+        audit.record(db, "auth.locked", user=u, entity="user", entity_id=u.id)
+    audit.record(db, "auth.mfa_failed", user=u, entity="user", entity_id=u.id)
+    return False
+
+
 @router.post("/auth/totp/setup")
 def totp_setup(p: PrincipalDep, db: DbDep, state: StateDep) -> dict[str, Any]:
     """Start enrolment: a new secret is stored (sealed) but not enabled until a code from it is confirmed."""
@@ -317,6 +341,12 @@ class PasswordIn(Strict):
 @router.post("/auth/totp/disable", status_code=204)
 def totp_disable(body: PasswordIn, p: PrincipalDep, db: DbDep) -> None:
     u = p.user
+    if u.totp_required:
+        raise api_error(
+            status.HTTP_409_CONFLICT,
+            "totp_required",
+            "Your Firm Admin requires two-step sign-in for your account, so it cannot be turned off.",
+        )
     if not verify_password(u.password_hash, body.password):
         raise api_error(status.HTTP_403_FORBIDDEN, "invalid_credentials", "The password is wrong.")
     u.totp_enabled, u.totp_secret_enc, u.recovery_codes, u.totp_last_step = False, None, [], None

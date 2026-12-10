@@ -6,10 +6,11 @@ import { BrandMark, Icon, type IconName } from '../components/Icon';
 import { Button, Empty, PageHeader } from '../components/ui';
 import { useInterval } from '../hooks';
 import { formatCount } from '../lib/format';
+import { findGuides } from '../lib/guides';
 import { licenceNotice } from '../lib/licence';
 import { useTheme, type ThemePref } from '../state/theme';
 import { useSession, type Route } from '../state/session';
-import { AccountScreen, UsersScreen } from './Admin';
+import { AccountScreen, ForcedTotpSetup, UsersScreen } from './Admin';
 import { ForcedPasswordChange } from './Auth';
 import { BatchesScreen } from './Batches';
 import { CompaniesScreen } from './Companies';
@@ -275,7 +276,7 @@ function Content(): ReactNode {
     case 'privacy':
       return <PrivacyScreen />;
     case 'help':
-      return <HelpScreen />;
+      return <HelpScreen guide={route.guide} />;
   }
 }
 
@@ -365,6 +366,15 @@ export function Shell(): ReactNode {
     for (const s of visibleNav)
       for (const i of s.items)
         out.push({ id: `go-${i.route}`, group: 'Go to', label: i.label, icon: i.icon, keywords: i.keywords, run: () => navigate({ name: i.route } as Route) });
+    for (const g of findGuides('', can))
+      out.push({
+        id: `guide-${g.id}`,
+        group: 'How to',
+        label: g.title,
+        icon: 'help',
+        keywords: `how guide ${g.keywords}`,
+        run: () => navigate({ name: 'help', guide: g.id }),
+      });
     out.push({
       id: 'go-account',
       group: 'Go to',
@@ -399,6 +409,7 @@ export function Shell(): ReactNode {
     navigate({ name: 'review', docId: doc.id, queue: all.map((d) => d.id) });
 
   if (user.must_change_password) return <ForcedPasswordChange />;
+  if (user.totp_setup_required) return <ForcedTotpSetup />;
   const active = route.name === 'review' ? 'queue' : route.name;
   return (
     <div className={`shell${collapsed ? ' shell-collapsed' : ''}`}>
