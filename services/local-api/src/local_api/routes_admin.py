@@ -17,6 +17,7 @@ from tally_templates.masters import (
     MAX_EXPORT_BYTES,
     MAX_FILES,
     TallyMastersError,
+    gst_rates,
     master_names,
     read_masters,
     suggest,
@@ -449,7 +450,12 @@ def read_tally_masters(
             db.delete(old)
     imp = TallyMasterImport(
         created_by=p.user.id,
-        data={"imported_at": utcnow().isoformat(), "counts": sug.counts, "names": master_names(masters)},
+        data={
+            "imported_at": utcnow().isoformat(),
+            "counts": sug.counts,
+            "names": master_names(masters),
+            "gst_rates": gst_rates(masters),
+        },
     )
     db.add(imp)
     db.flush()

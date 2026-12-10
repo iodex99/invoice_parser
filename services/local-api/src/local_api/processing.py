@@ -26,6 +26,8 @@ from invoice_engine.pipeline import PipelineOptions, process_file
 from invoice_engine.validate import validate_invoice
 from sqlalchemy import and_, or_, select, update
 from sqlalchemy.orm import Session as DbSession
+from tally_templates.masters import RATE_MISMATCH, rate_mismatches
+from tally_templates.vouchers import LedgerMapping
 
 from .config import Settings
 from .db import Batch, Company, Document, Job, utcnow
@@ -227,8 +229,21 @@ _KEY_LEN = 80  # Document.supplier_key / invoice_no_key: String(80)
 _TOTAL_LEN = 24  # Document.grand_total: String(24)
 
 
+def check_tally_rates(inv: ExtractedInvoice, company: Company) -> None:
+    """Warn where a line's GST rate differs from the rate in the company's imported Tally stock masters.
+
+    Runs on every evaluation, so the previous warnings go first: an edit, or masters imported again, clears them."""
+    inv.issues = [i for i in inv.issues if i.code != RATE_MISMATCH]
+    rates = (company.tally_masters or {}).get("gst_rates")
+    if not isinstance(rates, dict):
+        return
+    mapping = LedgerMapping.model_validate(company.ledger_mapping or {})
+    inv.issues.extend(rate_mismatches(inv, rates, mapping.stock_item_by_description))
+
+
 def evaluate_document(db: DbSession, doc: Document, inv: ExtractedInvoice, company: Company) -> None:
     """Classify, score and duplicate-check one extracted invoice and set the document's status."""
+    check_tally_rates(inv, company)
     cls = effective_classification(inv, company, (doc.classification or {}).get("override_category"))
     override = (doc.classification or {}).get("override_category") if cls.perspective else None
     doc.classification = classification_dict(cls, override)

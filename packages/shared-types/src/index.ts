@@ -128,6 +128,10 @@ export interface TallyMastersSource {
   label: string;
   masters: number;
   kinds: Record<string, number>;
+  /** Masters of a kind the app uses (ledgers, groups, stock items and groups, units, voucher types, GST registration). */
+  used: number;
+  /** Masters already read from an earlier file. The rest are kinds no invoice needs (e.g. income-tax slabs). */
+  repeated: number;
 }
 
 /** What TallyPrime masters exports suggest for a company. Save the company with `import_id` to keep the names. */

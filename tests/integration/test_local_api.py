@@ -8,6 +8,7 @@ import io
 import json
 from collections.abc import Iterator
 from datetime import UTC, datetime
+from decimal import Decimal
 from pathlib import Path
 from types import ModuleType
 from typing import Any
@@ -522,6 +523,76 @@ def test_company_filled_from_tally_masters(client: TestClient, synth: ModuleType
     assert set(missing.get("Ledger", [])) == set(ledgers) - known
     assert known & set(ledgers)  # the voucher used the client's own ledger names
     assert "Voucher type" not in missing
+
+
+def test_a_line_rate_unlike_tallys_stock_item_needs_review(
+    client: TestClient, synth: ModuleType, tmp_path: Path
+) -> None:
+    admin = setup_admin(client)
+    company = _company(client, admin, synth)
+    pdf = _invoices(synth, tmp_path, 1)[0]
+    batch = client.post(f"/api/companies/{company['id']}/batches", headers=auth(admin), json={"name": "R"}).json()
+    files = [("files", (pdf.name, pdf.read_bytes(), "application/pdf"))]
+    assert client.post(f"/api/batches/{batch['id']}/files", headers=auth(admin), files=files).status_code == 201
+    drain(client)
+    doc = client.get("/api/documents", headers=auth(admin), params={"batch_id": batch["id"]}).json()["items"][0]
+    d = client.get(f"/api/documents/{doc['id']}", headers=auth(admin)).json()
+    desc = d["extraction"]["items"][0]["description"]["value"]
+    t = d["extraction"]["totals"]
+    taxed = sum(Decimal(t[k]["value"] or 0) for k in ("cgst", "sgst", "igst"))
+    # this layout prints no rate per line: the reviewer enters the invoice's rate on the line
+    printed = (taxed * 100 / Decimal(t["taxable_amount"]["value"])).quantize(Decimal(1))
+    tally = "28" if printed != 28 else "18"
+
+    # the client's Tally keeps this item, under a stock group that sets a different rate
+    gst = [
+        {
+            "applicablefrom": "20260401",
+            "taxability": "Taxable",
+            "srcofgstdetails": "Specify Details Here",
+            "statewisedetails": [
+                {"statename": "\x04 Any", "ratedetails": [{"gstratedutyhead": "IGST", "gstrate": f" {tally}"}]}
+            ],
+        }
+    ]
+    msgs = [
+        {"metadata": {"type": "Stock Group", "name": "Goods"}, "gstdetails": gst},
+        {"metadata": {"type": "Stock Item", "name": desc.upper()}, "parent": "Goods", "baseunits": "Nos"},
+    ]
+    raw = codecs.BOM_UTF16_LE + json.dumps({"tallymessage": msgs}).encode("utf-16-le")
+    r = client.post("/api/tally-masters", headers=auth(admin), files={"file": ("InventoryMaster.json", raw)})
+    assert r.status_code == 201 and r.json()["counts"]["stock_item_rates"] == 1
+    assert r.json()["sources"][0]["used"] == 2
+    cur = client.get(f"/api/companies/{company['id']}", headers=auth(admin)).json()
+    r = client.patch(
+        f"/api/companies/{company['id']}",
+        headers=auth(admin),
+        json={"version": cur["version"], "tally_import_id": r.json()["import_id"]},
+    )
+    assert r.status_code == 200, r.text
+
+    def edit(version: int, changes: dict[str, str]) -> Any:
+        r = client.patch(
+            f"/api/documents/{doc['id']}", headers=auth(admin), json={"version": version, "changes": changes}
+        )
+        assert r.status_code == 200, r.text
+        return r.json()
+
+    def warnings(d: Any) -> list[Any]:
+        return [i for i in d["extraction"]["issues"] if i["code"] == "tally_rate_mismatch"]
+
+    # the next look at the document compares the line with Tally; the line's rate is kept
+    d = edit(d["version"], {"items.0.gst_rate": str(printed)})
+    found = warnings(d)
+    assert [(i["fields"], i["expected"]) for i in found] == [(["items.0.gst_rate"], tally)]
+    assert d["status"] == "needs_review"
+    assert Decimal(d["extraction"]["items"][0]["gst_rate"]["user_value"]) == printed
+    # evaluating again does not repeat the warning
+    d = edit(d["version"], {"items.0.description": desc})
+    assert len(warnings(d)) == 1
+    # the reviewer decides: with Tally's rate on the line, the warning goes
+    d = edit(d["version"], {"items.0.gst_rate": tally})
+    assert warnings(d) == []
 
 
 def test_batch_pause_and_cancel(client: TestClient, synth: ModuleType, tmp_path: Path) -> None:

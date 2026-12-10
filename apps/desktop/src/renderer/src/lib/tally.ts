@@ -1,3 +1,17 @@
+import type { TallyMastersSource } from '@invoice-parser/shared-types';
+import { formatCount } from './format';
+
+/** One file of a masters reading, and what it added: "Statutory Masters: 104 masters, none used for invoices". */
+export function sourceLine(src: TallyMastersSource): string {
+  const other = Math.max(0, src.masters - src.used - src.repeated);
+  const parts = [
+    src.used ? `${formatCount(src.used)} used` : 'none used for invoices',
+    ...(src.repeated ? [`${formatCount(src.repeated)} already in an earlier file`] : []),
+    ...(other && src.used ? [`${formatCount(other)} not needed for invoices`] : []),
+  ];
+  return `${src.label}: ${formatCount(src.masters)} masters, ${parts.join(', ')}`;
+}
+
 /** Ledger settings keyed by name (parties, units, voucher types, per-rate overrides): combined, not replaced. */
 const MAP_FIELDS = new Set([
   'overrides',

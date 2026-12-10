@@ -23,6 +23,7 @@ from decimal import Decimal, InvalidOperation
 from typing import Any
 
 from invoice_engine import gstin as gstin_mod
+from invoice_engine.models import ExtractedInvoice, Issue
 from pydantic import BaseModel, Field
 
 from .vouchers import LedgerMapping, fmt_rate
@@ -64,6 +65,17 @@ class StockItemInfo(BaseModel):
     name: str
     unit: str | None = None
     hsn: str | None = None
+    parent: str | None = None  # stock group
+    rate: Decimal | None = None  # GST rate: the item's own, else its stock group's (see ``_gst``)
+
+
+class StockGroupInfo(BaseModel):
+    name: str
+    parent: str | None = None
+    rate: Decimal | None = None
+    hsn: str | None = None
+    rate_from_parent: bool = True  # the group's GST details point up the tree
+    hsn_from_parent: bool = True
 
 
 class UnitInfo(BaseModel):
@@ -83,6 +95,8 @@ class SourceInfo(BaseModel):
     label: str
     masters: int
     kinds: dict[str, int] = Field(default_factory=dict)
+    used: int = 0  # masters of a kind the app uses (ledgers, groups, items, units, voucher types, GST registration)
+    repeated: int = 0  # already read from an earlier file (or earlier in this one)
 
 
 class TallyMasters(BaseModel):
@@ -90,6 +104,7 @@ class TallyMasters(BaseModel):
     gst_registrations: list[GstRegistration] = Field(default_factory=list)
     ledgers: list[LedgerInfo] = Field(default_factory=list)
     stock_items: list[StockItemInfo] = Field(default_factory=list)
+    stock_groups: list[StockGroupInfo] = Field(default_factory=list)
     units: list[UnitInfo] = Field(default_factory=list)
     voucher_types: list[VoucherTypeInfo] = Field(default_factory=list)
     groups: int = 0
@@ -184,6 +199,37 @@ def _ledger_rate(m: dict[str, Any]) -> Decimal | None:
     return None
 
 
+_SPECIFIED = "specify details here"
+
+
+def _gst(m: dict[str, Any]) -> tuple[Decimal | None, bool]:
+    """A stock item's or stock group's GST rate in Tally: (rate, taken from the parent group).
+
+    Tally keeps the rate where ``srcofgstdetails`` is "Specify Details Here"; "As per Company/Stock Group" (or no
+    details at all) means the group above decides. Any other source (a GST classification, whose format is not
+    read here) gives no rate and stops the walk up, so no rate is borrowed from the wrong place."""
+    d = _last(m.get("gstdetails"))
+    src = (_text(d.get("srcofgstdetails")) or "").casefold()
+    taxability = (_text(d.get("taxability")) or "").casefold()
+    if src == _SPECIFIED or (not src and d):
+        if taxability in ("exempt", "nil rated"):
+            return Decimal(0), False
+        rate = _ledger_rate(m)
+        return rate, rate is None and not src
+    if not src or "stock group" in src:
+        return None, True
+    return None, False
+
+
+def _hsn(m: dict[str, Any]) -> tuple[str | None, bool]:
+    d = _last(m.get("hsndetails"))
+    code = _text(d.get("hsncode"))
+    if code:
+        return code.replace(" ", ""), False
+    src = (_text(d.get("srcofhsndetails")) or "").casefold()
+    return None, not src or "stock group" in src
+
+
 def _valid_gstin(v: Any) -> str | None:
     g = _text(v)
     if not g:
@@ -195,30 +241,51 @@ def _valid_gstin(v: Any) -> str | None:
 def _take(
     m: Any,
     out: TallyMasters,
+    item_flags: dict[str, tuple[bool, bool]],
     groups: dict[str, tuple[str | None, str | None]],
     raw_ledgers: list[tuple[str, dict[str, Any]]],
     taken: set[tuple[str, str]],
-) -> None:
+) -> str:
+    """Take one master. Returns "used", "repeated" or "other" (skipped, or a kind the app does not use)."""
     if not isinstance(m, dict):
         out.skipped += 1
-        return
+        return "other"
     kind, name = _kind(m), _name(m)
     if name is None:
         out.skipped += 1
-        return
+        return "other"
     key = (kind, name.casefold())  # Tally names are unique per kind, compared without case
     if key in taken:
         out.repeated += 1
-        return
+        return "repeated"
     taken.add(key)
+    if kind not in _USED:
+        return "other"
     if kind == "Group":
         meta = m.get("metadata") or {}
         groups[name] = (_text(m.get("parent")), _text(meta.get("reservedname")) if isinstance(meta, dict) else None)
     elif kind == "Ledger":
         raw_ledgers.append((name, m))
     elif kind == "Stock Item":
-        hsn = _text(_last(m.get("hsndetails")).get("hsncode"))
-        out.stock_items.append(StockItemInfo(name=name, unit=_text(m.get("baseunits")), hsn=hsn))
+        rate, rate_up = _gst(m)
+        hsn, hsn_up = _hsn(m)
+        out.stock_items.append(
+            StockItemInfo(name=name, unit=_text(m.get("baseunits")), hsn=hsn, parent=_text(m.get("parent")), rate=rate)
+        )
+        item_flags[name] = (rate_up, hsn_up)  # resolved against the stock groups once every file is read
+    elif kind == "Stock Group":
+        rate, rate_up = _gst(m)
+        hsn, hsn_up = _hsn(m)
+        out.stock_groups.append(
+            StockGroupInfo(
+                name=name,
+                parent=_text(m.get("parent")),
+                rate=rate,
+                hsn=hsn,
+                rate_from_parent=rate_up,
+                hsn_from_parent=hsn_up,
+            )
+        )
     elif kind == "Unit":
         uqc = _text(_last(m.get("reportinguqcdetails")).get("reportinguqcname"))
         out.units.append(UnitInfo(name=name, uqc=uqc.split("-")[0].strip().upper() if uqc else None))
@@ -231,6 +298,7 @@ def _take(
         if g and all(r.gstin != g for r in out.gst_registrations):
             state = _text(_last(m.get("gstregistrationdetails")).get("state"))
             out.gst_registrations.append(GstRegistration(gstin=g, state=state))
+    return "used"
 
 
 # what each part of Tally's masters export holds; used only to describe a file to the reviewer
@@ -239,6 +307,8 @@ _INVENTORY = {"Stock Item", "Stock Group", "Stock Category", "Godown"}
 _STATUTORY = {"TaxUnit", "IncomeTaxClassification", "IncomeTaxSlab", "TDS Nature Of Payment", "TCS Nature Of Goods"}
 _PAYROLL = {"Employee", "Employee Group", "Pay Head", "Attendance Type"}
 _TRANSACTIONS = {"Voucher", "Attendance Voucher"}
+# the kinds read for invoices and exports; everything else in a file is counted but not used
+_USED = {"Group", "Ledger", "Stock Item", "Stock Group", "Unit", "Voucher Type", "TaxUnit"}
 
 
 def _label(kinds: dict[str, int]) -> str:
@@ -306,15 +376,22 @@ def read_masters(*raws: bytes, names: list[str] | None = None) -> TallyMasters:
     groups: dict[str, tuple[str | None, str | None]] = {}  # name -> (parent, reservedname)
     raw_ledgers: list[tuple[str, dict[str, Any]]] = []
     taken: set[tuple[str, str]] = set()
+    item_flags: dict[str, tuple[bool, bool]] = {}  # stock item -> (rate from group, HSN from group)
     for msgs in files:
         kinds: dict[str, int] = defaultdict(int)
         for m in msgs:
             if isinstance(m, dict):
                 kinds[_kind(m) or "Other"] += 1
-        out.sources.append(SourceInfo(label=_label(kinds), masters=len(msgs), kinds=dict(sorted(kinds.items()))))
+        src = SourceInfo(label=_label(kinds), masters=len(msgs), kinds=dict(sorted(kinds.items())))
         for m in msgs:
-            _take(m, out, groups, raw_ledgers, taken)
+            took = _take(m, out, item_flags, groups, raw_ledgers, taken)
+            if took == "used":
+                src.used += 1
+            elif took == "repeated":
+                src.repeated += 1
+        out.sources.append(src)
     out.groups = len(groups)
+    _inherit(out, item_flags)
 
     def under(group: str | None) -> str | None:
         seen: set[str] = set()
@@ -343,6 +420,32 @@ def read_masters(*raws: bytes, names: list[str] | None = None) -> TallyMasters:
             )
         )
     return out
+
+
+def _inherit(out: TallyMasters, item_flags: dict[str, tuple[bool, bool]]) -> None:
+    """Give each stock item without its own GST rate or HSN the one its stock group (or a group above) sets."""
+    by_name = {g.name.casefold(): g for g in out.stock_groups}
+
+    def up(group: str | None, attr: str, flag: str) -> Any:
+        seen: set[str] = set()
+        while group and group.casefold() not in seen:
+            seen.add(group.casefold())
+            g = by_name.get(group.casefold())
+            if g is None:
+                return None
+            if getattr(g, attr) is not None:
+                return getattr(g, attr)
+            if not getattr(g, flag):
+                return None
+            group = g.parent
+        return None
+
+    for item in out.stock_items:
+        rate_up, hsn_up = item_flags.get(item.name, (False, False))
+        if item.rate is None and rate_up:
+            item.rate = up(item.parent, "rate", "rate_from_parent")
+        if item.hsn is None and hsn_up:
+            item.hsn = up(item.parent, "hsn", "hsn_from_parent")
 
 
 # ------------------------------------------------------------------------------------------ suggesting
@@ -567,6 +670,7 @@ def suggest(m: TallyMasters) -> Suggestion:
         "ledgers": len(m.ledgers),
         "parties_linked": len(parties),
         "stock_items": len(m.stock_items),
+        "stock_item_rates": sum(1 for i in m.stock_items if i.rate is not None),
         "units": len(m.units),
         "voucher_types": len(m.voucher_types),
         "groups": m.groups,
@@ -583,6 +687,71 @@ def master_names(m: TallyMasters) -> dict[str, list[str]]:
         "Stock item": sorted({i.name for i in m.stock_items}),
         "Unit": sorted({u.name for u in m.units}),
     }
+
+
+def gst_rates(m: TallyMasters) -> dict[str, dict[str, str]]:
+    """The GST rate Tally holds for each stock item, and for each HSN where every item with it agrees.
+
+    Kept with the company so an invoice line's printed rate can be compared with Tally's (``rate_mismatches``).
+    Rates are strings (JSON) and names are keyed without case, as Tally compares them."""
+    items = {_key(i.name): fmt_rate(i.rate) for i in m.stock_items if i.rate is not None}
+    by_hsn: dict[str, set[Decimal]] = defaultdict(set)
+    for i in m.stock_items:
+        if i.hsn and i.rate is not None:
+            by_hsn[i.hsn].add(i.rate)
+    hsn = {h: fmt_rate(next(iter(rs))) for h, rs in sorted(by_hsn.items()) if len(rs) == 1}
+    return {"items": dict(sorted(items.items())), "hsn": hsn}
+
+
+RATE_MISMATCH = "tally_rate_mismatch"
+
+
+def _key(name: str) -> str:
+    return " ".join(name.split()).casefold()
+
+
+def rate_mismatches(
+    inv: ExtractedInvoice, rates: dict[str, Any], stock_item_by_description: dict[str, str] | None = None
+) -> list[Issue]:
+    """Lines whose GST rate differs from the rate Tally holds for the same stock item (or HSN).
+
+    A line is matched only exactly: its description, or the stock item the ledger settings map it to, is a Tally
+    stock item name (ignoring case and spacing), else its HSN is one whose items all share a rate. Nothing is
+    changed: a difference is a warning for the reviewer, who knows whether the invoice or Tally is right."""
+    items, hsns = rates.get("items") or {}, rates.get("hsn") or {}
+    if not isinstance(items, dict) or not isinstance(hsns, dict) or not (items or hsns):
+        return []
+    by_desc = stock_item_by_description or {}
+    out: list[Issue] = []
+    for pos, it in enumerate(inv.items):
+        actual = it.gst_rate.effective
+        if it.removed or actual is None:
+            continue
+        desc = it.description.effective
+        name = by_desc.get(desc, desc) if desc else None
+        hsn = (it.hsn_sac.effective or "").replace(" ", "")
+        expected, what = None, ""
+        if name and _key(name) in items:
+            expected, what = items[_key(name)], f"the stock item “{name}”"
+        elif hsn and hsn in hsns:
+            expected, what = hsns[hsn], f"HSN {hsn}"
+        try:
+            differs = expected is not None and Decimal(str(expected)) != Decimal(actual)
+        except InvalidOperation:
+            differs = False
+        if differs:
+            out.append(
+                Issue(
+                    code=RATE_MISMATCH,
+                    severity="warning",
+                    message=f"Line {it.index}: GST {fmt_rate(Decimal(actual))}% on the invoice, but Tally has "
+                    f"{expected}% for {what}.",
+                    fields=[f"items.{pos}.gst_rate"],
+                    expected=str(expected),
+                    actual=fmt_rate(Decimal(actual)),
+                )
+            )
+    return out
 
 
 def missing_masters(required: dict[str, list[str]], known: dict[str, list[str]]) -> dict[str, list[str]]:

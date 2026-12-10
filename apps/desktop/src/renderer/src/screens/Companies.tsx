@@ -5,7 +5,7 @@ import { LedgerMappingEditor, parseLedgerJson } from '../components/LedgerMappin
 import { Button, Empty, ErrorBox, Loading, Notice, PageHeader, SelectField, TextField } from '../components/ui';
 import { useLoad } from '../hooks';
 import { formatCount, formatDateTime } from '../lib/format';
-import { mergeMapping } from '../lib/tally';
+import { mergeMapping, sourceLine } from '../lib/tally';
 import { useSession } from '../state/session';
 
 function lines(s: string): string[] {
@@ -37,7 +37,7 @@ function tallySummary(c: Record<string, number>): string {
     ...((c.files ?? 1) > 1 ? [`${formatCount(c.files ?? 0)} files`] : []),
     `${formatCount(c.gst_registrations ?? 0)} GST registration(s)`,
     `${formatCount(c.ledgers ?? 0)} ledgers (${formatCount(c.parties_linked ?? 0)} parties linked by GSTIN)`,
-    `${formatCount(c.stock_items ?? 0)} stock items`,
+    `${formatCount(c.stock_items ?? 0)} stock items (${formatCount(c.stock_item_rates ?? 0)} with a GST rate)`,
     `${formatCount(c.voucher_types ?? 0)} voucher types`,
   ];
   return parts.join(', ');
@@ -167,10 +167,11 @@ function CompanyEditor({
           <div>
             <strong>{company ? 'Update from TallyPrime' : 'Fill from TallyPrime'}</strong>
             <p className="small muted">
-              In TallyPrime: Export → Masters, format JSON. Export <strong>All Masters</strong>, or the parts
-              (Accounting, Inventory, Statutory, Payroll Masters) and choose them together. The more the app knows
-              about the company, the better it maps ledgers and checks exports. The files are read on this server and
-              fill the GSTIN, state, PAN and ledger names below; you can change anything before saving.
+              In TallyPrime: Export → Masters, Type of Master <strong>All Masters</strong>, format JSON. All Masters
+              holds everything the other choices (All Accounting, Inventory, Statutory, Payroll Masters) hold, plus
+              the company's GST registration, so one file is enough; parts can still be chosen together. The file is
+              read on this server and fills the GSTIN, state, PAN and ledger names below; you can change anything
+              before saving. Stock items' GST rates are kept to check invoice lines.
             </p>
           </div>
           <Button busy={reading} onClick={() => void readTally()}>
@@ -182,11 +183,12 @@ function CompanyEditor({
         <Notice kind="success">
           Read from Tally: {tallySummary(tally.counts)}. Check the details below, then{' '}
           {company ? 'save' : 'create the company'}.
-          {tally.sources.length > 1 ? (
+          {tally.sources.length ? (
             <ul className="compact-list small">
               {tally.sources.map((src, i) => (
                 <li key={i}>
-                  File {i + 1}: {src.label}, {formatCount(src.masters)} masters
+                  {tally.sources.length > 1 ? `File ${i + 1}: ` : ''}
+                  {sourceLine(src)}
                 </li>
               ))}
             </ul>

@@ -4,14 +4,18 @@ from __future__ import annotations
 
 import codecs
 import json
+from decimal import Decimal
 from typing import Any
 
 import pytest
 from invoice_engine.gstin import checksum_char
+from invoice_engine.models import ExtractedInvoice, Field, LineItem, Method
 from tally_templates.masters import (
     TallyMastersError,
+    gst_rates,
     master_names,
     missing_masters,
+    rate_mismatches,
     read_masters,
     suggest,
 )
@@ -312,3 +316,112 @@ def test_file_count_is_bounded() -> None:
     with pytest.raises(TallyMastersError) as e:
         read_masters(*[export(BASE_GROUPS)] * 11)
     assert e.value.code == "too_many_files"
+
+
+def test_each_file_says_what_it_added() -> None:
+    parts = _parts()
+    m = read_masters(*(export(p) for p in parts.values()))
+    acc, inv, stat, pay = m.sources
+    assert acc.used == len(parts["accounting"]) - 1  # all but the currency, which no invoice uses
+    assert inv.used == 2 and inv.repeated == 5  # Nos and the stock item; voucher types and INR came before
+    assert stat.used == 0 and stat.repeated == 0 and stat.masters == 1  # income-tax masters: read, not used
+    assert pay.used == 2 and pay.repeated == 5  # the group and the unit "Days" are new
+
+
+def _gst(rate: str | None = None, *, src: str = "Specify Details Here", taxability: str = "Taxable") -> list[dict]:  # type: ignore[type-arg]
+    """``gstdetails`` as TallyPrime exports it on a stock item or stock group (rates with a leading space)."""
+    heads = [("CGST", None), ("SGST/UTGST", None), ("IGST", rate)]
+    details: list[dict[str, Any]] = []
+    for head, r in heads:
+        d: dict[str, Any] = {"gstratedutyhead": head, "gstratevaluationtype": "Based on Value"}
+        if r is not None:
+            d["gstrate"] = f" {r}"
+        details.append(d)
+    entry: dict[str, Any] = {"applicablefrom": "20260401", "srcofgstdetails": src, "taxability": taxability}
+    if src != "Specify Details Here":
+        del entry["taxability"]
+    entry["statewisedetails"] = [{"statename": "\x04 Any", "ratedetails": details}]
+    return [entry]
+
+
+def stock_group(name: str, parent: str | None = None, **extra: Any) -> dict[str, Any]:
+    m: dict[str, Any] = {"metadata": {"type": "Stock Group", "name": name}, **extra}
+    if parent:
+        m["parent"] = parent
+    return m
+
+
+def stock_item(name: str, parent: str, **extra: Any) -> dict[str, Any]:
+    return {"metadata": {"type": "Stock Item", "name": name}, "parent": parent, "baseunits": "Nos", **extra}
+
+
+AS_PER_GROUP = "As per Company/Stock Group"
+
+
+def _stock() -> list[dict[str, Any]]:
+    return [
+        stock_group("Electronics", gstdetails=_gst("18"), hsndetails=[{"hsncode": "8517"}]),
+        stock_group("Phones", "Electronics", gstdetails=_gst(src=AS_PER_GROUP)),
+        stock_group("Books", gstdetails=_gst(taxability="Exempt")),
+        stock_item("Phone A", "Phones", gstdetails=_gst(src=AS_PER_GROUP)),
+        stock_item("Charger", "Electronics", gstdetails=None),  # no details at all: the group decides
+        stock_item("Battery", "Electronics", gstdetails=_gst("28"), hsndetails=[{"hsncode": "8507"}]),
+        stock_item("Cable", "Electronics", gstdetails=_gst(src="As per GST Classification")),
+        stock_item("Novel", "Books", gstdetails=_gst(src=AS_PER_GROUP)),
+        stock_item("Odd Phone", "Phones", gstdetails=_gst("12"), hsndetails=[{"hsncode": "8517"}]),
+    ]
+
+
+def test_a_stock_item_takes_the_gst_rate_of_its_stock_group() -> None:
+    m = read_masters(export(_stock()))
+    rate = {i.name: i.rate for i in m.stock_items}
+    assert rate == {
+        "Phone A": Decimal(18),  # from Phones, which takes it from Electronics
+        "Charger": Decimal(18),
+        "Battery": Decimal(28),  # its own rate wins
+        "Cable": None,  # a GST classification decides; its format is not read, so no rate is borrowed
+        "Novel": Decimal(0),  # exempt
+        "Odd Phone": Decimal(12),
+    }
+    assert {i.name: i.hsn for i in m.stock_items}["Phone A"] == "8517"
+    rates = gst_rates(m)
+    assert rates["items"]["phone a"] == "18" and "cable" not in rates["items"]
+    # 8517 is on items at 18% and 12%: an HSN that does not decide the rate is left out
+    assert rates["hsn"] == {"8507": "28"}
+    assert suggest(m).counts["stock_item_rates"] == 5
+
+
+def _invoice(*lines: tuple[str, str | None, str]) -> ExtractedInvoice:
+    inv = ExtractedInvoice()
+    for n, (desc, hsn, rate) in enumerate(lines, 1):
+        it = LineItem(index=n)
+        it.description = Field.found(desc, desc, Method.PDF_TEXT)
+        if hsn:
+            it.hsn_sac = Field.found(hsn, hsn, Method.PDF_TEXT)
+        it.gst_rate = Field.found(Decimal(rate), rate, Method.PDF_TEXT)
+        inv.items.append(it)
+    return inv
+
+
+def test_a_line_whose_gst_rate_differs_from_tally_is_flagged_not_changed() -> None:
+    rates = gst_rates(read_masters(export(_stock())))
+    inv = _invoice(
+        ("PHONE  A", None, "12"),  # Tally: 18%
+        ("Charger", None, "18"),  # agrees
+        ("Li-ion cell", "8507", "18"),  # by HSN: Tally 28%
+        ("Cable", None, "5"),  # no rate in Tally: not checked
+        ("Mystery", "8517", "5"),  # HSN with two rates in Tally: not checked
+        ("Ph-A 64GB", None, "12"),  # mapped to the stock item "Phone A" in the ledger settings
+    )
+    inv.items[2].removed = False
+    issues = rate_mismatches(inv, rates, {"Ph-A 64GB": "Phone A"})
+    assert [(i.code, i.severity, i.fields, i.expected, i.actual) for i in issues] == [
+        ("tally_rate_mismatch", "warning", ["items.0.gst_rate"], "18", "12"),
+        ("tally_rate_mismatch", "warning", ["items.2.gst_rate"], "28", "18"),
+        ("tally_rate_mismatch", "warning", ["items.5.gst_rate"], "18", "12"),
+    ]
+    assert "Tally has 18% for the stock item “PHONE  A”" in issues[0].message
+    assert inv.items[0].gst_rate.effective == Decimal(12)  # the invoice's value is kept
+    inv.items[0].removed = True
+    assert len(rate_mismatches(inv, rates, {"Ph-A 64GB": "Phone A"})) == 2
+    assert rate_mismatches(inv, {}) == [] and rate_mismatches(inv, {"items": "x"}) == []

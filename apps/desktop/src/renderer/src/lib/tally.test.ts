@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { mergeMapping } from './tally';
+import { mergeMapping, sourceLine } from './tally';
 
 describe('mergeMapping', () => {
   it('replaces ledger names the file decided and keeps the rest', () => {
@@ -22,5 +22,20 @@ describe('mergeMapping', () => {
 
   it('takes a list as it is when there was none', () => {
     expect(mergeMapping({}, { overrides: { 'sales:5': 'Sales 5%' } })).toEqual({ overrides: { 'sales:5': 'Sales 5%' } });
+  });
+});
+
+describe('sourceLine', () => {
+  const src = { kinds: {}, used: 0, repeated: 0 };
+  it('says what each masters file added', () => {
+    expect(sourceLine({ ...src, label: 'Statutory Masters', masters: 104 })).toBe(
+      'Statutory Masters: 104 masters, none used for invoices',
+    );
+    expect(sourceLine({ ...src, label: 'Payroll Masters', masters: 44, repeated: 44 })).toBe(
+      'Payroll Masters: 44 masters, none used for invoices, 44 already in an earlier file',
+    );
+    expect(sourceLine({ ...src, label: 'Accounting Masters', masters: 114, used: 111, repeated: 1 })).toBe(
+      'Accounting Masters: 114 masters, 111 used, 1 already in an earlier file, 2 not needed for invoices',
+    );
   });
 });

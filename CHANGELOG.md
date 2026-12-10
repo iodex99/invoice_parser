@@ -111,6 +111,14 @@ All notable changes. Versions follow semantic versioning. Dates are IST.
   Inventory, Statutory and Payroll Masters) can be chosen together and are read as one; a master in more than one
   file is taken once. The form lists each file read and notes what is missing (no ledgers, no GST registration,
   no inventory). A transactions export is refused with a reason.
+- **What each masters file added:** each file read is listed with how many of its masters are used, how many were
+  already in an earlier file, and the rest (kinds no invoice needs, such as income-tax slabs). The form and the
+  how-to guide recommend the *All Masters* export, which holds every part plus the GST registration.
+- **GST rate check against Tally stock items:** the GST rate of each stock item (its own, or its stock group's
+  up the tree) is kept with the company when masters are read. An invoice line matched exactly to a stock item
+  (by name, by the stock-item mapping, or by an HSN whose items all share a rate) whose rate differs gets a
+  `tally_rate_mismatch` warning and needs review; the line's value is never changed. Items whose rate comes from
+  a GST classification are not checked. Companies read before this change need their masters read again.
 
 ### Added (security and help)
 - **Two-step sign-in required per user:** a Firm Admin ticks *Required* for a person in the user list (or when
