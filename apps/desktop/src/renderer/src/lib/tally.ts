@@ -20,6 +20,11 @@ const MAP_FIELDS = new Set([
   'unit_aliases',
   'voucher_type_names',
   'stock_item_by_description',
+  'purchase_ledger_by_sac',
+  'tds_natures',
+  'tds_nature_by_ledger',
+  'tds_parties',
+  'foreign_currency_ledgers',
 ]);
 
 function isRecord(v: unknown): v is Record<string, unknown> {

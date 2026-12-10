@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { formatPairs, LEDGER_SECTIONS, parsePairs, PAIR_LISTS, previewName } from './ledger';
+import { countOf, formatPairs, LEDGER_SECTIONS, parsePairs, PAIR_LISTS, previewName } from './ledger';
 
 describe('ledger mapping form', () => {
   it('previews rate templates like the exporter', () => {
@@ -40,8 +40,11 @@ describe('ledger mapping form', () => {
       'voucher_type_names',
       'bill_by_bill',
       'narration_template',
+      'deduct_tds',
+      'tds_natures', // JSON view only (rates and limits from the Tally masters)
+      'tds_parties', // JSON view only
     ]);
-    expect(keys.size).toBe(29);
+    expect(keys.size).toBe(36);
   });
 });
 
@@ -49,5 +52,13 @@ describe('pair lists with keys that are Object.prototype members', () => {
   it('accepts them once and still finds real duplicates', () => {
     expect(parsePairs('toString = Misc\nvalueOf = Other')).toEqual({ ok: true, value: { toString: 'Misc', valueOf: 'Other' } });
     expect(parsePairs('hasOwnProperty = A\nhasOwnProperty = B')).toMatchObject({ ok: false, error: expect.stringContaining('Line 2') });
+  });
+});
+
+describe('countOf', () => {
+  it('counts the entries of a name map', () => {
+    expect(countOf({ a: 1, b: 2 })).toBe(2);
+    expect(countOf(undefined)).toBe(0);
+    expect(countOf(['x'])).toBe(0);
   });
 });

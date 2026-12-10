@@ -58,7 +58,15 @@ class LedgerInfo(BaseModel):
     gstin: str | None = None
     mailing_name: str | None = None
     duty_head: str | None = None  # CGST, SGST/UTGST, IGST, Cess for GST duty ledgers
-    rate: Decimal | None = None  # GST rate set on the ledger in Tally, if any
+    rate: Decimal | None = None  # GST rate set on the ledger in Tally (or its GST classification), if any
+    hsn: str | None = None  # HSN/SAC set on the ledger (or its GST classification)
+    tax_type: str | None = None  # GST, TDS, Others …
+    tds_applicable: bool = False
+    tds_nature: str | None = None  # an expense ledger's TDS nature of payment
+    tds_rate_name: str | None = None  # a TDS duty ledger's nature of payment
+    tds_deductee: str | None = None  # a party's deductee type ("Firm - Resident")
+    pan: str | None = None
+    currency: str | None = None  # the ledger's currency symbol when it is not the rupee
 
 
 class StockItemInfo(BaseModel):
@@ -66,7 +74,7 @@ class StockItemInfo(BaseModel):
     unit: str | None = None
     hsn: str | None = None
     parent: str | None = None  # stock group
-    rate: Decimal | None = None  # GST rate: the item's own, else its stock group's (see ``_gst``)
+    rate: Decimal | None = None  # GST rate: the item's own, its GST classification's, or its stock group's
 
 
 class StockGroupInfo(BaseModel):
@@ -74,8 +82,27 @@ class StockGroupInfo(BaseModel):
     parent: str | None = None
     rate: Decimal | None = None
     hsn: str | None = None
-    rate_from_parent: bool = True  # the group's GST details point up the tree
-    hsn_from_parent: bool = True
+    rate_link: str | None = "^"  # where else the rate comes from: "^" the parent group, "=Name" a classification
+    hsn_link: str | None = "^"
+
+
+class GstClassInfo(BaseModel):
+    """A GST classification: a named rate and HSN/SAC that stock items and ledgers can use."""
+
+    name: str
+    rate: Decimal | None = None
+    hsn: str | None = None
+
+
+class TdsRateInfo(BaseModel):
+    """A TDS Rate master (nature of payment) with its rates and exemption limit."""
+
+    name: str
+    section: str | None = None
+    rate: Decimal | None = None
+    other_rate: Decimal | None = None
+    no_pan_rate: Decimal | None = None
+    limit: Decimal | None = None
 
 
 class UnitInfo(BaseModel):
@@ -105,6 +132,8 @@ class TallyMasters(BaseModel):
     ledgers: list[LedgerInfo] = Field(default_factory=list)
     stock_items: list[StockItemInfo] = Field(default_factory=list)
     stock_groups: list[StockGroupInfo] = Field(default_factory=list)
+    gst_classes: list[GstClassInfo] = Field(default_factory=list)
+    tds_rates: list[TdsRateInfo] = Field(default_factory=list)
     units: list[UnitInfo] = Field(default_factory=list)
     voucher_types: list[VoucherTypeInfo] = Field(default_factory=list)
     groups: int = 0
@@ -200,34 +229,55 @@ def _ledger_rate(m: dict[str, Any]) -> Decimal | None:
 
 
 _SPECIFIED = "specify details here"
+Link = str | None  # where a value not set on the master itself comes from: "^" parent group, "=Name" classification
 
 
-def _gst(m: dict[str, Any]) -> tuple[Decimal | None, bool]:
-    """A stock item's or stock group's GST rate in Tally: (rate, taken from the parent group).
+def _gst(m: dict[str, Any]) -> tuple[Decimal | None, Link]:
+    """A stock item's, stock group's, classification's or ledger's GST rate in Tally, and where else to look.
 
-    Tally keeps the rate where ``srcofgstdetails`` is "Specify Details Here"; "As per Company/Stock Group" (or no
-    details at all) means the group above decides. Any other source (a GST classification, whose format is not
-    read here) gives no rate and stops the walk up, so no rate is borrowed from the wrong place."""
+    Tally keeps the rate where ``srcofgstdetails`` is "Specify Details Here". "Use GST Classification" names the
+    classification (``hsnmastername``) that holds it. "As per Company/Stock Group" (or no details at all) means the
+    group above decides. Any other source gives no rate, so no rate is borrowed from the wrong place."""
     d = _last(m.get("gstdetails"))
     src = (_text(d.get("srcofgstdetails")) or "").casefold()
     taxability = (_text(d.get("taxability")) or "").casefold()
+    if "classification" in src:
+        cls = _text(d.get("hsnmastername"))
+        return None, f"={cls}" if cls else None
     if src == _SPECIFIED or (not src and d):
         if taxability in ("exempt", "nil rated"):
-            return Decimal(0), False
+            return Decimal(0), None
         rate = _ledger_rate(m)
-        return rate, rate is None and not src
-    if not src or "stock group" in src:
-        return None, True
-    return None, False
+        return rate, "^" if rate is None and not src else None
+    if not src or "group" in src:
+        return None, "^"
+    return None, None
 
 
-def _hsn(m: dict[str, Any]) -> tuple[str | None, bool]:
+def _hsn(m: dict[str, Any]) -> tuple[str | None, Link]:
     d = _last(m.get("hsndetails"))
     code = _text(d.get("hsncode"))
     if code:
-        return code.replace(" ", ""), False
+        return code.replace(" ", ""), None
     src = (_text(d.get("srcofhsndetails")) or "").casefold()
-    return None, not src or "stock group" in src
+    if "classification" in src:
+        cls = _text(d.get("hsnclassificationname"))
+        return None, f"={cls}" if cls else None
+    return None, "^" if not src or "group" in src else None
+
+
+def _dec(v: Any) -> Decimal | None:
+    t = _text(v)
+    if t is None:
+        return None
+    try:
+        return Decimal(t.replace(",", ""))
+    except InvalidOperation:
+        return None
+
+
+_PAN = re.compile(r"[A-Z]{5}\d{4}[A-Z]")
+_RUPEE = {"₹", "inr", "rs", "rs."}
 
 
 def _valid_gstin(v: Any) -> str | None:
@@ -241,7 +291,7 @@ def _valid_gstin(v: Any) -> str | None:
 def _take(
     m: Any,
     out: TallyMasters,
-    item_flags: dict[str, tuple[bool, bool]],
+    item_links: dict[str, tuple[Link, Link]],
     groups: dict[str, tuple[str | None, str | None]],
     raw_ledgers: list[tuple[str, dict[str, Any]]],
     taken: set[tuple[str, str]],
@@ -267,23 +317,32 @@ def _take(
     elif kind == "Ledger":
         raw_ledgers.append((name, m))
     elif kind == "Stock Item":
-        rate, rate_up = _gst(m)
-        hsn, hsn_up = _hsn(m)
+        rate, rate_link = _gst(m)
+        hsn, hsn_link = _hsn(m)
         out.stock_items.append(
             StockItemInfo(name=name, unit=_text(m.get("baseunits")), hsn=hsn, parent=_text(m.get("parent")), rate=rate)
         )
-        item_flags[name] = (rate_up, hsn_up)  # resolved against the stock groups once every file is read
+        item_links[name] = (rate_link, hsn_link)  # resolved once every file is read
     elif kind == "Stock Group":
-        rate, rate_up = _gst(m)
-        hsn, hsn_up = _hsn(m)
+        rate, rate_link = _gst(m)
+        hsn, hsn_link = _hsn(m)
         out.stock_groups.append(
             StockGroupInfo(
+                name=name, parent=_text(m.get("parent")), rate=rate, hsn=hsn, rate_link=rate_link, hsn_link=hsn_link
+            )
+        )
+    elif kind == "GSTClassification":
+        out.gst_classes.append(GstClassInfo(name=name, rate=_gst(m)[0], hsn=_hsn(m)[0]))
+    elif kind in ("TDS Rate", "TDS Nature Of Payment"):
+        d = _last(m.get("categorydetails"))
+        out.tds_rates.append(
+            TdsRateInfo(
                 name=name,
-                parent=_text(m.get("parent")),
-                rate=rate,
-                hsn=hsn,
-                rate_from_parent=rate_up,
-                hsn_from_parent=hsn_up,
+                section=_text(d.get("tdsratesection")),
+                rate=_dec(d.get("rateoftax")),
+                other_rate=_dec(d.get("otherrate")),
+                no_pan_rate=_dec(d.get("nopanrateoftax")),
+                limit=_dec(d.get("exemptionlimit")),
             )
         )
     elif kind == "Unit":
@@ -304,11 +363,30 @@ def _take(
 # what each part of Tally's masters export holds; used only to describe a file to the reviewer
 _ACCOUNTING = {"Group", "Ledger"}
 _INVENTORY = {"Stock Item", "Stock Group", "Stock Category", "Godown"}
-_STATUTORY = {"TaxUnit", "IncomeTaxClassification", "IncomeTaxSlab", "TDS Nature Of Payment", "TCS Nature Of Goods"}
+_STATUTORY = {
+    "TaxUnit",
+    "IncomeTaxClassification",
+    "IncomeTaxSlab",
+    "TDS Nature Of Payment",
+    "TDS Rate",
+    "TCS Nature Of Goods",
+    "GSTClassification",
+}
 _PAYROLL = {"Employee", "Employee Group", "Pay Head", "Attendance Type"}
 _TRANSACTIONS = {"Voucher", "Attendance Voucher"}
 # the kinds read for invoices and exports; everything else in a file is counted but not used
-_USED = {"Group", "Ledger", "Stock Item", "Stock Group", "Unit", "Voucher Type", "TaxUnit"}
+_USED = {
+    "Group",
+    "Ledger",
+    "Stock Item",
+    "Stock Group",
+    "Unit",
+    "Voucher Type",
+    "TaxUnit",
+    "GSTClassification",
+    "TDS Rate",
+    "TDS Nature Of Payment",
+}
 
 
 def _label(kinds: dict[str, int]) -> str:
@@ -376,7 +454,7 @@ def read_masters(*raws: bytes, names: list[str] | None = None) -> TallyMasters:
     groups: dict[str, tuple[str | None, str | None]] = {}  # name -> (parent, reservedname)
     raw_ledgers: list[tuple[str, dict[str, Any]]] = []
     taken: set[tuple[str, str]] = set()
-    item_flags: dict[str, tuple[bool, bool]] = {}  # stock item -> (rate from group, HSN from group)
+    item_links: dict[str, tuple[Link, Link]] = {}  # stock item -> where its rate and HSN come from
     for msgs in files:
         kinds: dict[str, int] = defaultdict(int)
         for m in msgs:
@@ -384,14 +462,13 @@ def read_masters(*raws: bytes, names: list[str] | None = None) -> TallyMasters:
                 kinds[_kind(m) or "Other"] += 1
         src = SourceInfo(label=_label(kinds), masters=len(msgs), kinds=dict(sorted(kinds.items())))
         for m in msgs:
-            took = _take(m, out, item_flags, groups, raw_ledgers, taken)
+            took = _take(m, out, item_links, groups, raw_ledgers, taken)
             if took == "used":
                 src.used += 1
             elif took == "repeated":
                 src.repeated += 1
         out.sources.append(src)
     out.groups = len(groups)
-    _inherit(out, item_flags)
 
     def under(group: str | None) -> str | None:
         seen: set[str] = set()
@@ -405,47 +482,76 @@ def read_masters(*raws: bytes, names: list[str] | None = None) -> TallyMasters:
             group = parent
         return None
 
+    ledger_links: dict[str, tuple[Link, Link]] = {}
     for name, m in raw_ledgers:
         group = _text(m.get("parent"))
         reg = _last(m.get("ledgstregdetails"))
+        gstin = _valid_gstin(m.get("partygstin")) or _valid_gstin(reg.get("gstin"))
+        tax_type = _text(m.get("taxtype"))
+        rate, rate_link = _gst(m)
+        hsn, hsn_link = _hsn(m)
+        ledger_links[name] = (rate_link, hsn_link)
+        pan = (_text(m.get("incometaxnumber")) or "").upper().replace(" ", "")
+        currency = _text(m.get("currencyname"))
         out.ledgers.append(
             LedgerInfo(
                 name=name,
                 group=group,
                 under=under(group),
-                gstin=_valid_gstin(m.get("partygstin")) or _valid_gstin(reg.get("gstin")),
+                gstin=gstin,
                 mailing_name=_text(_last(m.get("ledmailingdetails")).get("mailingname")),
-                duty_head=_text(m.get("gstdutyhead")) if _text(m.get("taxtype")) == "GST" else None,
-                rate=_ledger_rate(m),
+                duty_head=_text(m.get("gstdutyhead")) if tax_type == "GST" else None,
+                rate=rate,
+                hsn=hsn,
+                tax_type=tax_type,
+                tds_applicable=m.get("istdsapplicable") is True,
+                tds_nature=_text(_last(m.get("tdscategorydetails")).get("categoryname")),
+                tds_rate_name=_text(m.get("tdsratename")) if tax_type == "TDS" else None,
+                tds_deductee=_text(m.get("tdsdeducteetype")),
+                pan=pan if _PAN.fullmatch(pan) else (gstin[2:12] if gstin else None),
+                currency=currency if currency and currency.casefold() not in _RUPEE else None,
             )
         )
+    _resolve(out, item_links, ledger_links)
     return out
 
 
-def _inherit(out: TallyMasters, item_flags: dict[str, tuple[bool, bool]]) -> None:
-    """Give each stock item without its own GST rate or HSN the one its stock group (or a group above) sets."""
-    by_name = {g.name.casefold(): g for g in out.stock_groups}
+def _resolve(
+    out: TallyMasters, item_links: dict[str, tuple[Link, Link]], ledger_links: dict[str, tuple[Link, Link]]
+) -> None:
+    """Give stock items and ledgers the GST rate and HSN/SAC their classification or stock group sets."""
+    groups = {g.name.casefold(): g for g in out.stock_groups}
+    classes = {c.name.casefold(): c for c in out.gst_classes}
 
-    def up(group: str | None, attr: str, flag: str) -> Any:
+    def follow(link: Link, parent: str | None, attr: str) -> Any:
         seen: set[str] = set()
-        while group and group.casefold() not in seen:
-            seen.add(group.casefold())
-            g = by_name.get(group.casefold())
+        while link:
+            if link.startswith("="):
+                c = classes.get(link[1:].casefold())
+                return getattr(c, attr) if c else None
+            if not parent or parent.casefold() in seen:  # "^": the parent stock group
+                return None
+            seen.add(parent.casefold())
+            g = groups.get(parent.casefold())
             if g is None:
                 return None
             if getattr(g, attr) is not None:
                 return getattr(g, attr)
-            if not getattr(g, flag):
-                return None
-            group = g.parent
+            link, parent = getattr(g, f"{attr}_link"), g.parent
         return None
 
     for item in out.stock_items:
-        rate_up, hsn_up = item_flags.get(item.name, (False, False))
-        if item.rate is None and rate_up:
-            item.rate = up(item.parent, "rate", "rate_from_parent")
-        if item.hsn is None and hsn_up:
-            item.hsn = up(item.parent, "hsn", "hsn_from_parent")
+        rate_link, hsn_link = item_links.get(item.name, (None, None))
+        if item.rate is None:
+            item.rate = follow(rate_link, item.parent, "rate")
+        if item.hsn is None:
+            item.hsn = follow(hsn_link, item.parent, "hsn")
+    for led in out.ledgers:  # ledgers take a classification's values only; account groups are not read for GST
+        rate_link, hsn_link = ledger_links.get(led.name, (None, None))
+        if led.rate is None and rate_link and rate_link.startswith("="):
+            led.rate = follow(rate_link, None, "rate")
+        if led.hsn is None and hsn_link and hsn_link.startswith("="):
+            led.hsn = follow(hsn_link, None, "hsn")
 
 
 # ------------------------------------------------------------------------------------------ suggesting
@@ -455,6 +561,7 @@ _EXEMPT = re.compile(r"exempt|nil[\s-]?rated|non[\s-]?gst|\bnil\b", re.I)
 _INPUT = re.compile(r"\binput\b|\bitc\b|purchase|receivable", re.I)
 _OUTPUT = re.compile(r"\boutput\b|sales|payable", re.I)
 _ROUND = re.compile(r"round", re.I)
+_EXPORT = re.compile(r"export|\blut\b|\bbond\b", re.I)
 
 
 def _rate_in(name: str) -> Decimal | None:
@@ -532,8 +639,12 @@ def suggest(m: TallyMasters) -> Suggestion:
         local: list[str] = []
         inter: list[str] = []
         exempt: list[str] = []
+        export: list[str] = []
         for led in m.ledgers:
             if led.under != group:
+                continue
+            if key == "sales" and _EXPORT.search(led.name):
+                export.append(led.name)
                 continue
             rate = led.rate if led.rate is not None else _rate_in(led.name)
             if _EXEMPT.search(led.name) or rate == 0:
@@ -553,6 +664,10 @@ def suggest(m: TallyMasters) -> Suggestion:
             mp.notes.append(f"Several exempt {label} ledgers ({_quote(exempt)}): choose one in the ledger settings.")
         if not local and not inter:
             mp.notes.append(f"No {label} ledger under {group}; the default names stay until you set them.")
+        if len(export) == 1 and _safe(export[0]):
+            mp.mapping["sales_ledger_export"] = export[0]
+        elif export:
+            mp.notes.append(f"Several export sales ledgers ({_quote(export)}): choose one in the ledger settings.")
 
     # GST duty ledgers, split by input/output when the name says so
     heads = {"CGST": "cgst", "SGST/UTGST": "sgst", "SGST": "sgst", "UTGST": "utgst", "IGST": "igst", "Cess": "cess"}
@@ -619,6 +734,75 @@ def suggest(m: TallyMasters) -> Suggestion:
             f"{len(clashes)} GSTIN(s) are on more than one ledger (e.g. {clashes[0]}); those parties are not linked."
         )
 
+    # services bought: a purchase line's SAC leads to the expense ledger that has that SAC in Tally
+    by_sac: dict[str, set[str]] = defaultdict(set)
+    for led in m.ledgers:
+        if led.under is None and led.hsn and led.hsn.startswith("99"):
+            by_sac[led.hsn].add(led.name)
+    sac_map = {code: next(iter(ns)) for code, ns in by_sac.items() if len(ns) == 1}
+    if sac_map:
+        mp.mapping["purchase_ledger_by_sac"] = dict(sorted(sac_map.items()))
+    for code, ns in sorted(by_sac.items()):
+        if len(ns) > 1:
+            mp.notes.append(
+                f"SAC {code} is on several ledgers ({_quote(list(ns))}); bills with it use the purchase ledger."
+            )
+
+    # TDS: each nature of payment with its TDS ledger and rate, the expense ledgers that carry one, and the parties
+    rates = {r.name.casefold(): r for r in m.tds_rates}
+    duty_by_nature: dict[str, list[str]] = defaultdict(list)
+    for led in m.ledgers:
+        if led.tax_type == "TDS" and led.tds_rate_name:
+            duty_by_nature[led.tds_rate_name.casefold()].append(led.name)
+    natures: dict[str, dict[str, Any]] = {}
+    for key, leds in duty_by_nature.items():
+        r = rates.get(key)
+        if r is None or r.rate is None:
+            mp.notes.append(f"TDS ledger {_quote(leds)} names a nature of payment with no TDS rate in the file.")
+        elif len(leds) > 1:
+            mp.notes.append(f"Several TDS ledgers for “{r.name}” ({_quote(leds)}): TDS on it is not deducted.")
+        else:
+            natures[r.name] = {
+                "ledger": leds[0],
+                "section": r.section,
+                "rate": fmt_rate(r.rate),
+                "other_rate": fmt_rate(r.other_rate) if r.other_rate is not None else None,
+                "no_pan_rate": fmt_rate(r.no_pan_rate) if r.no_pan_rate is not None else None,
+                "limit": f"{r.limit:f}" if r.limit is not None else None,
+            }
+    canonical = {n.casefold(): n for n in natures}
+    tds_ledgers = {
+        led.name: canonical[led.tds_nature.casefold()]
+        for led in m.ledgers
+        if led.tds_applicable and led.tds_nature and led.tds_nature.casefold() in canonical
+    }
+    tds_parties = {
+        led.name: {"deductee": led.tds_deductee, "has_pan": bool(led.pan)}
+        for led in m.ledgers
+        if led.tds_applicable and led.under in (DEBTORS, CREDITORS)
+    }
+    if natures and tds_ledgers and tds_parties:
+        mp.mapping.update(
+            deduct_tds=True,
+            tds_natures=natures,
+            tds_nature_by_ledger=dict(sorted(tds_ledgers.items())),
+            tds_parties=dict(sorted(tds_parties.items())),
+        )
+        mp.notes.append(
+            f"TDS is deducted on purchase bills from {len(tds_parties)} party(ies) with TDS on in Tally, for "
+            f"expenses under {len(tds_ledgers)} ledger(s), at the rates in Tally. Turn it off in the ledger settings "
+            "if the firm books TDS at payment."
+        )
+
+    # party ledgers kept in a foreign currency cannot be written by the template (no currency columns)
+    foreign = {led.name: led.currency for led in m.ledgers if led.currency and led.under in (DEBTORS, CREDITORS)}
+    if foreign:
+        mp.mapping["foreign_currency_ledgers"] = dict(sorted(foreign.items()))
+        mp.notes.append(
+            f"{len(foreign)} party ledger(s) are kept in a foreign currency ({_quote(list(foreign))}); their "
+            "invoices are not exported and must be entered in Tally."
+        )
+
     # units: Tally's UQC (NOS) and the unit's own name both lead to the unit
     aliases: dict[str, str] = {}
     for u in m.units:
@@ -671,6 +855,8 @@ def suggest(m: TallyMasters) -> Suggestion:
         "parties_linked": len(parties),
         "stock_items": len(m.stock_items),
         "stock_item_rates": sum(1 for i in m.stock_items if i.rate is not None),
+        "gst_classifications": len(m.gst_classes),
+        "tds_natures": len(m.tds_rates),
         "units": len(m.units),
         "voucher_types": len(m.voucher_types),
         "groups": m.groups,
@@ -696,9 +882,10 @@ def gst_rates(m: TallyMasters) -> dict[str, dict[str, str]]:
     Rates are strings (JSON) and names are keyed without case, as Tally compares them."""
     items = {_key(i.name): fmt_rate(i.rate) for i in m.stock_items if i.rate is not None}
     by_hsn: dict[str, set[Decimal]] = defaultdict(set)
-    for i in m.stock_items:
-        if i.hsn and i.rate is not None:
-            by_hsn[i.hsn].add(i.rate)
+    pairs = [(i.hsn, i.rate) for i in m.stock_items] + [(led.hsn, led.rate) for led in m.ledgers]
+    for code, rate in pairs:
+        if code and rate is not None:
+            by_hsn[code].add(rate)
     hsn = {h: fmt_rate(next(iter(rs))) for h, rs in sorted(by_hsn.items()) if len(rs) == 1}
     return {"items": dict(sorted(items.items())), "hsn": hsn}
 

@@ -88,6 +88,7 @@ class InvoiceSpec:
     original_date: date | None = None
     place_of_supply: str = ""
     extra_pages_of_items: bool = False
+    reverse_charge: bool = False  # the recipient pays the GST: none is charged on the bill (service layout)
 
     @property
     def interstate(self) -> bool:
@@ -98,6 +99,8 @@ class InvoiceSpec:
         cgst = sum((i.tax(self.interstate)[0] for i in self.items), Decimal(0))
         sgst = sum((i.tax(self.interstate)[1] for i in self.items), Decimal(0))
         igst = sum((i.tax(self.interstate)[2] for i in self.items), Decimal(0))
+        if self.reverse_charge:
+            cgst = sgst = igst = Decimal(0)
         if self.freight:
             # freight taxed at the highest item rate, shown as a separate taxable charge
             rate = max(i.gst_rate for i in self.items)
@@ -609,7 +612,12 @@ def render_service(spec: InvoiceSpec, out: Path) -> None:
     wr.c.drawCentredString(105 * MM, wr.h - 16 * MM, spec.seller.name)
     wr.c.setFont("Helvetica", 8.5)
     for k, ln in enumerate(
-        [*spec.seller.address, f"GSTIN: {spec.seller.gstin}  |  State Code: {spec.seller.state_code}"]
+        [
+            *spec.seller.address,
+            f"GSTIN: {spec.seller.gstin}  |  State Code: {spec.seller.state_code}"
+            if spec.seller.gstin
+            else f"Unregistered under GST  |  State Code: {spec.seller.state_code}",
+        ]
     ):
         wr.c.drawCentredString(105 * MM, wr.h - (22 + 4.5 * k) * MM, ln)
     y = 22 + 4.5 * (len(spec.seller.address) + 1) + 4
@@ -659,7 +667,9 @@ def render_service(spec: InvoiceSpec, out: Path) -> None:
     y += 3
     rows: list[tuple[str, Decimal]] = [("Taxable Value", t["taxable"])]
     rate = max(i.gst_rate for i in spec.items)
-    if spec.interstate:
+    if spec.reverse_charge:
+        pass  # no tax on the bill: the recipient pays it
+    elif spec.interstate:
         rows.append((f"IGST @ {rate.normalize():f}%", t["igst"]))
     else:
         rows += [(f"CGST @ {(rate / 2).normalize():f}%", t["cgst"]), (f"SGST @ {(rate / 2).normalize():f}%", t["sgst"])]
@@ -674,7 +684,7 @@ def render_service(spec: InvoiceSpec, out: Path) -> None:
     wr.text(196, y + 1, fmt_inr(t["grand_total"]), 10, bold=True, right=True)
     y += 12
     wr.text(12, y, f"Rupees {amount_to_words_indian(t['grand_total']).removeprefix('Rupees ')}", 8.5)
-    wr.text(12, y + 8, "Whether tax is payable on reverse charge: No", 8)
+    wr.text(12, y + 8, f"Whether tax is payable on reverse charge: {'Yes' if spec.reverse_charge else 'No'}", 8)
     wr.text(196, y + 24, f"for {spec.seller.name}", 8.5, right=True)
     wr.text(196, y + 34, "Partner", 8, right=True)
     wr.save()

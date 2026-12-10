@@ -46,7 +46,23 @@ Legend for **Source**: **X** extracted from the invoice, **C** company configura
 
 Before writing, the exporter checks that Σ Dr = Σ Cr to the paisa. A voucher that does not balance is excluded and explained in the exception report. It is never forced to balance.
 
-TDS deducted by the buyer is **not** posted in the purchase/sales voucher; under Indian practice it is booked at payment. A TDS amount printed on an invoice is kept in the data model and shown to the reviewer.
+TDS is **not** posted unless the company asks for it. By default it is booked at payment, under Indian practice, and a TDS amount printed on an invoice is kept in the data model and shown to the reviewer.
+
+When the company's masters were read from Tally and *Deduct TDS on purchase bills* is ticked (`deduct_tds`), a purchase voucher whose expense ledger has a TDS nature of payment in Tally also gets:
+
+| Entry | Purchase | Amount |
+|---|---|---|
+| TDS duty ledger of that nature (e.g. `TDS Payable - Professional Fees`) | Cr | base × rate, rounded to the rupee |
+| Party ledger | Cr, reduced by the TDS | gross total − TDS |
+
+The base is the taxable value of the lines posted to that nature's ledgers (GST excluded). The rate is the nature's rate with PAN; without a PAN on the party ledger, its no-PAN rate. Where the nature has different rates for individuals and others and the party's deductee type does not say which, at or under the nature's threshold, or with no nature found, no TDS is posted and the document needs review. The narration names the section, rate and base. TDS detail columns of the template (nature of payment, assessable value, TDS bill allocations) are not filled; check the TDS details in Tally after import.
+
+Other rules taken from the masters:
+
+* **Service bills:** a purchase line whose SAC (starting `99`) is set on exactly one expense ledger in Tally is posted to that ledger (`purchase_ledger_by_sac`) as an accounting entry, not to the purchase ledger.
+* **Exports:** a sale to a buyer outside India (or place of supply `96`) goes to `sales_ledger_export` when set.
+* **Foreign-currency parties:** a party ledger kept in another currency in Tally (`foreign_currency_ledgers`) is left out of the export with a reason, because the template has no currency or exchange-rate column.
+* **Reverse charge:** a document marked reverse charge writes `Applicable for Reverse Charge` = `Yes`. No GST is posted in the voucher; Tally computes the liability.
 
 ## Inventory columns (`Change Mode` = `Item Invoice`)
 

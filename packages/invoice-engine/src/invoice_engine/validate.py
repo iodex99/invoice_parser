@@ -99,7 +99,21 @@ def validate_invoice(inv: ExtractedInvoice, cfg: ValidationConfig | None = None,
         require(inv.supplier.legal_name, "supplier.legal_name", "Supplier name", "warning")
         require(inv.buyer.legal_name, "buyer.legal_name", "Buyer name", "warning")
         if dtype in (DocumentType.TAX_INVOICE, DocumentType.CREDIT_NOTE, DocumentType.DEBIT_NOTE):
-            require(inv.supplier.gstin, "supplier.gstin", "Supplier GSTIN")
+            if d.reverse_charge.effective and inv.supplier.gstin.effective in (None, ""):
+                # under reverse charge an unregistered supplier (a transporter, an advocate) is normal: review it,
+                # but do not block the bill
+                inv.supplier.gstin.status = FieldStatus.MISSING
+                issues.append(
+                    Issue(
+                        code="missing_field",
+                        severity="warning",
+                        message="Supplier GSTIN was not found. Reverse charge applies, so the supplier may be "
+                        "unregistered; confirm it.",
+                        fields=["supplier.gstin"],
+                    )
+                )
+            else:
+                require(inv.supplier.gstin, "supplier.gstin", "Supplier GSTIN")
         if cfg.require_buyer_gstin_for_b2b:
             require(inv.buyer.gstin, "buyer.gstin", "Buyer GSTIN", "warning")
     if dtype in (DocumentType.CREDIT_NOTE, DocumentType.DEBIT_NOTE) and not d.original_invoice_number.effective:

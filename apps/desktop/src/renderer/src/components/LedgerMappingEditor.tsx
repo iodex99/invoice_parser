@@ -3,7 +3,7 @@
  * view shows exactly what is saved); the form reads it and writes it back on every change.
  */
 import { useEffect, useId, useMemo, useState, type ReactNode } from 'react';
-import { formatPairs, LEDGER_SECTIONS, PAIR_LISTS, parsePairs, previewName, VOUCHER_TYPES } from '../lib/ledger';
+import { countOf, formatPairs, LEDGER_SECTIONS, PAIR_LISTS, parsePairs, previewName, VOUCHER_TYPES } from '../lib/ledger';
 import { Button } from './ui';
 
 type Obj = Record<string, unknown>;
@@ -191,7 +191,7 @@ export function LedgerMappingEditor({
                     key={f.key}
                     label={f.label}
                     value={v}
-                    placeholder={f.optional ? 'Same as in-state' : 'Standard name'}
+                    placeholder={f.placeholder ?? (f.optional ? 'Same as in-state' : 'Standard name')}
                     preview={f.rated && v ? previewName(v, 18) : undefined}
                     onChange={(x) => update(f.key, x.trim() ? x : f.optional ? null : undefined)}
                   />
@@ -225,6 +225,11 @@ export function LedgerMappingEditor({
             <label className="check">
               <input type="checkbox" checked={m.bill_by_bill !== false} onChange={(e) => update('bill_by_bill', e.target.checked)} />{' '}
               Bill-by-bill references on party ledgers
+            </label>
+            <label className="check">
+              <input type="checkbox" checked={m.deduct_tds === true} onChange={(e) => update('deduct_tds', e.target.checked)} />{' '}
+              Deduct TDS on purchase bills ({countOf(m.tds_natures)} nature(s) of payment and {countOf(m.tds_parties)} party(ies)
+              from the Tally masters)
             </label>
             <Text
               label="Narration"

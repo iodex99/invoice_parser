@@ -7,6 +7,8 @@ export interface LedgerField {
   optional?: boolean;
   /** Uses {rate} / {half}: a preview for 18% GST is shown. */
   rated?: boolean;
+  /** Shown when empty, instead of the standard hint. */
+  placeholder?: string;
 }
 
 export interface LedgerSection {
@@ -23,6 +25,7 @@ export const LEDGER_SECTIONS: LedgerSection[] = [
       { key: 'sales_ledger', label: 'Sales (in-state)', rated: true },
       { key: 'sales_ledger_interstate', label: 'Sales (inter-state)', rated: true, optional: true },
       { key: 'sales_ledger_exempt', label: 'Sales (exempt / nil)' },
+      { key: 'sales_ledger_export', label: 'Sales (export, zero-rated)', optional: true, placeholder: 'Exempt ledger' },
       { key: 'purchase_ledger', label: 'Purchase (in-state)', rated: true },
       { key: 'purchase_ledger_interstate', label: 'Purchase (inter-state)', rated: true, optional: true },
       { key: 'purchase_ledger_exempt', label: 'Purchase (exempt / nil)' },
@@ -95,6 +98,24 @@ export const PAIR_LISTS: PairList[] = [
     example: 'sales:18 = Local Sales 18%',
   },
   {
+    key: 'purchase_ledger_by_sac',
+    label: 'Expense ledgers by SAC',
+    hint: 'A purchase line with this SAC goes to this ledger instead of the purchase ledger (filled from the Tally masters).',
+    example: '998221 = Professional & Legal Fees',
+  },
+  {
+    key: 'tds_nature_by_ledger',
+    label: 'TDS nature of payment by expense ledger',
+    hint: 'Expense ledger = nature of payment. The rate, limit and TDS ledger of each nature come from the Tally masters (JSON view).',
+    example: 'Professional & Legal Fees = Fees for Professional Services',
+  },
+  {
+    key: 'foreign_currency_ledgers',
+    label: 'Party ledgers in a foreign currency',
+    hint: 'Invoices of these parties are not exported: the template has no currency columns. Enter them in Tally.',
+    example: 'Gulf Gadgets Trading LLC - Dubai = $',
+  },
+  {
     key: 'stock_item_by_description',
     label: 'Stock items (inventory mode)',
     hint: 'Invoice description = stock item name in Tally.',
@@ -108,6 +129,11 @@ export const PAIR_LISTS: PairList[] = [
     upperKeys: true,
   },
 ];
+
+/** How many entries a setting that is a name map holds (0 when unset). */
+export function countOf(v: unknown): number {
+  return v && typeof v === 'object' && !Array.isArray(v) ? Object.keys(v).length : 0;
+}
 
 /** The ledger name a template produces for a GST rate (preview only; the server does the real thing). */
 export function previewName(template: string, rate: number): string {

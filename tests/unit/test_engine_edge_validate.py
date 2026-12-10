@@ -84,6 +84,21 @@ def test_reverse_charge_invoice_including_tax_reconciles_normally() -> None:
     assert not {"grand_total_mismatch", "reverse_charge_total_excludes_tax"} & _codes(inv)
 
 
+def test_an_unregistered_supplier_under_reverse_charge_is_reviewed_not_blocked() -> None:
+    inv = _inv(taxable_amount="12000", grand_total="12000")
+    inv.supplier.gstin = Field()
+    inv.document.reverse_charge = Field.found(True, "Yes", M)
+    validate_invoice(inv, today=TODAY)
+    missing = [i for i in inv.issues if i.fields == ["supplier.gstin"]]
+    assert [(i.code, i.severity) for i in missing] == [("missing_field", "warning")]
+    assert "unregistered" in missing[0].message
+    # without reverse charge a tax invoice still needs the supplier's GSTIN
+    plain = _inv(taxable_amount="12000", grand_total="12000")
+    plain.supplier.gstin = Field()
+    validate_invoice(plain, today=TODAY)
+    assert [(i.severity) for i in plain.issues if i.fields == ["supplier.gstin"]] == ["error"]
+
+
 def test_bill_of_supply_charging_tax_is_flagged() -> None:
     inv = _inv(DocumentType.BILL_OF_SUPPLY, taxable_amount="1000", cgst="90", sgst="90", grand_total="1180")
     validate_invoice(inv, today=TODAY)

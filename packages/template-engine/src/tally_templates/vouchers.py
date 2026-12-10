@@ -83,6 +83,7 @@ class Voucher:
     eway_bill_no: str | None = None
     order_no: str | None = None
     order_date: Date | None = None
+    reverse_charge: bool = False  # the recipient pays the GST (written as "Applicable for Reverse Charge: Yes")
     source_ref: str | None = None  # document id in the local database, for traceability
 
     @property
@@ -124,6 +125,24 @@ class BuildResult:
 
 
 # ------------------------------------------------------------------------------------------ mapping
+class TdsNature(BaseModel):
+    """A TDS nature of payment as the client's Tally keeps it: its TDS Rate master and the TDS ledger credited."""
+
+    ledger: str
+    section: str | None = None
+    rate: Decimal  # with PAN
+    other_rate: Decimal | None = None  # Tally's second rate; when it differs, the deductee type decides
+    no_pan_rate: Decimal | None = None
+    limit: Decimal | None = None  # TDS applies above this amount
+
+
+class TdsParty(BaseModel):
+    """A party whose ledger has TDS applicable in Tally."""
+
+    deductee: str | None = None  # e.g. "Firm - Resident"
+    has_pan: bool = False
+
+
 class LedgerMapping(BaseModel):
     """Per-company ledger names as they exist in the client's TallyPrime company.
 
@@ -137,6 +156,7 @@ class LedgerMapping(BaseModel):
     sales_ledger: str = "Sales @{rate}%"
     sales_ledger_interstate: str | None = "Interstate Sales @{rate}%"
     sales_ledger_exempt: str = "Sales Exempt"
+    sales_ledger_export: str | None = None  # zero-rated sales to a buyer outside India (e.g. under LUT)
     purchase_ledger: str = "Purchase @{rate}%"
     purchase_ledger_interstate: str | None = "Interstate Purchase @{rate}%"
     purchase_ledger_exempt: str = "Purchase Exempt"
@@ -154,6 +174,16 @@ class LedgerMapping(BaseModel):
     packing_ledger: str = "Packing Charges"
     other_charges_ledger: str = "Other Charges"
     round_off_ledger: str = "Round Off"
+    # a purchase line whose SAC is here goes to that expense ledger (e.g. 998221 -> "Professional Fees")
+    purchase_ledger_by_sac: dict[str, str] = PField(default_factory=dict)
+    # TDS on purchase bills, from the client's Tally: the expense ledger's nature of payment, the nature's rate and
+    # TDS ledger, and the parties with TDS applicable. Off unless set.
+    deduct_tds: bool = False
+    tds_natures: dict[str, TdsNature] = PField(default_factory=dict)
+    tds_nature_by_ledger: dict[str, str] = PField(default_factory=dict)
+    tds_parties: dict[str, TdsParty] = PField(default_factory=dict)
+    # party ledgers Tally keeps in a foreign currency (ledger -> currency): the template cannot carry those amounts
+    foreign_currency_ledgers: dict[str, str] = PField(default_factory=dict)
     overrides: dict[str, str] = PField(default_factory=dict)  # e.g. {"sales:18": "Local Sales 18%"}
     party_ledger_by_gstin: dict[str, str] = PField(default_factory=dict)
     party_ledger_by_name: dict[str, str] = PField(default_factory=dict)
@@ -274,6 +304,18 @@ def build_voucher(
     if issues:
         return BuildResult(None, issues)
     assert inv_date is not None and grand is not None and party_ledger is not None
+    currency = mapping.foreign_currency_ledgers.get(party_ledger)
+    if currency:
+        return BuildResult(
+            None,
+            [
+                BuildIssue(
+                    "foreign_currency_party",
+                    f"The party ledger “{party_ledger}” is kept in {currency} in Tally. The import template has no "
+                    "currency or exchange-rate column, so this voucher is left out; enter it in Tally.",
+                )
+            ],
+        )
 
     igst_total = Decimal(t.igst.effective or 0)
     cgst_total = Decimal(t.cgst.effective or 0)
@@ -284,9 +326,10 @@ def build_voucher(
     if igst_total > 0 and (cgst_total > 0 or sgst_total > 0 or utgst_total > 0):
         return BuildResult(None, [BuildIssue("mixed_tax", "IGST and CGST/SGST both present; review the tax split.")])
 
-    # ---- base (taxable) amounts per rate
+    # ---- base (taxable) amounts per rate, and per expense ledger for purchase lines mapped by SAC
     base_by_rate: OrderedDict[Decimal, Decimal] = OrderedDict()
-    items_by_rate: dict[Decimal, list[LineItem]] = {}
+    base_by: OrderedDict[tuple[Decimal, str | None], Decimal] = OrderedDict()
+    items_by: dict[tuple[Decimal, str | None], list[LineItem]] = {}
     tax_total = igst_total if interstate else cgst_total + sgst_total + utgst_total
     charges = [
         ("freight", Decimal(t.freight.effective or 0), mapping.freight_ledger),
@@ -308,8 +351,12 @@ def build_voucher(
                         unknown_rate_items.append(it.index)
                         continue
                     r = single
-            base_by_rate[r] = base_by_rate.get(r, ZERO) + Decimal(it.taxable_value.effective)  # type: ignore[arg-type]
-            items_by_rate.setdefault(r, []).append(it)
+            sac = (it.hsn_sac.effective or "").replace(" ", "")
+            expense = None if outward else mapping.purchase_ledger_by_sac.get(sac)
+            amount = Decimal(it.taxable_value.effective)  # type: ignore[arg-type]
+            base_by_rate[r] = base_by_rate.get(r, ZERO) + amount
+            base_by[(r, expense)] = base_by.get((r, expense), ZERO) + amount
+            items_by.setdefault((r, expense), []).append(it)
     else:
         taxable = t.taxable_amount.effective
         if taxable is None:
@@ -322,6 +369,7 @@ def build_voucher(
                 None, [BuildIssue("unknown_rate", "The GST rate could not be determined from the totals.")]
             )
         base_by_rate[r] = Decimal(taxable)
+        base_by[(r, None)] = Decimal(taxable)
     if unknown_rate_items:
         listed = ", ".join(str(i) for i in unknown_rate_items[:10]) + ("..." if len(unknown_rate_items) > 10 else "")
         issues.append(
@@ -361,8 +409,14 @@ def build_voucher(
     party_side: DrCr = "Cr" if side("Cr") == "Dr" else "Dr"
     entries: list[LedgerEntry] = [LedgerEntry(party_ledger, _q(Decimal(grand)), party_side, "party")]
     key = "sales" if outward else "purchase"
-    for r, base in base_by_rate.items():
-        if r == 0:
+    export = outward and _is_export(cls.counterparty, inv)
+    for (r, expense), base in base_by.items():
+        role = f"{key}_ledger"
+        if expense:
+            name, role = expense, "expense"
+        elif r == 0 and export and mapping.sales_ledger_export:
+            name = mapping.sales_ledger_export
+        elif r == 0:
             name = _name(
                 mapping,
                 f"{key}_exempt",
@@ -376,9 +430,9 @@ def build_voucher(
                 name = _name(mapping, f"{key}_interstate", inter_tmpl, r)
             else:
                 name = _name(mapping, key, tmpl, r)
-        entry = LedgerEntry(name, _q(base), side("Cr"), f"{key}_ledger")
-        if mapping.use_inventory:
-            allocs, why = _allocations(items_by_rate.get(r, []), mapping)
+        entry = LedgerEntry(name, _q(base), side("Cr"), role)
+        if mapping.use_inventory and not expense:
+            allocs, why = _allocations(items_by.get((r, expense), []), mapping)
             if why:
                 issues.append(BuildIssue("inventory_incomplete", why, "warning"))
             entry.items = allocs
@@ -444,6 +498,13 @@ def build_voucher(
             )
         entries.append(LedgerEntry(mapping.round_off_ledger, abs(gap), "Cr" if gap > 0 else "Dr", "round_off"))
 
+    tds_note = None
+    if mapping.deduct_tds and cat == VoucherCategory.PURCHASE:
+        tds_entries, tds_issues, tds_note = _tds(entries, party_ledger, mapping)
+        issues.extend(tds_issues)
+        for e in tds_entries:
+            entries[0].amount -= e.amount  # the party is owed the bill less the tax deducted
+            entries.append(e)
     entries = [e for e in entries if e.amount != 0 or e.role == "party"]
     vt = mapping.voucher_type_names.get(cat.value, cat.value.replace("_", " ").title())
     number = d.invoice_number.effective
@@ -465,7 +526,8 @@ def build_voucher(
         reference_date=None if outward else inv_date,
         narration=mapping.narration_template.format(
             doc_label=doc_label, number=number or "", date=inv_date.strftime("%d-%m-%Y")
-        ),
+        )
+        + (f"; {tds_note}" if tds_note else ""),
         bill_name=(number or None) if mapping.bill_by_bill else None,
         original_invoice_no=d.original_invoice_number.effective,
         original_invoice_date=d.original_invoice_date.effective,
@@ -476,6 +538,7 @@ def build_voucher(
         eway_bill_no=d.eway_bill_number.effective,
         order_no=d.po_number.effective,
         order_date=d.po_date.effective,
+        reverse_charge=bool(d.reverse_charge.effective),
         source_ref=source_ref,
     )
     if cat == VoucherCategory.DEBIT_NOTE and cls.perspective is not None and cls.perspective.value == "buyer":
@@ -491,6 +554,75 @@ def build_voucher(
             )
         )
     return BuildResult(v, issues)
+
+
+_INDIA = {"india", "in", "ind", "bharat"}
+
+
+def _is_export(p: Party, inv: ExtractedInvoice) -> bool:
+    """The buyer is outside India: a country other than India, or place of supply 96 (other country)."""
+    country = (p.country.effective or "").strip().casefold()
+    return (bool(country) and country not in _INDIA) or inv.document.place_of_supply_code.effective == "96"
+
+
+def _tds(
+    entries: list[LedgerEntry], party_ledger: str, mapping: LedgerMapping
+) -> tuple[list[LedgerEntry], list[BuildIssue], str | None]:
+    """TDS on a purchase bill, as the client's Tally masters define it.
+
+    Deducted only when the party has TDS applicable and an expense ledger on the bill carries a nature of payment
+    with a TDS ledger and one rate that fits. The amount is the rate on the expense amount (GST excluded), rounded
+    to the rupee. Where the masters leave a choice (two rates by deductee type, no rate without PAN) or the bill is
+    within the nature's limit, nothing is deducted and a warning says why, so the reviewer decides in Tally."""
+    party = mapping.tds_parties.get(party_ledger)
+    if party is None:
+        return [], [], None
+    by_nature: OrderedDict[str, Decimal] = OrderedDict()
+    for e in entries[1:]:
+        nature = mapping.tds_nature_by_ledger.get(e.ledger)
+        if nature and e.role in ("expense", "purchase_ledger"):
+            by_nature[nature] = by_nature.get(nature, ZERO) + e.amount
+    out: list[LedgerEntry] = []
+    issues: list[BuildIssue] = []
+    notes: list[str] = []
+    for nature, base in by_nature.items():
+        n = mapping.tds_natures.get(nature)
+        if n is None:
+            issues.append(BuildIssue("tds_not_set", f"No TDS ledger for “{nature}”; TDS was not deducted.", "warning"))
+            continue
+        if not party.has_pan:
+            rate = n.no_pan_rate
+        elif n.other_rate is None or n.other_rate == n.rate:
+            rate = n.rate
+        else:
+            rate = None
+        if rate is None:
+            issues.append(
+                BuildIssue(
+                    "tds_rate_unclear",
+                    f"The TDS rate for “{nature}” depends on the deductee type; TDS was not deducted. Enter it in Tally.",
+                    "warning",
+                )
+            )
+            continue
+        if n.limit is not None and base <= n.limit:
+            issues.append(
+                BuildIssue(
+                    "tds_within_limit",
+                    f"TDS not deducted: {base} is within the {n.limit} limit for “{nature}”. If this party's payments "
+                    "for the year cross it, deduct TDS in Tally.",
+                    "warning",
+                )
+            )
+            continue
+        amount = (base * rate / 100).quantize(Decimal(1), ROUND_HALF_UP)
+        if amount <= 0:
+            continue
+        party_side = entries[0].dr_cr
+        out.append(LedgerEntry(n.ledger, _q(amount), party_side, "tds"))
+        section = f" u/s {n.section}" if n.section else ""
+        notes.append(f"TDS{section} @{fmt_rate(rate)}% on {_q(base)}")
+    return out, issues, "; ".join(notes) or None
 
 
 def _single_rate(taxable: Decimal | None, charges: Decimal, tax_total: Decimal) -> Decimal | None:

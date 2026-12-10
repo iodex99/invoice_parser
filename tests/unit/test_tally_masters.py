@@ -425,3 +425,101 @@ def test_a_line_whose_gst_rate_differs_from_tally_is_flagged_not_changed() -> No
     inv.items[0].removed = True
     assert len(rate_mismatches(inv, rates, {"Ph-A 64GB": "Phone A"})) == 2
     assert rate_mismatches(inv, {}) == [] and rate_mismatches(inv, {"items": "x"}) == []
+
+
+def _classification(name: str, rate: str, code: str) -> dict[str, Any]:
+    return {
+        "metadata": {"type": "GSTClassification", "name": name},
+        "gstdetails": _gst(rate),
+        "hsndetails": [{"applicablefrom": "20260401", "hsncode": code, "srcofhsndetails": "Specify Details Here"}],
+    }
+
+
+def _uses(cls: str) -> dict[str, Any]:
+    """``gstdetails``/``hsndetails`` of a master that takes its rate and HSN/SAC from a GST classification."""
+    return {
+        "gstdetails": [
+            {"applicablefrom": "20260401", "hsnmastername": cls, "srcofgstdetails": "Use GST Classification"}
+        ],
+        "hsndetails": [
+            {"applicablefrom": "20260401", "hsnclassificationname": cls, "srcofhsndetails": "Use GST Classification"}
+        ],
+    }
+
+
+def _services() -> list[dict[str, Any]]:
+    fees, phones = "Audit Services - SAC 998221 @18%", "Mobile Phones - HSN 8517 @18%"
+    tds = "Fees for Professional Services"
+    return [
+        *demo_company(),
+        group("Indirect Expenses"),
+        group("Sales Accounts", reserved="Sales Accounts"),
+        _classification(fees, "18", "998221"),
+        _classification(phones, "18", "8517"),
+        stock_group("Electronics", gstdetails=_gst("28")),  # the item's classification wins over its group
+        stock_item("Phone B", "Electronics", **_uses(phones)),
+        ledger(
+            "Professional Fees",
+            "Indirect Expenses",
+            istdsapplicable=True,
+            **_uses(fees),
+            tdscategorydetails=[{"categorydate": "20260401", "categoryname": tds}],
+        ),
+        ledger(
+            "Courier",
+            "Indirect Expenses",
+            gstdetails=_gst("18"),
+            hsndetails=[{"hsncode": "996812", "srcofhsndetails": "Specify Details Here"}],
+        ),
+        ledger("TDS Payable - Fees", "Duties & Taxes", taxtype="TDS", tdsratename=tds),
+        {
+            "metadata": {"type": "TDS Rate", "name": tds},
+            "categorydetails": [
+                {
+                    "applicablefrom": "20260401",
+                    "tdsratesection": "393(1)",
+                    "rateoftax": " 10",
+                    "otherrate": " 10",
+                    "nopanrateoftax": " 20",
+                    "exemptionlimit": "50000.00",
+                }
+            ],
+        },
+        ledger(
+            "Sharma & Co (CA)",
+            "Sundry Creditors",
+            istdsapplicable=True,
+            tdsdeducteetype="Firm - Resident",
+            incometaxnumber="AAFFS1234K",
+        ),
+        ledger("Export Sales - Under LUT", "Sales Accounts"),
+        ledger("Dubai Gadgets LLC", "Sundry Debtors", currencyname="$"),
+    ]
+
+
+def test_gst_classifications_tds_exports_and_foreign_parties_are_read() -> None:
+    m = read_masters(export(_services()))
+    assert {i.name: i.rate for i in m.stock_items}["Phone B"] == Decimal(18)
+    fees = next(led for led in m.ledgers if led.name == "Professional Fees")
+    assert (fees.rate, fees.hsn) == (Decimal(18), "998221")
+    s = suggest(m)
+    mp = s.ledger_mapping
+    assert mp["sales_ledger"] == "Sales Account - Local GST"  # the export ledger is kept apart
+    assert mp["sales_ledger_export"] == "Export Sales - Under LUT"
+    assert mp["purchase_ledger_by_sac"] == {"996812": "Courier", "998221": "Professional Fees"}
+    assert mp["deduct_tds"] is True
+    assert mp["tds_natures"]["Fees for Professional Services"] == {
+        "ledger": "TDS Payable - Fees",
+        "section": "393(1)",
+        "rate": "10",
+        "other_rate": "10",
+        "no_pan_rate": "20",
+        "limit": "50000.00",
+    }
+    assert mp["tds_nature_by_ledger"] == {"Professional Fees": "Fees for Professional Services"}
+    assert mp["tds_parties"] == {"Sharma & Co (CA)": {"deductee": "Firm - Resident", "has_pan": True}}
+    assert mp["foreign_currency_ledgers"] == {"Dubai Gadgets LLC": "$"}
+    LedgerMapping.model_validate(mp)  # the suggestion is a valid ledger setting as it stands
+    rates = gst_rates(m)
+    assert rates["items"]["phone b"] == "18" and rates["hsn"]["998221"] == "18"
+    assert s.counts["gst_classifications"] == 2 and s.counts["tds_natures"] == 1

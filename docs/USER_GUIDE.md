@@ -39,6 +39,15 @@ The **Dashboard** shows a getting-started checklist. Work through it top to bott
    item it is mapped to, or an HSN whose items all share one rate) whose GST rate differs is marked *Needs
    review*, with both rates shown. Nothing is changed; you decide which is right. Read the file again
    (Companies → Edit) after masters or rates are changed in Tally.
+   The masters also give: the expense ledger for each SAC set on a ledger in Tally (a courier bill with SAC
+   996812 goes to *Courier & Postage*), the export sales ledger, TDS natures of payment with their rates and
+   thresholds, and party ledgers kept in a foreign currency. If the masters have TDS set up, the form offers
+   *Deduct TDS on purchase bills*: purchase bills for those expenses then post the TDS ledger and the party net of
+   TDS, rounded to the rupee. A bill under the threshold, or one where the rate is unclear, is marked *Needs
+   review* and posted without TDS. Bills from a party kept in dollars or another currency are left out of the
+   export (the template has no exchange-rate column); enter those in Tally. A bill marked *reverse charge* is
+   exported with *Applicable for Reverse Charge* set; an unregistered supplier's GSTIN may then be empty, which
+   needs review instead of blocking.
 2. **Set the Tally ledger names** (Companies → Edit → *Tally ledger names*), if not filled from Tally above. Use
    the names exactly as they exist in the client's TallyPrime company. `{rate}` stands for the full GST rate and `{half}` for the CGST/SGST rate;
    the form shows what each pattern gives at 18%. Leave a field empty to use the standard name.

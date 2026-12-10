@@ -119,6 +119,18 @@ All notable changes. Versions follow semantic versioning. Dates are IST.
   (by name, by the stock-item mapping, or by an HSN whose items all share a rate) whose rate differs gets a
   `tally_rate_mismatch` warning and needs review; the line's value is never changed. Items whose rate comes from
   a GST classification are not checked. Companies read before this change need their masters read again.
+- **More read from the Tally masters:** GST classifications (items and ledgers that use one take its rate and
+  HSN/SAC), SAC codes on expense ledgers (`purchase_ledger_by_sac`: a service line goes to that ledger), the
+  export sales ledger (names with *export*, *LUT* or *bond*), TDS natures of payment joined with Tally's TDS rate
+  masters (section, rates with and without PAN, threshold), party deductee types and PANs, and party ledgers kept
+  in a foreign currency.
+- **TDS on purchase bills (opt-in, `deduct_tds`):** the TDS duty ledger is credited and the party credited net,
+  rounded to the rupee, with the section and base in the narration. Under the threshold, an unclear rate or a
+  missing nature gives a warning and no TDS. The template's TDS detail columns are not filled.
+- **Reverse charge:** written to the template's *Applicable for Reverse Charge* column. Under reverse charge a
+  missing supplier GSTIN is a warning (the supplier may be unregistered), not an error.
+- **Foreign-currency parties:** vouchers for a party ledger kept in another currency are excluded with a reason;
+  the template has no currency or exchange-rate column.
 
 ### Added (security and help)
 - **Two-step sign-in required per user:** a Firm Admin ticks *Required* for a person in the user list (or when

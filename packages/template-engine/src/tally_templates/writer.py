@@ -64,12 +64,15 @@ _OPTIONAL_COLUMNS: list[tuple[str, str]] = [
     ("order_no", "Order No(s)"),
     ("order_date", "Order - Date"),
     ("_discount", "Discount Amount"),
+    ("_reverse_charge", "Applicable for Reverse Charge"),
 ]
 
 
 def _attr(v: Voucher, path: str) -> Any:
     if path == "_discount":
         return any(a.discount for e in v.entries for a in e.items) or None
+    if path == "_reverse_charge":
+        return "Yes" if v.reverse_charge else None
     obj: Any = v
     for part in path.split("."):
         obj = getattr(obj, part)
