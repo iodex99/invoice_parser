@@ -87,6 +87,11 @@ export interface User {
   permissions: Permission[];
   last_login_at: string | null;
   recovery_codes_left: number | null;
+  /**
+   * In the users list (Firm Admins only): the client companies this person sees. `null` for a Firm Admin, who sees
+   * every company. Not sent for the signed-in person.
+   */
+  company_ids?: string[] | null;
 }
 
 export interface TotpSetup {
@@ -115,6 +120,11 @@ export interface Company {
   archived: boolean;
   /** Set when the company's TallyPrime masters were read; exports are then checked against them. */
   tally_masters: TallyMastersInfo | null;
+  /**
+   * Who works on the company (user ids), besides the Firm Admins, who see every company. Given to Firm Admins only;
+   * `null` for everyone else. Everyone else sees only the companies they are listed for.
+   */
+  people: string[] | null;
   version: number;
 }
 
@@ -212,8 +222,18 @@ export interface DocumentSummary {
   buyer: string | null;
   duplicates: number;
   version: number;
+  /** Someone else's review lock (or your own): who has it open right now. */
   locked_by: string | null;
+  locked_by_name: string | null;
   updated_at: string | null;
+}
+
+/** The answer to "open the next invoice nobody else has open" (POST /api/documents/claim-next). */
+export interface ClaimResult {
+  /** The first document not open elsewhere (its review lock is now yours), or null when none is left. */
+  document_id: string | null;
+  /** Invoices passed over because a colleague has them open. */
+  skipped: { id: string; locked_by_name: string | null }[];
 }
 
 export interface DocumentList {
@@ -254,6 +274,7 @@ export interface DocumentDetail extends DocumentSummary {
   engine_version: string | null;
   processing_seconds: number | null;
   reviewed_by: string | null;
+  reviewed_by_name: string | null;
   reviewed_at: string | null;
   exported_in: string | null;
 }

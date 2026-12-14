@@ -134,11 +134,26 @@ export const GUIDES: Guide[] = [
     steps: [
       'Open Users and click New user.',
       'Enter a username, name, role and temporary password. Tick Require two-step sign-in if they must use it.',
+      'Tick the companies they work on. They see only those; a Firm Admin sees every company.',
       'Give them the temporary password in person. They choose their own at first sign-in.',
     ],
     tip: 'Lost phone? Use Reset two-step… in the user list.',
     go: { screen: 'users', label: 'Open Users' },
-    keywords: 'new user staff team role password 2fa totp require mfa',
+    keywords: 'new user staff team role password 2fa totp require mfa companies access',
+  },
+  {
+    id: 'share-company',
+    title: 'Let two people work on one company',
+    summary: 'Choose who sees a company; they share its invoices without clashing.',
+    perm: 'manage_users',
+    steps: [
+      'Open Companies, click Edit on the company and open Who works on it.',
+      'Tick each person who works on it, then click Save changes.',
+      'In review, Next opens an invoice nobody else has open, so two people never check the same one.',
+    ],
+    tip: 'Everyone else sees only the companies they are ticked for.',
+    go: { screen: 'companies', label: 'Open Companies' },
+    keywords: 'share colleague team access permission who sees assign people restrict privacy together same company',
   },
   {
     id: 'backup',

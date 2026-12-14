@@ -1,5 +1,6 @@
 import type {
   BBox,
+  ClaimResult,
   DocumentDetail,
   DocumentSummary,
   Field,
@@ -23,6 +24,7 @@ import {
   PromptDialog,
 } from '../components/ui';
 import { useInterval } from '../hooks';
+import { candidatesFrom, skippedNote } from '../lib/access';
 import { createGate } from '../lib/gate';
 import {
   attentionPaths,
@@ -54,6 +56,8 @@ const EDITABLE = new Set(['needs_review', 'auto_ready', 'blocked']);
 const DECIDED = new Set(['approved', 'rejected', 'duplicate', 'excluded']);
 const RETRYABLE = new Set(['failed', 'password_required', 'unsupported']);
 const LOCK_REFRESH_MS = 5 * 60_000;
+/** Away from the keyboard this long, the invoice is let go, so a colleague can take it (the server's lock lasts 15). */
+const AWAY_MS = 10 * 60_000;
 const AUTOSAVE_MS = 800;
 
 const CATEGORIES: { value: VoucherCategory; label: string }[] = [
@@ -68,7 +72,13 @@ function lockedBy(e: ApiError): LockState {
   return { k: 'other', holder: String(e.detail.locked_by ?? ''), ...(typeof name === 'string' ? { name } : {}) };
 }
 
-type LockState = { k: 'none' } | { k: 'pending' } | { k: 'mine' } | { k: 'other'; holder: string; name?: string };
+type LockState =
+  | { k: 'none' }
+  | { k: 'pending' }
+  | { k: 'mine' }
+  /** let go after a while without typing or clicking, so colleagues are not kept waiting */
+  | { k: 'away' }
+  | { k: 'other'; holder: string; name?: string };
 type SaveState = 'idle' | 'pending' | 'saving' | 'saved' | 'error';
 interface LineOps {
   add: number;
@@ -307,7 +317,34 @@ export function ReviewScreen({ docId, queue }: { docId: string; queue: string[] 
     };
   }, [docId]); // load once per document; the screen is keyed by docId
 
-  useInterval(() => void takeLock(), lock.k === 'mine' ? LOCK_REFRESH_MS : null);
+  // Keep the invoice while working on it; let it go when away, so it does not sit locked through a lunch break.
+  const lastInput = useRef(Date.now());
+  const lastRefresh = useRef(Date.now());
+  useEffect(() => {
+    const mark = (): void => {
+      lastInput.current = Date.now();
+    };
+    const opts = { capture: true, passive: true };
+    for (const ev of ['keydown', 'pointerdown', 'wheel'] as const) window.addEventListener(ev, mark, opts);
+    return () => {
+      for (const ev of ['keydown', 'pointerdown', 'wheel'] as const) window.removeEventListener(ev, mark, opts);
+    };
+  }, []);
+  useInterval(
+    () => {
+      const now = Date.now();
+      if (now - lastInput.current >= AWAY_MS) {
+        // an autosave still waiting is sent first; the lock is released only after it, so it is not refused
+        const pending = timer.current !== null ? flushRef.current() : Promise.resolve(true);
+        setLock({ k: 'away' });
+        void pending.catch(() => false).finally(() => void del(`/api/documents/${docId}/lock`).catch(() => undefined));
+      } else if (now - lastRefresh.current >= LOCK_REFRESH_MS) {
+        lastRefresh.current = now;
+        void takeLock();
+      }
+    },
+    lock.k === 'mine' ? 60_000 : null,
+  );
 
   useEffect(() => {
     if (!can('manage_users')) return;
@@ -454,23 +491,52 @@ export function ReviewScreen({ docId, queue }: { docId: string; queue: string[] 
 
   // ---------------------------------------------------------------- navigation + decisions
   const idx = queue.indexOf(docId);
+  /**
+   * Open the first of ``candidates`` that nobody else has open, taking it in the same step: two people working through
+   * the same queue never land on the same invoice. Says which invoices were passed over and who has them.
+   */
+  const openFirstFree = useCallback(
+    async (candidates: string[], rest: string[]): Promise<boolean> => {
+      if (!candidates.length) return false;
+      let target: string | null = candidates[0]!;
+      if (can('review') && !readOnly) {
+        try {
+          const r = await post<ClaimResult>('/api/documents/claim-next', { candidates });
+          const note = skippedNote(r.skipped);
+          if (note) notify(note, 'info');
+          target = r.document_id;
+        } catch {
+          // the server could not be asked: open the next one; its page says if a colleague has it
+        }
+      }
+      if (!target) return false;
+      navigate({ name: 'review', docId: target, queue: rest });
+      return true;
+    },
+    [can, navigate, notify, readOnly],
+  );
+
   const go = useCallback(
     async (dir: 1 | -1) => {
-      const target = queue[idx + dir];
-      if (!target) return;
+      const candidates = candidatesFrom(queue, idx, dir);
+      if (!candidates.length) return;
       await flush();
-      navigate({ name: 'review', docId: target, queue });
+      if (!(await openFirstFree(candidates, queue))) {
+        notify(`Colleagues have every ${dir === 1 ? 'later' : 'earlier'} invoice in this list open.`, 'info');
+      }
     },
-    [flush, idx, navigate, queue],
+    [flush, idx, notify, openFirstFree, queue],
   );
 
   const afterDecision = (label: string): void => {
     notify(label, 'success');
     lockRef.current = { k: 'none' };
     const rest = queue.filter((id) => id !== docId);
-    const next = queue[idx + 1] ?? queue[idx - 1];
-    if (next) navigate({ name: 'review', docId: next, queue: rest });
-    else navigate({ name: 'queue' });
+    // onward first, then back: the nearest invoice nobody else has open
+    const candidates = [...candidatesFrom(queue, idx, 1), ...candidatesFrom(queue, idx, -1)];
+    void openFirstFree(candidates, rest).then((opened) => {
+      if (!opened) navigate({ name: 'queue' });
+    });
   };
 
   const decide = async (
@@ -784,6 +850,22 @@ export function ReviewScreen({ docId, queue }: { docId: string; queue: string[] 
           </Button>
         </Notice>
       ) : null}
+      {lock.k === 'away' ? (
+        <Notice>
+          You were away for a while, so this invoice was let go for colleagues. Your changes are saved.{' '}
+          <Button
+            small
+            variant="primary"
+            onClick={() => {
+              lastInput.current = Date.now();
+              lastRefresh.current = Date.now();
+              void takeLock();
+            }}
+          >
+            Continue reviewing
+          </Button>
+        </Notice>
+      ) : null}
       {lock.k === 'other' ? (
         <Notice kind="warning">
           Read-only: {holder} is reviewing this document. You can look, but not change it.{' '}
@@ -796,6 +878,9 @@ export function ReviewScreen({ docId, queue }: { docId: string; queue: string[] 
       {!EDITABLE.has(doc.status) ? (
         <Notice>
           This document is <strong>{doc.status.replace(/_/g, ' ')}</strong>
+          {doc.reviewed_by_name && DECIDED.has(doc.status)
+            ? ` by ${doc.reviewed_by_name}${doc.reviewed_at ? ` (${formatDateTime(doc.reviewed_at)})` : ''}`
+            : ''}
           {doc.status_reason ? ` — ${doc.status_reason}` : ''}. {DECIDED.has(doc.status) ? 'Reopen it to make changes.' : ''}
         </Notice>
       ) : null}

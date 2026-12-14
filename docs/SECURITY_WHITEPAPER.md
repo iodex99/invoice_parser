@@ -35,6 +35,11 @@ of guessing.
   and Firm Admin (also users, licence, settings, backups, the audit log and deletion). Accounts made as Reviewer
   in earlier versions have the User permissions. Every action is checked on the server; staff receive only the
   licence state and dates, not its identifiers.
+* A User sees only the client companies they are listed for (a Firm Admin ticks them; whoever adds a company is
+  listed for it). The server checks this on every request for a company's batches, documents and their files and
+  page images, exports, learned corrections, phone capture and dashboard figures. A company someone may not see
+  answers as if it did not exist, and search does not reach it. Changes are recorded in the audit log, and taking
+  someone off a company releases their review locks there and closes their phone capture codes for it.
 * Passwords are stored with Argon2id. Accounts lock after repeated failures. Two-step sign-in (authenticator
   app, plus single-use recovery codes) is available for every user, and a Firm Admin can require it per person:
   until it is set up that person can do nothing else, and they cannot turn it off. With it on, the phone-capture

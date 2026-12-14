@@ -13,6 +13,13 @@ The same information is in the app under **Help & glossary**.
 | **User** | The daily work: upload, review, approve, export to Tally and download the Excel file, add and edit client companies |
 | **Firm Admin** | Everything a User can do, plus users, licence, settings, backups, the audit log and deleting documents or exports |
 
+**Who sees which company.** A Firm Admin sees every company. A User sees only the companies they are ticked
+for, with their batches, invoices, exports and dashboard figures; the others are not shown anywhere, not even in
+search. Tick them in *Users → New user* or *Edit…*, or on the company (*Companies → Edit → Who works on it*).
+Whoever adds a company sees it straight away. After upgrading, everyone keeps the companies they saw before.
+Taking someone off a company also lets go of any invoice they had open there and closes their phone QR code
+for it.
+
 Accounts made as *Reviewer* in earlier versions work exactly like *User*. Users do not see the licence screen;
 everyone sees a banner when payment is due (15 days before the subscription ends), overdue, or the app is
 read-only, and is asked to tell the Firm Admin.
@@ -45,7 +52,8 @@ The **Dashboard** shows a getting-started checklist. Work through it top to bott
    the parts (Accounting, Inventory, Statutory, Payroll Masters), choose them together; they are read as one.
 2. **Ledger names without a Tally file:** in the *Ledger names* step, `{rate}` stands for the full GST rate and
    `{half}` for the CGST/SGST rate; the form shows what each pattern gives at 18%.
-3. **Add your team** (Users → New user). Give everyone their own sign-in. Tick *Require two-step sign-in* for
+3. **Add your team** (Users → New user). Give everyone their own sign-in and tick the companies they work on.
+   Tick *Require two-step sign-in* for
    anyone who must use it; they set it up at their first sign-in and cannot turn it off. The *Required* tick in
    the user list's *Two-step* column changes it later for each person. Someone already signed in when it is
    required is asked to set it up before they can do anything else.
@@ -75,6 +83,11 @@ example “tally masters” or “phone”).
    - A line that is not an item (a sub-total, a note) can be removed with **×**; it stays under *Removed lines*
      and can be restored. **Add line** types in a line the reader missed (marked **+**).
    - **A** approves, **J / K** move to the next / previous document, **?** lists every shortcut.
+   - **Two people on one company:** an invoice one person has open is marked *Asha is reviewing* in the queue,
+     and the other cannot change it meanwhile. **Next** (and approving) opens the next invoice nobody else has
+     open, and says which ones it passed over, so two people can work down the same list without clashing.
+     After about ten minutes without typing or clicking, the invoice is let go for colleagues; your changes are
+     already saved, and *Continue reviewing* picks it up again.
    - The app never guesses: if a value could not be read with confidence, it is flagged for you, not filled in.
 3. **Approve.** *Auto-ready* documents (every key field read with high confidence, nothing flagged) can be
    approved together from the queue. A quick look is still wise.

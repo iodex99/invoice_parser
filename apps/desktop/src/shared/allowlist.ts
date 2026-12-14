@@ -56,6 +56,8 @@ export const ROUTES: readonly Rule[] = [
   // documents
   rule('GET', '/api/documents'),
   rule('POST', '/api/documents/bulk-approve'),
+  // the next invoice in a list that nobody else has open, taken in the same step
+  rule('POST', '/api/documents/claim-next'),
   rule('GET', '/api/documents/{id}'),
   rule('PATCH', '/api/documents/{id}'),
   rule('DELETE', '/api/documents/{id}'),

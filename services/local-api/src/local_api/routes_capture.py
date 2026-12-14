@@ -10,6 +10,7 @@ from pydantic import Field
 from sqlalchemy import select
 
 from . import audit
+from .access import can_see
 from .capture import IST, close_session, ends_at, expire_if_due, pending_pages, start_session, sweep
 from .config import capture_host_problem
 from .db import Batch, CaptureSession, Company, Document
@@ -122,7 +123,7 @@ def create_capture_session(body: CaptureIn, p: CanUpload, db: DbDep, state: Stat
             db.commit()
             raise api_error(422, "invalid_code", "That code is not valid. Enter the current code from the app.")
     company = db.get(Company, body.company_id)
-    if company is None or company.archived:
+    if company is None or company.archived or not can_see(db, p.user, company.id):
         raise api_error(status.HTTP_404_NOT_FOUND, "not_found", "No such company.")
     if body.batch_id:
         batch = db.get(Batch, body.batch_id)

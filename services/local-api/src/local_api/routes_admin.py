@@ -25,6 +25,18 @@ from tally_templates.masters import (
 from tally_templates.vouchers import LedgerMapping
 
 from . import audit
+from .access import (
+    AccessError,
+    add_creator,
+    can_see,
+    companies_of,
+    forget_user,
+    people_of,
+    sees_all,
+    set_companies,
+    set_people,
+    visible,
+)
 from .backup import BackupError, BackupInfo, create_backup, list_backups
 from .db import (
     AuditLog,
@@ -63,6 +75,8 @@ class UserIn(Strict):
     role: Role
     password: str = Field(max_length=256)
     totp_required: bool = False  # must set up two-step sign-in at first sign-in
+    # the client companies this person sees (not needed for a Firm Admin, who sees every company)
+    company_ids: list[str] = Field(default_factory=list, max_length=5000)
 
 
 class UserPatch(Strict):
@@ -70,6 +84,7 @@ class UserPatch(Strict):
     role: Role | None = None
     active: bool | None = None
     totp_required: bool | None = None
+    company_ids: list[str] | None = Field(default=None, max_length=5000)
 
 
 class ResetIn(Strict):
@@ -83,14 +98,31 @@ def _active_admins(db: DbDep, excluding: str | None = None) -> int:
     return int(db.execute(q).scalar() or 0)
 
 
+def _user_admin_out(db: DbSession, u: User, companies: dict[str, list[str]] | None = None) -> dict[str, Any]:
+    """A person as a Firm Admin sees them: with the companies they see (None: every company, as a Firm Admin)."""
+    if sees_all(u):
+        return {**user_out(u), "company_ids": None}
+    if companies is None:
+        companies = companies_of(db, [u.id])
+    return {**user_out(u), "company_ids": companies.get(u.id, [])}
+
+
+def _access_change(fn: Any, *args: Any) -> None:
+    try:
+        fn(*args)
+    except AccessError as e:
+        raise api_error(422, "unknown_access_target", str(e)) from e
+
+
 @router.get("/users")
 def list_users(p: CanManageUsers, db: DbDep) -> list[dict[str, Any]]:
     q = select(User).where(User.deleted_at.is_(None)).order_by(User.username)
-    return [user_out(u) for u in db.execute(q).scalars()]
+    companies = companies_of(db)
+    return [_user_admin_out(db, u, companies) for u in db.execute(q).scalars()]
 
 
 @router.post("/users", status_code=201)
-def create_user(body: UserIn, p: CanManageUsers, db: DbDep) -> dict[str, Any]:
+def create_user(body: UserIn, p: CanManageUsers, db: DbDep, state: StateDep) -> dict[str, Any]:
     if db.execute(select(User.id).where(User.username == body.username)).scalar():
         raise api_error(status.HTTP_409_CONFLICT, "username_taken", "That username is already in use.")
     _check_password(body.password, body.username)
@@ -112,8 +144,10 @@ def create_user(body: UserIn, p: CanManageUsers, db: DbDep) -> dict[str, Any]:
         entity_id=u.id,
         details={"username": u.username, "role": u.role, "totp_required": u.totp_required},
     )
+    if body.company_ids and not sees_all(u):
+        _access_change(set_companies, db, state.settings, u, body.company_ids, p.user)
     db.commit()
-    return user_out(u)
+    return _user_admin_out(db, u)
 
 
 def _get_user(db: DbDep, user_id: str) -> User:
@@ -124,9 +158,9 @@ def _get_user(db: DbDep, user_id: str) -> User:
 
 
 @router.patch("/users/{user_id}")
-def update_user(user_id: str, body: UserPatch, p: CanManageUsers, db: DbDep) -> dict[str, Any]:
+def update_user(user_id: str, body: UserPatch, p: CanManageUsers, db: DbDep, state: StateDep) -> dict[str, Any]:
     u = _get_user(db, user_id)
-    changes = body.model_dump(exclude_none=True)
+    changes = body.model_dump(exclude_none=True, exclude={"company_ids"})
     demoting = (body.role and body.role != Role.FIRM_ADMIN) or body.active is False
     if u.role == Role.FIRM_ADMIN.value and demoting and _active_admins(db, excluding=u.id) == 0:
         raise api_error(status.HTTP_409_CONFLICT, "last_admin", "At least one active Firm Admin must remain.")
@@ -141,16 +175,19 @@ def update_user(user_id: str, body: UserPatch, p: CanManageUsers, db: DbDep) -> 
     if body.totp_required is not None:
         # signed-in sessions are kept: until it is set up, they can do nothing but set it up
         u.totp_required = body.totp_required
-    audit.record(
-        db,
-        "user.updated",
-        user=p.user,
-        entity="user",
-        entity_id=u.id,
-        details={k: (v.value if isinstance(v, Role) else v) for k, v in changes.items()},
-    )
+    if changes:
+        audit.record(
+            db,
+            "user.updated",
+            user=p.user,
+            entity="user",
+            entity_id=u.id,
+            details={k: (v.value if isinstance(v, Role) else v) for k, v in changes.items()},
+        )
+    if body.company_ids is not None and not sees_all(u):
+        _access_change(set_companies, db, state.settings, u, body.company_ids, p.user)
     db.commit()
-    return user_out(u)
+    return _user_admin_out(db, u)
 
 
 @router.delete("/users/{user_id}")
@@ -177,6 +214,7 @@ def delete_user(user_id: str, p: CanManageUsers, db: DbDep) -> dict[str, Any]:
         u.deleted_at = utcnow()
         u.username = f"deleted-{u.id[:12]}"  # frees the username for a new account; the history keeps the name
         u.password_hash, u.totp_enabled, u.totp_secret_enc, u.recovery_codes = "!", False, None, []
+        forget_user(db, u)
     else:
         db.delete(u)
     audit.record(
@@ -228,6 +266,8 @@ class CompanyIn(Strict):
     ledger_mapping: dict[str, Any] | None = None
     settings: CompanySettings | None = None
     tally_import_id: str | None = Field(default=None, max_length=32)
+    # Firm Admin only: who works on the company (user ids). Without it, whoever adds the company sees it.
+    people: list[str] | None = Field(default=None, max_length=1000)
 
 
 class CompanyPatch(Strict):
@@ -241,9 +281,11 @@ class CompanyPatch(Strict):
     settings: CompanySettings | None = None
     archived: bool | None = None
     tally_import_id: str | None = Field(default=None, max_length=32)
+    people: list[str] | None = Field(default=None, max_length=1000)
 
 
-def company_out(c: Company) -> dict[str, Any]:
+def company_out(c: Company, people: list[str] | None = None) -> dict[str, Any]:
+    """``people`` (who works on it) is given to Firm Admins only; others get None."""
     return {
         "id": c.id,
         "name": c.name,
@@ -259,8 +301,18 @@ def company_out(c: Company) -> dict[str, Any]:
             if c.tally_masters
             else None
         ),
+        "people": people,
         "version": c.version,
     }
+
+
+def _company_view(db: DbSession, c: Company, viewer: User) -> dict[str, Any]:
+    return company_out(c, people_of(db, [c.id]).get(c.id, []) if sees_all(viewer) else None)
+
+
+def _only_admin_chooses_people(p: Any, people: list[str] | None) -> None:
+    if people is not None and not sees_all(p.user):
+        raise api_error(status.HTTP_403_FORBIDDEN, "forbidden", "Only a Firm Admin can choose who works on a company.")
 
 
 def _clean_gstins(raw: list[str]) -> list[str]:
@@ -303,23 +355,25 @@ def _mapping(raw: dict[str, Any]) -> dict[str, Any]:
         raise api_error(422, "invalid_ledger_mapping", str(e)) from e
 
 
-def _get_company(db: DbDep, company_id: str) -> Company:
+def _get_company(db: DbDep, company_id: str, viewer: User) -> Company:
     c = db.get(Company, company_id)
-    if c is None:
+    if c is None or not can_see(db, viewer, c.id):
         raise api_error(status.HTTP_404_NOT_FOUND, "not_found", "Company not found.")
     return c
 
 
 @router.get("/companies")
 def list_companies(p: CanView, db: DbDep, include_archived: bool = False) -> list[dict[str, Any]]:
-    q = select(Company).order_by(Company.name)
+    q = select(Company).where(visible(Company.id, p.user)).order_by(Company.name)
     if not include_archived:
         q = q.where(Company.archived.is_(False))
-    return [company_out(c) for c in db.execute(q).scalars()]
+    people = people_of(db) if sees_all(p.user) else None
+    return [company_out(c, people.get(c.id, []) if people is not None else None) for c in db.execute(q).scalars()]
 
 
 @router.post("/companies", status_code=201)
-def create_company(body: CompanyIn, p: CanManageCompanies, db: DbDep) -> dict[str, Any]:
+def create_company(body: CompanyIn, p: CanManageCompanies, db: DbDep, app: StateDep) -> dict[str, Any]:
+    _only_admin_chooses_people(p, body.people)
     gstins = _clean_gstins(body.gstins)
     state = body.state_code or (gstins[0][:2] if gstins else None)
     c = Company(
@@ -339,18 +393,24 @@ def create_company(body: CompanyIn, p: CanManageCompanies, db: DbDep) -> dict[st
     if c.tally_masters:
         details["tally_masters"] = c.tally_masters["counts"]
     audit.record(db, "company.created", user=p.user, entity="company", entity_id=c.id, details=details)
+    add_creator(db, c, p.user)
+    if body.people:
+        _access_change(set_people, db, app.settings, c, body.people, p.user)
     db.commit()
-    return company_out(c)
+    return _company_view(db, c, p.user)
 
 
 @router.get("/companies/{company_id}")
 def get_company(company_id: str, p: CanView, db: DbDep) -> dict[str, Any]:
-    return company_out(_get_company(db, company_id))
+    return _company_view(db, _get_company(db, company_id, p.user), p.user)
 
 
 @router.patch("/companies/{company_id}")
-def update_company(company_id: str, body: CompanyPatch, p: CanManageCompanies, db: DbDep) -> dict[str, Any]:
-    c = _get_company(db, company_id)
+def update_company(
+    company_id: str, body: CompanyPatch, p: CanManageCompanies, db: DbDep, state: StateDep
+) -> dict[str, Any]:
+    _only_admin_chooses_people(p, body.people)
+    c = _get_company(db, company_id, p.user)
     if c.version != body.version:
         raise api_error(
             status.HTTP_409_CONFLICT,
@@ -379,17 +439,19 @@ def update_company(company_id: str, body: CompanyPatch, p: CanManageCompanies, d
         proposed["tally_masters"] = _take_tally_import(db, body.tally_import_id, p.user.id)
     # the client sends the whole form; only what actually differs is written and audited
     changed = [k for k, v in proposed.items() if getattr(c, k) != v]
-    if not changed:
-        return company_out(c)
     for k in changed:
         setattr(c, k, proposed[k])
-    audit.record(db, "company.updated", user=p.user, entity="company", entity_id=c.id, details={"fields": changed})
+    if changed:
+        audit.record(db, "company.updated", user=p.user, entity="company", entity_id=c.id, details={"fields": changed})
+    # who works on it is not part of the company's details: changing it does not change the company's version
+    if body.people is not None:
+        _access_change(set_people, db, state.settings, c, body.people, p.user)
     try:
         db.commit()
     except StaleDataError as e:
         db.rollback()
         raise api_error(status.HTTP_409_CONFLICT, "stale", "Someone else changed this company. Reload it.") from e
-    return company_out(c)
+    return _company_view(db, c, p.user)
 
 
 # ------------------------------------------------------------------------------------------ Tally masters
@@ -505,25 +567,28 @@ def verify_audit(p: CanViewAudit, db: DbDep) -> dict[str, Any]:
 # ------------------------------------------------------------------------------------------ dashboard
 @router.get("/dashboard")
 def dashboard(p: CanView, db: DbDep, state: StateDep, company_id: str | None = None) -> dict[str, Any]:
-    q = select(Document.status, func.count(Document.id)).group_by(Document.status)
+    mine = visible(Document.company_id, p.user)
+    q = select(Document.status, func.count(Document.id)).where(mine).group_by(Document.status)
     if company_id:
         q = q.where(Document.company_id == company_id)
     by_status = dict(db.execute(q).all())
     jobs = dict(db.execute(select(Job.state, func.count(Job.id)).group_by(Job.state)).all())
-    bq = select(Batch).order_by(Batch.created_at.desc()).limit(10)
+    bq = select(Batch).where(visible(Batch.company_id, p.user)).order_by(Batch.created_at.desc()).limit(10)
     if company_id:
         bq = bq.where(Batch.company_id == company_id)
     avg = db.execute(select(func.avg(Document.processing_seconds)).where(Document.processing_seconds.is_not(None)))
     backups = list_backups(state.settings) if p.can(Perm.BACKUP) else []
     # Facts for the "getting started" checklist; each is cheap and none reveals another user's data.
     onboarding = {
-        "companies": db.execute(select(func.count(Company.id)).where(Company.archived.is_(False))).scalar_one(),
-        "users": db.execute(select(func.count(User.id)).where(User.active.is_(True))).scalar_one(),
-        "documents": db.execute(select(func.count(Document.id))).scalar_one(),
-        "approved_or_exported": db.execute(
-            select(func.count(Document.id)).where(Document.status.in_(("approved", "exported")))
+        "companies": db.execute(
+            select(func.count(Company.id)).where(Company.archived.is_(False), visible(Company.id, p.user))
         ).scalar_one(),
-        "exports": db.execute(select(func.count(Export.id))).scalar_one(),
+        "users": db.execute(select(func.count(User.id)).where(User.active.is_(True))).scalar_one(),
+        "documents": db.execute(select(func.count(Document.id)).where(mine)).scalar_one(),
+        "approved_or_exported": db.execute(
+            select(func.count(Document.id)).where(mine, Document.status.in_(("approved", "exported")))
+        ).scalar_one(),
+        "exports": db.execute(select(func.count(Export.id)).where(visible(Export.company_id, p.user))).scalar_one(),
         "my_totp_enabled": bool(p.user.totp_enabled),
         "last_backup_at": backups[0].created_at if backups else None,
     }

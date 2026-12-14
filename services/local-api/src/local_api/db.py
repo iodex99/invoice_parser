@@ -94,6 +94,18 @@ class Company(Base):
     __mapper_args__ = {"version_id_col": version}  # noqa: RUF012 - SQLAlchemy mapper configuration
 
 
+class CompanyMember(Base):
+    """Who may see and work on a client company. Firm Admins see every company and need no row here; everyone else
+    sees only the companies they are listed for (see ``access``)."""
+
+    __tablename__ = "company_members"
+    company_id: Mapped[str] = mapped_column(ForeignKey("companies.id", ondelete="CASCADE"), primary_key=True)
+    user_id: Mapped[str] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"), primary_key=True)
+    added_by: Mapped[str | None] = mapped_column(String(32))  # plain user id: never blocks removing that user
+    added_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+    __table_args__ = (Index("ix_company_members_user", "user_id"),)
+
+
 class TallyMasterImport(Base):
     """A TallyPrime masters file read for a company that is still being filled in; attached when it is saved.
 

@@ -63,6 +63,7 @@ const METHODS: [Method, string][] = [
 const ROLES: [string, string][] = [
   ['User', 'The daily work: upload, review, approve, Tally export and download, and add or edit client companies.'],
   ['Firm Admin', 'Everything a User can do, plus users, licence, settings, backups, the audit log and deleting documents.'],
+  ['Who sees what', 'A Firm Admin sees every company. A User sees only the companies they are ticked for.'],
 ];
 
 const TERMS: [string, string][] = [

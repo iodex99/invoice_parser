@@ -56,7 +56,7 @@ function useDebounced<T>(value: T, ms: number): T {
 }
 
 export function QueueScreen({ initial }: { initial: Extract<Route, { name: 'queue' }> }): ReactNode {
-  const { companyId, company, can, readOnly, navigate, notify } = useSession();
+  const { companyId, company, can, readOnly, navigate, notify, user } = useSession();
   const [statuses, setStatuses] = useState<DocumentStatus[]>(
     (initial.status as DocumentStatus[] | undefined) ?? (initial.batchId ? [] : ['needs_review', 'blocked']),
   );
@@ -283,9 +283,9 @@ export function QueueScreen({ initial }: { initial: Extract<Route, { name: 'queu
                       {d.original_name}
                     </button>
                     {d.part_index ? <span className="muted small"> (part {d.part_index + 1})</span> : null}
-                    {d.locked_by ? (
-                      <span className="badge" title="Someone else has this document open for review">
-                        In review
+                    {d.locked_by && d.locked_by !== user.id ? (
+                      <span className="badge" title="Open for review on another computer. Next passes over it.">
+                        {d.locked_by_name ? `${d.locked_by_name} is reviewing` : 'In review'}
                       </span>
                     ) : null}
                   </td>

@@ -22,6 +22,7 @@ from tally_templates.package import ExportItem, PackageVerificationError, build_
 from tally_templates.vouchers import BuildIssue, LedgerMapping, build_voucher
 
 from . import audit
+from .access import can_see, visible
 from .db import Batch, Company, Document, Export, Job, LearningRule, User, new_id, utcnow
 from .deps import (
     CanApprove,
@@ -64,23 +65,30 @@ DECIDED = {"approved", "rejected", "duplicate", "excluded"}
 MAX_OFFSET = 2**31 - 1  # larger values overflow the database's integer (SQLite raised a 500)
 
 
-def _company(db: DbDep, company_id: str) -> Company:
+# A company someone may not see (see ``access``) answers exactly as one that does not exist: 404, same message.
+def _company(db: DbDep, company_id: str, user: User) -> Company:
     c = db.get(Company, company_id)
-    if c is None or c.archived:
+    if c is None or c.archived or not can_see(db, user, c.id):
         raise api_error(status.HTTP_404_NOT_FOUND, "not_found", "Company not found.")
     return c
 
 
-def _batch(db: DbDep, batch_id: str) -> Batch:
+def _seen_company(db: DbDep, company_id: str, user: User) -> None:
+    """For listings, which also work for an archived company."""
+    if db.get(Company, company_id) is None or not can_see(db, user, company_id):
+        raise api_error(status.HTTP_404_NOT_FOUND, "not_found", "Company not found.")
+
+
+def _batch(db: DbDep, batch_id: str, user: User) -> Batch:
     b = db.get(Batch, batch_id)
-    if b is None:
+    if b is None or not can_see(db, user, b.company_id):
         raise api_error(status.HTTP_404_NOT_FOUND, "not_found", "Batch not found.")
     return b
 
 
-def _doc(db: DbDep, doc_id: str) -> Document:
+def _doc(db: DbDep, doc_id: str, user: User) -> Document:
     d = db.get(Document, doc_id)
-    if d is None:
+    if d is None or not can_see(db, user, d.company_id):
         raise api_error(status.HTTP_404_NOT_FOUND, "not_found", "Document not found.")
     return d
 
@@ -130,7 +138,18 @@ def _check_lock(d: Document, user_id: str) -> None:
         )
 
 
-def doc_summary(d: Document) -> dict[str, Any]:
+def _names(db: Any, user_ids: set[str]) -> dict[str, str]:
+    ids = [u for u in user_ids if u]
+    if not ids or db is None:
+        return {}
+    return dict(db.execute(select(User.id, User.display_name).where(User.id.in_(ids))).all())
+
+
+def doc_summary(d: Document, names: dict[str, str] | None = None) -> dict[str, Any]:
+    """``names`` maps user ids to display names for a page of documents; looked up one by one without it."""
+    holder = _lock_holder(d)
+    if holder and names is None:
+        names = _names(object_session(d), {holder})
     cls = d.classification or {}
     ext = d.extraction or {}
     sup = (ext.get("supplier") or {}).get("legal_name") or {}
@@ -156,14 +175,17 @@ def doc_summary(d: Document) -> dict[str, Any]:
         "buyer": buy.get("user_value") or buy.get("value"),
         "duplicates": len(d.duplicate_candidates or []),
         "version": d.version,
-        "locked_by": _lock_holder(d),
+        "locked_by": holder,
+        # colleagues see who has it open (display name only), so they can coordinate
+        "locked_by_name": (names or {}).get(holder) if holder else None,
         "updated_at": d.updated_at.isoformat() if d.updated_at else None,
     }
 
 
 def doc_detail(d: Document) -> dict[str, Any]:
+    names = _names(object_session(d), {u for u in (_lock_holder(d), d.reviewed_by) if u})
     return {
-        **doc_summary(d),
+        **doc_summary(d, names),
         "extraction": d.extraction,
         "classification": d.classification,
         "duplicate_candidates": d.duplicate_candidates,
@@ -173,6 +195,7 @@ def doc_detail(d: Document) -> dict[str, Any]:
         "engine_version": d.engine_version,
         "processing_seconds": d.processing_seconds,
         "reviewed_by": d.reviewed_by,
+        "reviewed_by_name": names.get(d.reviewed_by) if d.reviewed_by else None,
         "reviewed_at": d.reviewed_at.isoformat() if d.reviewed_at else None,
         "exported_in": d.exported_in,
     }
@@ -185,7 +208,7 @@ class BatchIn(Strict):
 
 @router.post("/companies/{company_id}/batches", status_code=201)
 def create_batch(company_id: str, body: BatchIn, p: CanUpload, db: DbDep) -> dict[str, Any]:
-    c = _company(db, company_id)
+    c = _company(db, company_id, p.user)
     b = Batch(company_id=c.id, name=body.name.strip(), created_by=p.user.id)
     db.add(b)
     db.flush()
@@ -213,20 +236,21 @@ def batch_out(db: DbDep, b: Batch) -> dict[str, Any]:
 
 @router.get("/companies/{company_id}/batches")
 def list_batches(company_id: str, p: CanView, db: DbDep, limit: int = Query(50, ge=1, le=500)) -> list[dict[str, Any]]:
+    _seen_company(db, company_id, p.user)
     q = select(Batch).where(Batch.company_id == company_id).order_by(Batch.created_at.desc()).limit(limit)
     return [batch_out(db, b) for b in db.execute(q).scalars()]
 
 
 @router.get("/batches/{batch_id}")
 def get_batch(batch_id: str, p: CanView, db: DbDep) -> dict[str, Any]:
-    return batch_out(db, _batch(db, batch_id))
+    return batch_out(db, _batch(db, batch_id, p.user))
 
 
 @router.post("/batches/{batch_id}/files", status_code=201)
 def upload_files(
     batch_id: str, p: CanUpload, db: DbDep, state: StateDep, files: Annotated[list[UploadFile], File()]
 ) -> dict[str, Any]:
-    b = _batch(db, batch_id)
+    b = _batch(db, batch_id, p.user)
     if b.status in ("cancelled", "done"):
         raise api_error(status.HTTP_409_CONFLICT, "batch_closed", "This batch is closed. Start a new batch.")
     max_bytes = state.settings.max_upload_mb * 1024 * 1024
@@ -288,17 +312,17 @@ def _set_batch_status(db: DbDep, b: Batch, new: str, p: Any) -> dict[str, Any]:
 
 @router.post("/batches/{batch_id}/pause")
 def pause_batch(batch_id: str, p: CanUpload, db: DbDep) -> dict[str, Any]:
-    return _set_batch_status(db, _batch(db, batch_id), "paused", p)
+    return _set_batch_status(db, _batch(db, batch_id, p.user), "paused", p)
 
 
 @router.post("/batches/{batch_id}/resume")
 def resume_batch(batch_id: str, p: CanUpload, db: DbDep) -> dict[str, Any]:
-    return _set_batch_status(db, _batch(db, batch_id), "open", p)
+    return _set_batch_status(db, _batch(db, batch_id, p.user), "open", p)
 
 
 @router.post("/batches/{batch_id}/cancel")
 def cancel_batch(batch_id: str, p: CanUpload, db: DbDep) -> dict[str, Any]:
-    return _set_batch_status(db, _batch(db, batch_id), "cancelled", p)
+    return _set_batch_status(db, _batch(db, batch_id, p.user), "cancelled", p)
 
 
 # ------------------------------------------------------------------------------------------ documents
@@ -318,7 +342,7 @@ def list_documents(
     """List documents. ``q`` searches file name, invoice number, supplier GSTIN and the extracted text of the
     invoice (names, amounts). ``counts`` gives the number per status for the same company/batch/search, so
     filter tabs can show totals without another request."""
-    base = select(Document)
+    base = select(Document).where(visible(Document.company_id, p.user))
     if company_id:
         base = base.where(Document.company_id == company_id)
     if batch_id:
@@ -349,18 +373,19 @@ def list_documents(
         "name": Document.original_name,
     }[sort]
     ordering = (key.desc() if order == "desc" else key.asc(), Document.created_at, Document.part_index)
-    rows = db.execute(query.order_by(*ordering).limit(limit).offset(offset)).scalars()
-    return {"total": total, "counts": counts, "items": [doc_summary(d) for d in rows]}
+    rows = list(db.execute(query.order_by(*ordering).limit(limit).offset(offset)).scalars())
+    names = _names(db, {h for d in rows if (h := _lock_holder(d))})
+    return {"total": total, "counts": counts, "items": [doc_summary(d, names) for d in rows]}
 
 
 @router.get("/documents/{doc_id}")
 def get_document(doc_id: str, p: CanView, db: DbDep) -> dict[str, Any]:
-    return doc_detail(_doc(db, doc_id))
+    return doc_detail(_doc(db, doc_id, p.user))
 
 
 @router.get("/documents/{doc_id}/file")
 def get_file(doc_id: str, p: CanView, db: DbDep, state: StateDep) -> FileResponse:
-    d = _doc(db, doc_id)
+    d = _doc(db, doc_id, p.user)
     path = Path(d.stored_path).resolve()
     if not path.is_relative_to(state.settings.documents_dir.resolve()) or not path.exists():
         raise api_error(status.HTTP_404_NOT_FOUND, "not_found", "The stored file is missing.")
@@ -383,7 +408,7 @@ def get_page_image(
     from invoice_engine.imaging import load_image
     from invoice_engine.pdftext import render_page
 
-    d = _doc(db, doc_id)
+    d = _doc(db, doc_id, p.user)
     if d.page_count is not None and not 0 <= page < d.page_count:
         raise api_error(status.HTTP_404_NOT_FOUND, "not_found", "No such page.")
     cache = state.settings.cache_dir / "pages" / d.sha256[:2] / f"{d.sha256}-{page}-{dpi}.png"
@@ -412,7 +437,7 @@ def get_page_image(
 @router.post("/documents/{doc_id}/lock")
 def lock_document(doc_id: str, p: CanReview, db: DbDep) -> dict[str, Any]:
     """Take (or refresh) the advisory review lock so two people do not review the same invoice at once."""
-    d = _doc(db, doc_id)
+    d = _doc(db, doc_id, p.user)
     _check_lock(d, p.user.id)
     # the lock is not a content change: do not bump the version
     db.execute(
@@ -428,7 +453,7 @@ def lock_document(doc_id: str, p: CanReview, db: DbDep) -> dict[str, Any]:
 
 @router.delete("/documents/{doc_id}/lock", status_code=204)
 def unlock_document(doc_id: str, p: CanReview, db: DbDep) -> None:
-    d = _doc(db, doc_id)
+    d = _doc(db, doc_id, p.user)
     if d.locked_by == p.user.id:
         db.execute(
             update(Document)
@@ -437,6 +462,49 @@ def unlock_document(doc_id: str, p: CanReview, db: DbDep) -> None:
             .execution_options(synchronize_session=False)
         )
         db.commit()
+
+
+class ClaimIn(Strict):
+    candidates: list[str] = Field(min_length=1, max_length=2000)
+
+
+@router.post("/documents/claim-next")
+def claim_next(body: ClaimIn, p: CanReview, db: DbDep) -> dict[str, Any]:
+    """Open the first of ``candidates`` (in order) that nobody else is reviewing, taking its review lock in the same
+    step, so two people working through one queue never land on the same invoice. Invoices a colleague has open are
+    skipped and named; ones this person may not see, or that no longer exist, are left out. A document that is not
+    up for review (approved, exported ...) is returned as it is, to look at."""
+    skipped: list[dict[str, Any]] = []
+    for doc_id in dict.fromkeys(body.candidates):
+        d = db.get(Document, doc_id)
+        if d is None or not can_see(db, p.user, d.company_id):
+            continue
+        if d.status not in EDITABLE:
+            return {"document_id": d.id, "skipped": skipped}
+        now = utcnow()
+        free = or_(
+            Document.locked_by.is_(None),
+            Document.locked_by == p.user.id,
+            Document.locked_at.is_(None),
+            Document.locked_at < now - LOCK_TTL,
+        )
+        # one conditional UPDATE: of two people pressing Next at the same moment, only one gets the invoice
+        taken = db.execute(
+            update(Document)
+            .where(Document.id == d.id, Document.status.in_(EDITABLE), free)
+            .values(locked_by=p.user.id, locked_at=now)
+            .execution_options(synchronize_session=False)
+        )
+        db.commit()
+        if getattr(taken, "rowcount", 0) == 1:
+            return {"document_id": d.id, "skipped": skipped}
+        db.refresh(d)
+        holder = _lock_holder(d)
+        if holder and holder != p.user.id:
+            skipped.append({"id": d.id, "locked_by_name": _names(db, {holder}).get(holder)})
+            continue
+        return {"document_id": d.id, "skipped": skipped}  # decided meanwhile: still there to look at
+    return {"document_id": None, "skipped": skipped}
 
 
 class EditIn(Strict):
@@ -452,7 +520,7 @@ class EditIn(Strict):
 @router.patch("/documents/{doc_id}")
 def edit_document(doc_id: str, body: EditIn, p: CanReview, db: DbDep) -> dict[str, Any]:
     """Save reviewer corrections. Original extracted values and their evidence are kept beside the corrections."""
-    d = _doc(db, doc_id)
+    d = _doc(db, doc_id, p.user)
     _check_version(d, body.version)
     _check_lock(d, p.user.id)
     if d.status not in EDITABLE:
@@ -474,7 +542,7 @@ def edit_document(doc_id: str, body: EditIn, p: CanReview, db: DbDep) -> dict[st
     if body.category is not None:
         cls["override_category"] = body.category.value
         d.classification = cls
-    evaluate_document(db, d, inv, _company(db, d.company_id))
+    evaluate_document(db, d, inv, _company(db, d.company_id, p.user))
     if body.category is not None and not (d.classification or {}).get("override_category"):
         raise api_error(
             422,
@@ -504,7 +572,7 @@ def _errors(d: Document) -> list[dict[str, Any]]:
 
 @router.post("/documents/{doc_id}/approve")
 def approve(doc_id: str, body: DecisionIn, p: CanApprove, db: DbDep) -> dict[str, Any]:
-    d = _doc(db, doc_id)
+    d = _doc(db, doc_id, p.user)
     _check_version(d, body.version)
     _check_lock(d, p.user.id)
     if d.status not in EDITABLE:
@@ -522,7 +590,7 @@ def approve(doc_id: str, body: DecisionIn, p: CanApprove, db: DbDep) -> dict[str
     d.status, d.status_reason = "approved", None
     d.reviewed_by, d.reviewed_at = p.user.id, utcnow()
     d.locked_by = d.locked_at = None
-    learned = learn_from(db, load_invoice(d), _company(db, d.company_id), p.user, d.id) if d.extraction else 0
+    learned = learn_from(db, load_invoice(d), _company(db, d.company_id, p.user), p.user, d.id) if d.extraction else 0
     audit.record(
         db,
         "document.approved",
@@ -546,7 +614,13 @@ def bulk_approve(body: BulkApproveIn, p: CanApprove, db: DbDep) -> dict[str, Any
     approved, skipped = [], []
     for doc_id in body.document_ids:
         d = db.get(Document, doc_id)
-        if d is None or d.status != "auto_ready" or _errors(d) or _lock_holder(d) not in (None, p.user.id):
+        if (
+            d is None
+            or not can_see(db, p.user, d.company_id)
+            or d.status != "auto_ready"
+            or _errors(d)
+            or _lock_holder(d) not in (None, p.user.id)
+        ):
             skipped.append(doc_id)
             continue
         d.status, d.reviewed_by, d.reviewed_at = "approved", p.user.id, utcnow()
@@ -580,7 +654,7 @@ def _decide(db: DbDep, p: Any, d: Document, new_status: str, reason: str | None,
 
 @router.post("/documents/{doc_id}/reject")
 def reject(doc_id: str, body: DecisionIn, p: CanReview, db: DbDep) -> dict[str, Any]:
-    d = _doc(db, doc_id)
+    d = _doc(db, doc_id, p.user)
     _check_version(d, body.version)
     return _decide(db, p, d, "rejected", body.reason or "Rejected by reviewer.", "document.rejected")
 
@@ -588,7 +662,7 @@ def reject(doc_id: str, body: DecisionIn, p: CanReview, db: DbDep) -> dict[str, 
 @router.post("/documents/{doc_id}/exclude")
 def exclude(doc_id: str, body: DecisionIn, p: CanReview, db: DbDep) -> dict[str, Any]:
     """Not an accounting voucher (quotation, statement, cancelled invoice ...): keep it, never export it."""
-    d = _doc(db, doc_id)
+    d = _doc(db, doc_id, p.user)
     _check_version(d, body.version)
     return _decide(db, p, d, "excluded", body.reason or "Not an accounting voucher.", "document.excluded")
 
@@ -600,9 +674,9 @@ class DuplicateIn(Strict):
 
 @router.post("/documents/{doc_id}/mark-duplicate")
 def mark_duplicate(doc_id: str, body: DuplicateIn, p: CanReview, db: DbDep) -> dict[str, Any]:
-    d = _doc(db, doc_id)
+    d = _doc(db, doc_id, p.user)
     _check_version(d, body.version)
-    other = _doc(db, body.duplicate_of)
+    other = _doc(db, body.duplicate_of, p.user)
     if other.company_id != d.company_id or other.id == d.id:
         raise api_error(422, "invalid_duplicate", "Pick another document of this company.")
     d.duplicate_of = other.id
@@ -612,13 +686,13 @@ def mark_duplicate(doc_id: str, body: DuplicateIn, p: CanReview, db: DbDep) -> d
 @router.post("/documents/{doc_id}/reopen")
 def reopen(doc_id: str, body: DecisionIn, p: CanApprove, db: DbDep) -> dict[str, Any]:
     """Undo approve / reject / duplicate / exclude. Exported documents stay exported (they are in Tally files)."""
-    d = _doc(db, doc_id)
+    d = _doc(db, doc_id, p.user)
     _check_version(d, body.version)
     if d.status not in DECIDED:
         raise api_error(status.HTTP_409_CONFLICT, "invalid_state", f"A document that is {d.status} cannot be reopened.")
     d.status, d.duplicate_of, d.reviewed_by, d.reviewed_at = "needs_review", None, None, None
     if d.extraction:
-        evaluate_document(db, d, load_invoice(d), _company(db, d.company_id))
+        evaluate_document(db, d, load_invoice(d), _company(db, d.company_id, p.user))
     audit.record(
         db, "document.reopened", user=p.user, entity="document", entity_id=d.id, details={"reason": body.reason}
     )
@@ -634,7 +708,7 @@ class RetryIn(Strict):
 @router.post("/documents/{doc_id}/retry")
 def retry(doc_id: str, body: RetryIn, p: CanUpload, db: DbDep, state: StateDep) -> dict[str, Any]:
     """Process again: after a failure, or with the open password of a protected PDF."""
-    d = _doc(db, doc_id)
+    d = _doc(db, doc_id, p.user)
     _check_version(d, body.version)
     if d.status not in {"failed", "password_required", "unsupported"} or d.part_index:
         raise api_error(status.HTTP_409_CONFLICT, "invalid_state", "Only failed or locked files can be retried.")
@@ -666,7 +740,7 @@ def delete_doc(
     """Firm Admin only: delete a document and, if no other document uses it, its stored file. Allowed in any state
     except while it is being processed, and also when the licence has lapsed. The audit log records the deletion,
     not the contents."""
-    d = _doc(db, doc_id)
+    d = _doc(db, doc_id, p.user)
     _check_version(d, version)
     _check_lock(d, p.user.id)
     try:
@@ -712,7 +786,7 @@ def export_out(e: Export) -> dict[str, Any]:
 def create_export(company_id: str, body: ExportIn, p: CanExport, db: DbDep, state: StateDep) -> dict[str, Any]:
     """Build one verified Tally import workbook from approved documents. It is re-read and checked against the
     template rules before it is released; nothing is marked exported if verification fails."""
-    c = _company(db, company_id)
+    c = _company(db, company_id, p.user)
     docs = list(iter_exportable(db, c.id, date_from=body.date_from, date_to=body.date_to))
     if body.document_ids is not None:
         wanted = set(body.document_ids)
@@ -807,6 +881,7 @@ def create_export(company_id: str, body: ExportIn, p: CanExport, db: DbDep, stat
 
 @router.get("/companies/{company_id}/exports")
 def list_exports(company_id: str, p: CanView, db: DbDep) -> list[dict[str, Any]]:
+    _seen_company(db, company_id, p.user)
     q = select(Export).where(Export.company_id == company_id).order_by(Export.created_at.desc()).limit(200)
     return [export_out(e) for e in db.execute(q).scalars()]
 
@@ -814,7 +889,7 @@ def list_exports(company_id: str, p: CanView, db: DbDep) -> list[dict[str, Any]]
 @router.get("/exports/{export_id}/download")
 def download_export(export_id: str, p: CanExport, db: DbDep, state: StateDep) -> FileResponse:
     e = db.get(Export, export_id)
-    if e is None:
+    if e is None or not can_see(db, p.user, e.company_id):
         raise api_error(status.HTTP_404_NOT_FOUND, "not_found", "Export not found.")
     path = Path(e.path).resolve()
     if not path.is_relative_to(state.settings.exports_dir.resolve()) or not path.exists():
@@ -842,7 +917,7 @@ def delete_export_package(
 ) -> dict[str, Any]:
     """Firm Admin only: delete the server's copy of an export package. Its documents stay marked as exported."""
     e = db.get(Export, export_id)
-    if e is None:
+    if e is None or not can_see(db, p.user, e.company_id):
         raise api_error(status.HTTP_404_NOT_FOUND, "not_found", "Export not found.")
     removed = delete_export(db, state.settings, e, user=p.user, reason=reason, action="export.deleted")
     db.commit()
@@ -852,6 +927,7 @@ def delete_export_package(
 # ------------------------------------------------------------------------------------------ learned rules
 @router.get("/companies/{company_id}/rules")
 def list_rules(company_id: str, p: CanView, db: DbDep, include_inactive: bool = False) -> list[dict[str, Any]]:
+    _seen_company(db, company_id, p.user)
     q = select(LearningRule).where(LearningRule.company_id == company_id).order_by(LearningRule.created_at.desc())
     if not include_inactive:
         q = q.where(LearningRule.active.is_(True))
@@ -861,7 +937,7 @@ def list_rules(company_id: str, p: CanView, db: DbDep, include_inactive: bool = 
 @router.post("/rules/{rule_id}/deactivate")
 def deactivate_rule(rule_id: str, p: CanApprove, db: DbDep) -> dict[str, Any]:
     r = db.get(LearningRule, rule_id)
-    if r is None:
+    if r is None or (r.company_id is not None and not can_see(db, p.user, r.company_id)):
         raise api_error(status.HTTP_404_NOT_FOUND, "not_found", "Rule not found.")
     r.active = False
     audit.record(db, "learning.rule_deactivated", user=p.user, entity="learning_rule", entity_id=r.id)

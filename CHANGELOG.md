@@ -142,6 +142,17 @@ All notable changes. Versions follow semantic versioning. Dates are IST.
   phone capture, review, bulk approval, exporting and importing in TallyPrime, downloads, two-step sign-in,
   users and backups.
 
+- **Who sees which company:** a Firm Admin sees every client company; a User sees only the companies they are
+  ticked for (*Users → New user / Edit…*, or *Companies → Edit → Who works on it*), and whoever adds a company sees
+  it. Checked on the server for every company, batch, document, file, export, learned-rule, phone-capture and
+  dashboard request; other companies answer as if they did not exist. On upgrading, everyone keeps the companies
+  they saw before (migration `0007`). Taking someone off a company releases their review locks there and closes
+  their phone QR codes for it.
+- **Two people on one company:** *Next* opens the next invoice nobody else has open, taking it in the same step,
+  and says which ones it passed over and who has them. The queue shows who is reviewing an invoice. After about
+  ten minutes without typing or clicking, the review screen lets the invoice go for colleagues (changes are
+  already saved); *Continue reviewing* picks it up again. A decided invoice shows who decided it.
+
 ### Changed
 - **Company form in three steps** with a progress bar instead of one long form: *Company* (name and GSTIN first;
   the rest under *More details*), *Tally file* (optional, *Skip* without one) and *Ledger names* (folded groups

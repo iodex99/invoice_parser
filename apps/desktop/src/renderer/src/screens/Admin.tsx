@@ -1,4 +1,4 @@
-import type { Role, TotpSetup, User } from '@invoice-parser/shared-types';
+import type { Company, Role, TotpSetup, User } from '@invoice-parser/shared-types';
 import { useState, type FormEvent, type ReactNode } from 'react';
 import { del, errorMessage, get, patch, post } from '../api';
 import {
@@ -13,7 +13,9 @@ import {
   SelectField,
   TextField,
 } from '../components/ui';
+import { PickList } from '../components/PickList';
 import { useLoad } from '../hooks';
+import { companiesSummary, type Named } from '../lib/access';
 import { formatDateTime } from '../lib/format';
 import { useSession } from '../state/session';
 import { AuthLayout, ChangePasswordForm } from './Auth';
@@ -26,14 +28,44 @@ const ROLES: { value: Role; label: string }[] = [
 ];
 const roleName = (r: Role): string => (r === 'firm_admin' ? 'Firm Admin' : 'User');
 
+const sameIds = (a: readonly string[], b: readonly string[]): boolean =>
+  a.length === b.length && [...a].sort().join() === [...b].sort().join();
+
+/** The companies a User works on; a Firm Admin sees every company and needs no list. */
+function CompanyTicks({
+  role,
+  companies,
+  selected,
+  onChange,
+}: {
+  role: Role;
+  companies: Named[];
+  selected: string[];
+  onChange: (ids: string[]) => void;
+}): ReactNode {
+  if (role === 'firm_admin') return <p className="small muted">A Firm Admin sees every company.</p>;
+  return (
+    <PickList
+      label="Companies they work on"
+      items={companies}
+      selected={selected}
+      onChange={onChange}
+      hint="They see only these companies: their invoices, batches and exports. Firm Admins see every company."
+      emptyText="No companies yet. Add one under Companies, then tick it here."
+    />
+  );
+}
+
 function EditUserDialog({
   user,
   isMe,
+  companies,
   onClose,
   onSaved,
 }: {
   user: User;
   isMe: boolean;
+  companies: Named[];
   onClose: () => void;
   onSaved: () => void;
 }): ReactNode {
@@ -42,15 +74,17 @@ function EditUserDialog({
   const [role, setRole] = useState<Role>(user.role === 'reviewer' ? 'user' : user.role);
   const [active, setActive] = useState(user.active);
   const [totpRequired, setTotpRequired] = useState(user.totp_required);
+  const [companyIds, setCompanyIds] = useState<string[]>(user.company_ids ?? []);
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const save = async (e: FormEvent): Promise<void> => {
     e.preventDefault();
-    const change: Partial<Pick<User, 'role' | 'active' | 'display_name' | 'totp_required'>> = {};
+    const change: Partial<Pick<User, 'role' | 'active' | 'display_name' | 'totp_required' | 'company_ids'>> = {};
     if (name.trim() !== user.display_name) change.display_name = name.trim();
     if (role !== (user.role === 'reviewer' ? 'user' : user.role)) change.role = role;
     if (active !== user.active) change.active = active;
     if (totpRequired !== user.totp_required) change.totp_required = totpRequired;
+    if (role !== 'firm_admin' && !sameIds(companyIds, user.company_ids ?? [])) change.company_ids = companyIds;
     if (!Object.keys(change).length) {
       onClose();
       return;
@@ -72,6 +106,7 @@ function EditUserDialog({
       <form className="stack" onSubmit={(e) => void save(e)}>
         <TextField label="Full name" value={name} onChange={setName} required maxLength={128} />
         <SelectField<Role> label="Role" value={role} onChange={setRole} options={ROLES} />
+        <CompanyTicks role={role} companies={companies} selected={companyIds} onChange={setCompanyIds} />
         <label className="check">
           <input type="checkbox" checked={active} disabled={isMe} onChange={(e) => setActive(e.target.checked)} /> Can
           sign in
@@ -98,13 +133,14 @@ function EditUserDialog({
   );
 }
 
-function NewUserForm({ onCreated }: { onCreated: () => void }): ReactNode {
+function NewUserForm({ companies, onCreated }: { companies: Named[]; onCreated: () => void }): ReactNode {
   const { notify } = useSession();
   const [username, setUsername] = useState('');
   const [name, setName] = useState('');
   const [role, setRole] = useState<Role>('user');
   const [password, setPassword] = useState('');
   const [totpRequired, setTotpRequired] = useState(false);
+  const [companyIds, setCompanyIds] = useState<string[]>([]);
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const submit = async (e: FormEvent): Promise<void> => {
@@ -118,6 +154,7 @@ function NewUserForm({ onCreated }: { onCreated: () => void }): ReactNode {
         role,
         password,
         totp_required: totpRequired,
+        company_ids: role === 'firm_admin' ? [] : companyIds,
       });
       notify(
         `Created ${username}. They must change the password${totpRequired ? ' and set up two-step sign-in' : ''} at first sign-in.`,
@@ -127,6 +164,7 @@ function NewUserForm({ onCreated }: { onCreated: () => void }): ReactNode {
       setName('');
       setPassword('');
       setTotpRequired(false);
+      setCompanyIds([]);
       onCreated();
     } catch (err) {
       setError(errorMessage(err));
@@ -145,6 +183,7 @@ function NewUserForm({ onCreated }: { onCreated: () => void }): ReactNode {
         <TextField label="Temporary password" type="password" value={password} onChange={setPassword} required
           maxLength={256} autoComplete="new-password" hint="At least 10 characters. Tell the person in person." />
       </div>
+      <CompanyTicks role={role} companies={companies} selected={companyIds} onChange={setCompanyIds} />
       <label className="check">
         <input type="checkbox" checked={totpRequired} onChange={(e) => setTotpRequired(e.target.checked)} /> Require
         two-step sign-in (set up at first sign-in)
@@ -160,6 +199,8 @@ function NewUserForm({ onCreated }: { onCreated: () => void }): ReactNode {
 export function UsersScreen(): ReactNode {
   const { user: me, setUser, readOnly, notify } = useSession();
   const list = useLoad(() => get<User[]>('/api/users'), []);
+  const companyList = useLoad(() => get<Company[]>('/api/companies'), []);
+  const companies: Named[] = (companyList.data ?? []).map((c) => ({ id: c.id, name: c.name }));
   const [error, setError] = useState<string | null>(null);
   const [requiring, setRequiring] = useState<string | null>(null);
 
@@ -203,12 +244,13 @@ export function UsersScreen(): ReactNode {
           ) : null
         }
       />
-      {showNew ? <NewUserForm onCreated={() => void list.reload()} /> : null}
+      {showNew ? <NewUserForm companies={companies} onCreated={() => void list.reload()} /> : null}
       <ErrorBox message={error ?? list.error} />
       {editing ? (
         <EditUserDialog
           user={editing}
           isMe={editing.id === me.id}
+          companies={companies}
           onClose={() => setEditing(null)}
           onSaved={() => {
             setEditing(null);
@@ -253,6 +295,7 @@ export function UsersScreen(): ReactNode {
             <tr>
               <th>User</th>
               <th>Role</th>
+              <th>Companies</th>
               <th>Status</th>
               <th>Two-step</th>
               <th>Last sign-in</th>
@@ -267,6 +310,15 @@ export function UsersScreen(): ReactNode {
                   {u.must_change_password ? <span className="badge">Must change password</span> : null}
                 </td>
                 <td>{roleName(u.role)}</td>
+                <td className="access-cell">
+                  {u.company_ids && !u.company_ids.length ? (
+                    <span className="badge badge-warn" title="They see no company until one is ticked for them (Edit…)">
+                      No companies yet
+                    </span>
+                  ) : (
+                    companiesSummary(u.company_ids, companies)
+                  )}
+                </td>
                 <td>{u.active ? 'Active' : 'Switched off'}</td>
                 <td>
                   <div>

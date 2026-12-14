@@ -28,7 +28,7 @@ tested), **Partial**, or **Open** (accepted or planned). Owner of open items: Of
 | S3 | Forged licence | Ed25519 signature over received bytes; keyring shipped in the app; test keys refused unless explicitly enabled | Mitigated |
 | S4 | Malicious update | Signed manifest, HTTPS, size and SHA-256 checks, Authenticode status check; installs are started only by an admin | Partial: Authenticode needs Off Manual's code-signing certificate |
 | T1 | Tampering with the audit trail | Hash-chained rows; `GET /api/audit/verify` detects edits and deletions (tested) | Mitigated (a DB administrator can rewrite the whole chain; mitigated only by backups kept elsewhere) |
-| T2 | Concurrent reviewers overwrite each other | Optimistic concurrency (`version`, 409), advisory locks (423) | Mitigated |
+| T2 | Concurrent reviewers overwrite each other | Optimistic concurrency (`version`, 409), advisory locks (423) named to colleagues; *Next* takes the next unlocked invoice in one conditional update; an idle reviewer's lock is let go | Mitigated |
 | T3 | Formula injection in exported Excel (`=HYPERLINK(...)` in a supplier name) | Text cells forced to string type; free-text formula triggers prefixed; the verifier rejects any formula | Mitigated |
 | T4 | Tampered export file between creation and download | SHA-256 recorded at creation and checked at download | Mitigated |
 | T5 | Corrupt or malicious backup restored | Manifest checksums verified before anything is touched; zip-slip checks; current data moved aside, not deleted | Mitigated |
@@ -42,6 +42,7 @@ tested), **Partial**, or **Open** (accepted or planned). Owner of open items: Of
 | D1 | Decompression bomb, giant PDF, endless pages | Size, page and pixel limits; bomb detection; per-job failure isolation and retries | Mitigated |
 | D2 | A poison document crashes the worker repeatedly | Extraction exceptions become an `extract_internal_error` issue; jobs fail after N attempts; heartbeats recover dead workers | Mitigated |
 | E1 | A standard user approves, exports or manages users | Server-side permission check on every route (RBAC), tested | Mitigated |
+| E2 | A user reads or changes the documents of a client company they do not work on | Per-company access list checked on the server for every company, batch, document, file, page image, export, rule and capture route; such companies answer 404 and are left out of lists, search and counts; changes audited | Mitigated (tested) |
 | E2 | Renderer compromise (XSS) leads to code execution | `contextIsolation`, `sandbox`, no `nodeIntegration`, strict CSP, navigation and new windows denied, IPC argument validation and path allowlist | Mitigated (see `apps/desktop` README) |
 | E3 | Compromised license agent pivots to data | Separate virtual account with ACL access to `data\license` only | Mitigated by installer ACLs |
 | E4 | API service compromise | Runs as a virtual service account (not SYSTEM) with no outbound network | Partial: same-host compromise exposes the data the service legitimately holds |

@@ -930,7 +930,13 @@ def test_review_lock_names_the_holder(client: TestClient, synth: ModuleType, tmp
     client.post(
         "/api/users",
         headers=auth(admin),
-        json={"username": "asha", "display_name": "Asha K", "role": "user", "password": "Temp-Pass-991"},
+        json={
+            "username": "asha",
+            "display_name": "Asha K",
+            "role": "user",
+            "password": "Temp-Pass-991",
+            "company_ids": [company["id"]],
+        },
     )
     tok = client.post("/api/auth/login", json={"username": "asha", "password": "Temp-Pass-991"}).json()["token"]
     client.post(
@@ -952,6 +958,160 @@ def test_review_lock_names_the_holder(client: TestClient, synth: ModuleType, tmp
     assert r.status_code == 423  # edits are refused while someone else holds the lock
     client.delete(f"/api/documents/{doc['id']}/lock", headers=auth(admin))
     assert client.post(f"/api/documents/{doc['id']}/lock", headers=auth(tok)).status_code == 200
+
+
+def _staff(client: TestClient, admin: str, username: str, company_ids: list[str]) -> tuple[str, str]:
+    """A User-role account listed for ``company_ids``: (user id, session token)."""
+    r = client.post(
+        "/api/users",
+        headers=auth(admin),
+        json={
+            "username": username,
+            "display_name": username.title(),
+            "role": "user",
+            "password": "Temp-Pass-991",
+            "company_ids": company_ids,
+        },
+    )
+    assert r.status_code == 201, r.text
+    assert r.json()["company_ids"] == company_ids
+    tok = client.post("/api/auth/login", json={"username": username, "password": "Temp-Pass-991"}).json()["token"]
+    r = client.post(
+        "/api/auth/change-password",
+        headers=auth(tok),
+        json={"current_password": "Temp-Pass-991", "new_password": "Kite-Run-Pass-7"},
+    )
+    assert r.status_code == 204, r.text
+    return str(client.get("/api/auth/me", headers=auth(tok)).json()["id"]), str(tok)
+
+
+def test_people_see_only_their_companies(client: TestClient, synth: ModuleType, tmp_path: Path) -> None:
+    admin = setup_admin(client)
+    a = _company(client, admin, synth)
+    other = synth.SELLERS[1]
+    b = client.post("/api/companies", headers=auth(admin), json={"name": other.name, "gstins": [other.gstin]}).json()
+    assert a["people"] == [] and b["people"] == []  # a Firm Admin sees who works on a company; nobody yet
+    pdf = _invoices(synth, tmp_path, 1)[0]
+    batch = client.post(f"/api/companies/{a['id']}/batches", headers=auth(admin), json={"name": "A"}).json()
+    client.post(
+        f"/api/batches/{batch['id']}/files",
+        headers=auth(admin),
+        files=[("files", (pdf.name, pdf.read_bytes(), "application/pdf"))],
+    )
+    drain(client)
+    doc = client.get("/api/documents", headers=auth(admin), params={"batch_id": batch["id"]}).json()["items"][0]
+    asha_id, asha = _staff(client, admin, "asha", [a["id"]])
+    ravi_id, ravi = _staff(client, admin, "ravi", [b["id"]])
+
+    def ids(tok: str) -> list[str]:
+        return [c["id"] for c in client.get("/api/companies", headers=auth(tok)).json()]
+
+    assert ids(asha) == [a["id"]] and ids(ravi) == [b["id"]]
+    assert sorted(ids(admin)) == sorted([a["id"], b["id"]])
+    assert client.get("/api/companies", headers=auth(asha)).json()[0]["people"] is None  # only admins see who
+    assert client.get(f"/api/documents/{doc['id']}", headers=auth(asha)).status_code == 200
+
+    # everything of company A answers to Ravi as if it did not exist
+    for path in (
+        f"/api/companies/{a['id']}",
+        f"/api/companies/{a['id']}/batches",
+        f"/api/companies/{a['id']}/exports",
+        f"/api/companies/{a['id']}/rules",
+        f"/api/batches/{batch['id']}",
+        f"/api/documents/{doc['id']}",
+        f"/api/documents/{doc['id']}/file",
+        f"/api/documents/{doc['id']}/pages/0",
+    ):
+        assert client.get(path, headers=auth(ravi)).status_code == 404, path
+    for path, body in (
+        (f"/api/documents/{doc['id']}/lock", None),
+        (f"/api/documents/{doc['id']}/approve", {"version": doc["version"]}),
+        (f"/api/companies/{a['id']}/batches", {"name": "x"}),
+        (f"/api/companies/{a['id']}/exports", {}),
+        (f"/api/batches/{batch['id']}/pause", None),
+    ):
+        assert client.post(path, headers=auth(ravi), json=body).status_code == 404, path
+    r = client.patch(f"/api/companies/{a['id']}", headers=auth(ravi), json={"version": a["version"], "name": "Hijack"})
+    assert r.status_code == 404
+    r = client.patch(f"/api/documents/{doc['id']}", headers=auth(ravi), json={"version": doc["version"], "changes": {}})
+    assert r.status_code == 404
+    assert client.get("/api/documents", headers=auth(ravi)).json()["total"] == 0
+    assert client.get("/api/documents", headers=auth(ravi), params={"company_id": a["id"]}).json()["total"] == 0
+    r = client.get("/api/documents", headers=auth(ravi), params={"q": doc["original_name"][:6]})
+    assert r.json()["total"] == 0  # search does not reach other companies either
+    claim = client.post("/api/documents/claim-next", headers=auth(ravi), json={"candidates": [doc["id"]]}).json()
+    assert claim == {"document_id": None, "skipped": []}
+    dash = client.get("/api/dashboard", headers=auth(ravi)).json()
+    assert dash["documents_by_status"] == {} and dash["recent_batches"] == []
+    assert dash["onboarding"]["companies"] == 1 and dash["onboarding"]["documents"] == 0
+
+    # whoever adds a company works on it; only a Firm Admin chooses who else does
+    mine = client.post("/api/companies", headers=auth(ravi), json={"name": "Ravi Traders"}).json()
+    assert mine["id"] in ids(ravi) and mine["id"] not in ids(asha)
+    r = client.post("/api/companies", headers=auth(ravi), json={"name": "Z", "people": [asha_id]})
+    assert r.status_code == 403
+    r = client.patch(f"/api/companies/{mine['id']}", headers=auth(ravi), json={"version": 1, "people": [asha_id]})
+    assert r.status_code == 403
+    assert client.get(f"/api/companies/{mine['id']}", headers=auth(admin)).json()["people"] == [ravi_id]
+
+    # a Firm Admin puts Ravi on company A too: users 3 and 4 work on the same company
+    r = client.patch(
+        f"/api/companies/{a['id']}", headers=auth(admin), json={"version": a["version"], "people": [asha_id, ravi_id]}
+    )
+    assert r.status_code == 200 and sorted(r.json()["people"]) == sorted([asha_id, ravi_id])
+    assert r.json()["version"] == a["version"]  # who works on it is not part of the company's details
+    assert client.get(f"/api/documents/{doc['id']}", headers=auth(ravi)).status_code == 200
+    users = {u["username"]: u for u in client.get("/api/users", headers=auth(admin)).json()}
+    assert users["admin"]["company_ids"] is None  # a Firm Admin sees every company
+    assert sorted(users["ravi"]["company_ids"]) == sorted([a["id"], b["id"], mine["id"]])
+    r = client.patch(f"/api/users/{ravi_id}", headers=auth(admin), json={"company_ids": ["no-such-company"]})
+    assert r.status_code == 422
+
+    # taken off company A, Asha's open invoice is free for Ravi at once and she no longer sees it
+    assert client.post(f"/api/documents/{doc['id']}/lock", headers=auth(asha)).status_code == 200
+    assert client.post(f"/api/documents/{doc['id']}/lock", headers=auth(ravi)).status_code == 423
+    r = client.patch(f"/api/users/{asha_id}", headers=auth(admin), json={"company_ids": []})
+    assert r.status_code == 200 and r.json()["company_ids"] == []
+    assert client.post(f"/api/documents/{doc['id']}/lock", headers=auth(ravi)).status_code == 200
+    assert client.get(f"/api/documents/{doc['id']}", headers=auth(asha)).status_code == 404
+    assert ids(asha) == []
+    log = client.get("/api/audit", headers=auth(admin), params={"limit": 200}).json()
+    actions = [e["action"] for e in log]
+    assert "company.people_changed" in actions and "user.companies_changed" in actions
+
+
+def test_next_skips_invoices_a_colleague_has_open(client: TestClient, synth: ModuleType, tmp_path: Path) -> None:
+    admin = setup_admin(client)
+    company = _company(client, admin, synth)
+    batch = client.post(f"/api/companies/{company['id']}/batches", headers=auth(admin), json={"name": "N"}).json()
+    client.post(
+        f"/api/batches/{batch['id']}/files",
+        headers=auth(admin),
+        files=[("files", (p.name, p.read_bytes(), "application/pdf")) for p in _invoices(synth, tmp_path, 3)],
+    )
+    drain(client)
+    docs = client.get("/api/documents", headers=auth(admin), params={"batch_id": batch["id"]}).json()["items"]
+    queue = [d["id"] for d in docs if d["status"] in ("needs_review", "auto_ready", "blocked")]
+    assert len(queue) >= 2, [d["status"] for d in docs]
+    _, asha = _staff(client, admin, "asha", [company["id"]])
+    _, ravi = _staff(client, admin, "ravi", [company["id"]])
+
+    def claim(tok: str, ids: list[str]) -> dict[str, Any]:
+        r = client.post("/api/documents/claim-next", headers=auth(tok), json={"candidates": ids})
+        assert r.status_code == 200, r.text
+        return dict(r.json())
+
+    assert claim(asha, queue) == {"document_id": queue[0], "skipped": []}
+    # Ravi presses Next on the same queue: he gets the next free invoice, and is told who has the first
+    assert claim(ravi, queue) == {"document_id": queue[1], "skipped": [{"id": queue[0], "locked_by_name": "Asha"}]}
+    assert claim(asha, queue)["document_id"] == queue[0]  # her own lock does not stop her
+    listed = {d["id"]: d for d in client.get("/api/documents", headers=auth(ravi)).json()["items"]}
+    assert listed[queue[0]]["locked_by_name"] == "Asha" and listed[queue[1]]["locked_by_name"] == "Ravi"
+    detail = client.get(f"/api/documents/{queue[0]}", headers=auth(ravi)).json()
+    assert detail["locked_by_name"] == "Asha"
+    client.delete(f"/api/documents/{queue[0]}/lock", headers=auth(asha))
+    assert claim(ravi, [queue[0]])["document_id"] == queue[0]
+    assert claim(asha, ["unknown-document"]) == {"document_id": None, "skipped": []}
 
 
 def test_add_remove_restore_lines(client: TestClient, synth: ModuleType, tmp_path: Path) -> None:
@@ -1080,9 +1240,28 @@ def test_migrations_keep_existing_users(tmp_path: Path) -> None:
                 " '2026-12-02 10:00:00', 0)"
             )
         )
+        conn.execute(
+            text(
+                "INSERT INTO users (id, username, display_name, role, password_hash, must_change_password, active,"
+                " failed_attempts, totp_enabled, recovery_codes, created_at)"
+                " VALUES ('u0', 'admin', 'Admin', 'firm_admin', 'x', 0, 1, 0, 0, '[]', '2026-12-01 10:00:00')"
+            )
+        )
+        conn.execute(
+            text(
+                "INSERT INTO companies (id, name, aliases, gstins, pans, ledger_mapping, settings, archived,"
+                " created_at, version) VALUES ('c1', 'ABC Traders', '[]', '[]', '[]', '{}', '{}', 0,"
+                " '2026-12-01 10:00:00', 1)"
+            )
+        )
     upgrade(eng)
     with eng.connect() as conn:
-        assert conn.execute(text("SELECT username, totp_required FROM users")).all() == [("priya", 0)]
+        assert conn.execute(text("SELECT username, totp_required FROM users ORDER BY id")).all() == [
+            ("admin", 0),
+            ("priya", 0),
+        ]
         assert conn.execute(text("SELECT count(*) FROM sessions")).scalar() == 1
-    assert current(eng) == "0006"
+        # people keep seeing the companies they saw before; a Firm Admin sees every company without a row
+        assert conn.execute(text("SELECT company_id, user_id FROM company_members")).all() == [("c1", "u1")]
+    assert current(eng) == "0007"
     eng.dispose()

@@ -53,6 +53,7 @@ const ENDED: Record<string, string> = {
   time_limit: 'The code reached its time limit.',
   replaced: 'A newer code replaced this one.',
   closed_on_computer: 'The code was closed on this computer.',
+  access_removed: 'The code was closed because you no longer work on this company.',
   closed_on_phone: 'The phone finished and closed the code.',
   failed_requests: 'The code was locked after several requests that did not come from the phone it was shown to.',
   key_unavailable: 'The code can no longer be used on this server.',

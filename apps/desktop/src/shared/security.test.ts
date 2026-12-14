@@ -44,6 +44,7 @@ describe('route allowlist', () => {
     ['PATCH', `/api/documents/${ID}`],
     ['POST', `/api/documents/${ID}/approve`],
     ['DELETE', `/api/documents/${ID}/lock`],
+    ['POST', '/api/documents/claim-next'],
     ['POST', `/api/batches/${ID}/pause`],
     ['POST', '/api/license/import'],
     ['GET', `/api/companies/${ID}/exports`],

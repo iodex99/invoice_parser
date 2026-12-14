@@ -469,3 +469,32 @@ def test_with_two_step_on_the_qr_needs_a_fresh_code(desk: TestClient, monkeypatc
     assert desk.get("/api/auth/me", headers=auth(token)).status_code == 401
     r = desk.post("/api/auth/login", json={"username": "admin", "password": ADMIN_PW})
     assert r.status_code == 423 and r.json()["detail"]["code"] == "account_locked", r.text
+
+
+def test_codes_close_when_someone_is_taken_off_the_company(desk: TestClient) -> None:
+    token, company = admin_and_company(desk)
+    r = desk.post(
+        "/api/users",
+        headers=auth(token),
+        json={
+            "username": "ravi",
+            "display_name": "Ravi",
+            "role": "user",
+            "password": "Temp-Pass-991",
+            "company_ids": [company],
+        },
+    )
+    ravi_id = r.json()["id"]
+    tok = desk.post("/api/auth/login", json={"username": "ravi", "password": "Temp-Pass-991"}).json()["token"]
+    desk.post(
+        "/api/auth/change-password",
+        headers=auth(tok),
+        json={"current_password": "Temp-Pass-991", "new_password": "Kite-Run-Pass-7"},
+    )
+    s = start(desk, tok, company)
+    other = desk.post("/api/companies", headers=auth(token), json={"name": "Other Traders"}).json()["id"]
+    r = desk.post("/api/capture-sessions", headers=auth(tok), json={"company_id": other})
+    assert r.status_code == 404  # no QR code for a company he does not work on
+    assert desk.patch(f"/api/users/{ravi_id}", headers=auth(token), json={"company_ids": []}).status_code == 200
+    got = desk.get(f"/api/capture-sessions/{s['id']}", headers=auth(tok)).json()
+    assert got["status"] == "closed" and got["closed_reason"] == "access_removed"

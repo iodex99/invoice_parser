@@ -1,10 +1,12 @@
-import type { Company, LearnedRule, TallyMastersSuggestion, VoucherCategory } from '@invoice-parser/shared-types';
+import type { Company, LearnedRule, TallyMastersSuggestion, User, VoucherCategory } from '@invoice-parser/shared-types';
 import { useId, useMemo, useState, type ReactNode } from 'react';
 import { ApiError, errorMessage, get, patch, post, unwrap } from '../api';
 import { LedgerMappingEditor, parseLedgerJson } from '../components/LedgerMappingEditor';
+import { PickList } from '../components/PickList';
 import { Stepper } from '../components/Stepper';
 import { Button, Empty, ErrorBox, Loading, Notice, PageHeader, SelectField, TextField } from '../components/ui';
 import { useLoad } from '../hooks';
+import { peopleSummary, type Named } from '../lib/access';
 import { companySteps, gstinProblem, ledgerCount, progressOf, type StepKey } from '../lib/companySteps';
 import { formatCount, formatDateTime } from '../lib/format';
 import { mergeMapping, sourceLine } from '../lib/tally';
@@ -26,6 +28,7 @@ interface Draft {
   ledger: string;
   received: VoucherCategory;
   archived: boolean;
+  people: string[];
 }
 
 /** Add new lines (GSTINs, PANs) to what is already typed, without repeats. */
@@ -55,8 +58,17 @@ function toDraft(c: Company | null): Draft {
     ledger: c ? JSON.stringify(c.ledger_mapping, null, 2) : '{}',
     received: c?.settings.received_credit_note_as ?? 'debit_note',
     archived: c?.archived ?? false,
+    people: c?.people ?? [],
   };
 }
+
+/** People a Firm Admin can put on a company: Users (Firm Admins see every company anyway). */
+function useStaff(isAdmin: boolean): User[] {
+  const users = useLoad(() => (isAdmin ? get<User[]>('/api/users') : Promise.resolve([] as User[])), [isAdmin]);
+  return (users.data ?? []).filter((u) => u.role !== 'firm_admin');
+}
+
+const named = (users: User[]): Named[] => users.map((u) => ({ id: u.id, name: u.display_name }));
 
 const STEP_ORDER: StepKey[] = ['details', 'tally', 'ledgers'];
 
@@ -70,6 +82,8 @@ function CompanyEditor({
   onCancel: () => void;
 }): ReactNode {
   const { can, readOnly } = useSession();
+  const isAdmin = can('manage_users');
+  const staff = useStaff(isAdmin);
   const [d, setD] = useState<Draft>(() => toDraft(company));
   const [version, setVersion] = useState(company?.version ?? 0);
   const [error, setError] = useState<string | null>(null);
@@ -130,6 +144,7 @@ function CompanyEditor({
       ledger_mapping: ledger.value,
       settings: { received_credit_note_as: d.received },
       ...(tally ? { tally_import_id: tally.import_id } : {}),
+      ...(isAdmin ? { people: d.people } : {}),
     };
     try {
       const saved = company
@@ -249,6 +264,26 @@ function CompanyEditor({
           ) : null}
         </div>
       </details>
+      {isAdmin ? (
+        <details className="lm-fold">
+          <summary>
+            <span className="lm-fold-title">Who works on it</span>
+            <span className="lm-chip">{peopleSummary(d.people, named(staff))}</span>
+          </summary>
+          <div className="lm-fold-body">
+            <PickList
+              label="People"
+              items={named(staff.filter((u) => u.active || d.people.includes(u.id)))}
+              selected={d.people}
+              onChange={(ids) => set('people', ids)}
+              hint="Only the people ticked here see this company and its invoices. Firm Admins see every company."
+              emptyText="No other users yet. Add them under Users."
+            />
+          </div>
+        </details>
+      ) : !company ? (
+        <p className="small muted">You and the Firm Admins will see this company. A Firm Admin can add colleagues.</p>
+      ) : null}
     </div>
   );
 
@@ -501,6 +536,8 @@ function SetupChip({ c }: { c: Company }): ReactNode {
 
 export function CompaniesScreen(): ReactNode {
   const { can, readOnly, reloadCompanies, setCompanyId, notify } = useSession();
+  const isAdmin = can('manage_users');
+  const staff = named(useStaff(isAdmin));
   const [showArchived, setShowArchived] = useState(false);
   const list = useLoad(() => get<Company[]>('/api/companies', { include_archived: showArchived }), [showArchived]);
   const [editing, setEditing] = useState<Company | 'new' | null>(null);
@@ -540,7 +577,13 @@ export function CompaniesScreen(): ReactNode {
       {editing && editing !== 'new' ? <LearnedRules company={editing} /> : null}
       <ErrorBox message={list.error} onRetry={() => void list.reload()} />
       {list.loading && !list.data ? <Loading /> : null}
-      {list.data && list.data.length === 0 ? <Empty>No companies yet.</Empty> : null}
+      {list.data && list.data.length === 0 ? (
+        <Empty>
+          {isAdmin
+            ? 'No companies yet.'
+            : 'No companies yet. Add one with New company, or ask a Firm Admin to give you the companies you work on.'}
+        </Empty>
+      ) : null}
       {list.data && list.data.length > 0 ? (
         <table className="table">
           <thead>
@@ -549,6 +592,7 @@ export function CompaniesScreen(): ReactNode {
               <th>GSTINs</th>
               <th>State</th>
               <th>Tally setup</th>
+              {isAdmin ? <th>Who works on it</th> : null}
               <th />
             </tr>
           </thead>
@@ -565,6 +609,7 @@ export function CompaniesScreen(): ReactNode {
                 <td>
                   <SetupChip c={c} />
                 </td>
+                {isAdmin ? <td className="access-cell">{peopleSummary(c.people, staff)}</td> : null}
                 <td className="right">
                   <Button small onClick={() => setEditing(c)}>
                     {can('manage_companies') && !readOnly ? 'Edit' : 'View'}
