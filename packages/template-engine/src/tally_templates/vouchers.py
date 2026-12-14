@@ -19,7 +19,7 @@ from typing import Literal
 from invoice_engine.classify import Classification, VoucherCategory
 from invoice_engine.gstin import STATE_CODES
 from invoice_engine.models import ExtractedInvoice, LineItem, Party
-from pydantic import BaseModel
+from pydantic import BaseModel, field_validator
 from pydantic import Field as PField
 
 DrCr = Literal["Dr", "Cr"]
@@ -33,9 +33,21 @@ class ItemAllocation:
     stock_item: str
     quantity: Decimal
     unit: str
-    rate: Decimal
+    rate: Decimal  # net of any line discount, so quantity x rate gives the amount
     amount: Decimal
-    discount: Decimal = ZERO
+    discount: Decimal = ZERO  # as printed (an amount or a percentage); kept for reference, not written
+    godown: str | None = None
+
+
+@dataclass
+class TdsBill:
+    """TDS deducted on one expense ledger of a bill: Tally's TDS bill allocation on the TDS duty ledger."""
+
+    nature: str
+    party_ledger: str
+    expense_ledger: str
+    assessable: Decimal
+    payable: Decimal
 
 
 @dataclass
@@ -43,8 +55,10 @@ class LedgerEntry:
     ledger: str
     amount: Decimal  # always positive
     dr_cr: DrCr
-    role: str  # party | sales_ledger | purchase_ledger | tax | charges | discount | round_off
+    role: str  # party | sales_ledger | purchase_ledger | expense | tax | charges | discount | round_off | tds
     items: list[ItemAllocation] = field(default_factory=list)
+    tds_nature: str | None = None  # an expense entry TDS was deducted on: its nature of payment (assessable = amount)
+    tds_bills: list[TdsBill] = field(default_factory=list)  # a TDS duty entry: what it was deducted on
 
 
 @dataclass
@@ -184,6 +198,9 @@ class LedgerMapping(BaseModel):
     tds_parties: dict[str, TdsParty] = PField(default_factory=dict)
     # party ledgers Tally keeps in a foreign currency (ledger -> currency): the template cannot carry those amounts
     foreign_currency_ledgers: dict[str, str] = PField(default_factory=dict)
+    # the godown every stock line is placed in. Written always, so one file suits every company: Tally needs it
+    # with several godowns, and every company has its primary godown "Main Location" unless it was renamed
+    godown: str = "Main Location"
     overrides: dict[str, str] = PField(default_factory=dict)  # e.g. {"sales:18": "Local Sales 18%"}
     party_ledger_by_gstin: dict[str, str] = PField(default_factory=dict)
     party_ledger_by_name: dict[str, str] = PField(default_factory=dict)
@@ -199,7 +216,14 @@ class LedgerMapping(BaseModel):
         }
     )
     bill_by_bill: bool = True
+    # stock items Tally keeps in batches: their lines carry no batch, so the export warns
+    batch_items: list[str] = PField(default_factory=list)
     narration_template: str = "{doc_label} {number} dated {date}"
+
+    @field_validator("godown", mode="before")
+    @classmethod
+    def _godown(cls, v: object) -> object:
+        return "Main Location" if v is None or (isinstance(v, str) and not v.strip()) else v
 
 
 def fmt_rate(r: Decimal) -> str:
@@ -440,6 +464,17 @@ def build_voucher(
     if any(i.code == "inventory_incomplete" for i in issues):
         for e in entries:  # all-or-nothing: never mix item and non-item sales/purchase ledgers in one voucher
             e.items = []
+    batch = {n.casefold() for n in mapping.batch_items}
+    in_batches = sorted({a.stock_item for e in entries for a in e.items if a.stock_item.casefold() in batch})
+    if in_batches:
+        issues.append(
+            BuildIssue(
+                "batch_item",
+                f"{', '.join(f'“{n}”' for n in in_batches)} kept in batches in Tally; the line has no batch, so "
+                "Tally may hold the voucher until one is given.",
+                "warning",
+            )
+        )
     for _, amount, ledger in charges:
         if amount:
             entries.append(LedgerEntry(ledger, _q(amount), side("Cr"), "charges"))
@@ -518,7 +553,9 @@ def build_voucher(
         category=cat,
         voucher_type_name=vt,
         date=inv_date,
-        number=number if outward else None,  # purchases: the firm's own numbering; supplier no. goes to Reference
+        # Tally tells vouchers apart by type, date and number; a purchase takes the supplier's number (Tally's own
+        # numbering replaces it where the voucher type numbers automatically)
+        number=number,
         change_mode="Item Invoice" if any(e.items for e in entries) else "Accounting Invoice",
         entries=entries,
         party=_party_details(cls.counterparty, inv),
@@ -578,10 +615,12 @@ def _tds(
     if party is None:
         return [], [], None
     by_nature: OrderedDict[str, Decimal] = OrderedDict()
+    expenses: dict[str, list[LedgerEntry]] = {}
     for e in entries[1:]:
         nature = mapping.tds_nature_by_ledger.get(e.ledger)
         if nature and e.role in ("expense", "purchase_ledger"):
             by_nature[nature] = by_nature.get(nature, ZERO) + e.amount
+            expenses.setdefault(nature, []).append(e)
     out: list[LedgerEntry] = []
     issues: list[BuildIssue] = []
     notes: list[str] = []
@@ -619,7 +658,16 @@ def _tds(
         if amount <= 0:
             continue
         party_side = entries[0].dr_cr
-        out.append(LedgerEntry(n.ledger, _q(amount), party_side, "tds"))
+        bills = []
+        left = amount
+        for i, e in enumerate(expenses[nature]):
+            e.tds_nature = nature
+            share = (
+                left if i == len(expenses[nature]) - 1 else (e.amount * rate / 100).quantize(Decimal(1), ROUND_HALF_UP)
+            )
+            left -= share
+            bills.append(TdsBill(nature, party_ledger, e.ledger, e.amount, _q(share)))
+        out.append(LedgerEntry(n.ledger, _q(amount), party_side, "tds", tds_bills=bills))
         section = f" u/s {n.section}" if n.section else ""
         notes.append(f"TDS{section} @{fmt_rate(rate)}% on {_q(base)}")
     return out, issues, "; ".join(notes) or None
@@ -675,9 +723,11 @@ def _allocations(items: list[LineItem], mapping: LedgerMapping) -> tuple[list[It
         name = mapping.stock_item_by_description.get(desc, desc)
         unit_raw = (it.uom.effective or "").upper().strip(".")
         unit = mapping.unit_aliases.get(unit_raw, it.uom.effective or "Nos")
+        qty_d, rate_d, amount_d = Decimal(qty), Decimal(rate), _q(Decimal(amount))
+        if qty_d and abs(qty_d * rate_d - amount_d) > Q2:
+            # a line discount: Tally does not take one from the template's discount column, so the rate is net
+            rate_d = _q(amount_d / qty_d)
         out.append(
-            ItemAllocation(
-                name, Decimal(qty), unit, Decimal(rate), _q(Decimal(amount)), Decimal(it.discount.effective or 0)
-            )
+            ItemAllocation(name, qty_d, unit, rate_d, amount_d, Decimal(it.discount.effective or 0), mapping.godown)
         )
     return out, None

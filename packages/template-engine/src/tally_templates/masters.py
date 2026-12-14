@@ -75,6 +75,7 @@ class StockItemInfo(BaseModel):
     hsn: str | None = None
     parent: str | None = None  # stock group
     rate: Decimal | None = None  # GST rate: the item's own, its GST classification's, or its stock group's
+    batch_wise: bool = False  # "Maintain in batches": Tally wants a batch on every line of it
 
 
 class StockGroupInfo(BaseModel):
@@ -114,6 +115,7 @@ class VoucherTypeInfo(BaseModel):
     name: str
     parent: str | None = None
     active: bool = True
+    numbering: str | None = None  # "Automatic", "Manual" … (the default numbering series)
 
 
 class SourceInfo(BaseModel):
@@ -136,6 +138,7 @@ class TallyMasters(BaseModel):
     tds_rates: list[TdsRateInfo] = Field(default_factory=list)
     units: list[UnitInfo] = Field(default_factory=list)
     voucher_types: list[VoucherTypeInfo] = Field(default_factory=list)
+    godowns: list[str] = Field(default_factory=list)
     groups: int = 0
     skipped: int = 0  # entries without a usable name
     repeated: int = 0  # masters already read from an earlier file
@@ -320,7 +323,14 @@ def _take(
         rate, rate_link = _gst(m)
         hsn, hsn_link = _hsn(m)
         out.stock_items.append(
-            StockItemInfo(name=name, unit=_text(m.get("baseunits")), hsn=hsn, parent=_text(m.get("parent")), rate=rate)
+            StockItemInfo(
+                name=name,
+                unit=_text(m.get("baseunits")),
+                hsn=hsn,
+                parent=_text(m.get("parent")),
+                rate=rate,
+                batch_wise=m.get("isbatchwiseon") is True,
+            )
         )
         item_links[name] = (rate_link, hsn_link)  # resolved once every file is read
     elif kind == "Stock Group":
@@ -349,9 +359,26 @@ def _take(
         uqc = _text(_last(m.get("reportinguqcdetails")).get("reportinguqcname"))
         out.units.append(UnitInfo(name=name, uqc=uqc.split("-")[0].strip().upper() if uqc else None))
     elif kind == "Voucher Type":
-        out.voucher_types.append(
-            VoucherTypeInfo(name=name, parent=_text(m.get("parent")), active=m.get("isactive") is not False)
+        series = m.get("vouchernumberseries")
+        default = (
+            next(
+                (s for s in series if isinstance(s, dict) and s.get("name") == "Default"),
+                _last(series) if isinstance(series, list) else {},
+            )
+            if isinstance(series, list)
+            else {}
         )
+        out.voucher_types.append(
+            VoucherTypeInfo(
+                name=name,
+                parent=_text(m.get("parent")),
+                active=m.get("isactive") is not False,
+                numbering=_text(default.get("numberingmethod") if isinstance(default, dict) else None)
+                or _text(m.get("numberingmethod")),
+            )
+        )
+    elif kind == "Godown":
+        out.godowns.append(name)
     elif kind == "TaxUnit":
         g = _valid_gstin(m.get("gstregnumber"))
         if g and all(r.gstin != g for r in out.gst_registrations):
@@ -386,6 +413,7 @@ _USED = {
     "GSTClassification",
     "TDS Rate",
     "TDS Nature Of Payment",
+    "Godown",
 }
 
 
@@ -827,6 +855,41 @@ def suggest(m: TallyMasters) -> Suggestion:
             mp.notes.append(f"Several {parent} voucher types ({_quote(active)}): choose one in the ledger settings.")
     if vt:
         mp.mapping["voucher_type_names"] = vt
+        auto = [
+            name
+            for name in dict.fromkeys(vt.values())
+            if any(v.name == name and (v.numbering or "").casefold().startswith("auto") for v in m.voucher_types)
+        ]
+        if auto:
+            mp.notes.append(
+                f"Tally numbers {_quote(auto)} vouchers automatically, so the invoice numbers in an export are "
+                "replaced by Tally's own on import. To keep them, set Method of Voucher Numbering to Manual in "
+                "those voucher types."
+            )
+
+    # godown: every stock line carries one (the same file layout for every company). The primary godown is
+    # "Main Location"; only where it was renamed does the company need another name
+    if m.godowns and not any(g.casefold() == "main location" for g in m.godowns):
+        if len(m.godowns) == 1:
+            mp.mapping["godown"] = m.godowns[0]
+        else:
+            mp.notes.append(
+                f"No “Main Location” godown in Tally ({_quote(m.godowns)}): choose the godown for stock lines."
+            )
+    elif len(m.godowns) > 1:
+        mp.notes.append(
+            f"{len(m.godowns)} godowns in Tally ({_quote(m.godowns)}); stock lines are placed in “Main Location”. "
+            "Change it in the ledger settings, or move stock in Tally."
+        )
+
+    # batch-wise stock items: the template carries no batch the invoice could give, so say which they are
+    batch = sorted(i.name for i in m.stock_items if i.batch_wise)
+    if batch:
+        mp.mapping["batch_items"] = batch
+        mp.notes.append(
+            f"{len(batch)} stock item(s) are kept in batches ({_quote(batch)}); their lines are exported without a "
+            "batch and Tally may hold those vouchers until one is given."
+        )
 
     if mp.overrides:
         mp.mapping["overrides"] = dict(sorted(mp.overrides.items()))
@@ -859,6 +922,7 @@ def suggest(m: TallyMasters) -> Suggestion:
         "tds_natures": len(m.tds_rates),
         "units": len(m.units),
         "voucher_types": len(m.voucher_types),
+        "godowns": len(m.godowns),
         "groups": m.groups,
     }
     return s
@@ -872,6 +936,7 @@ def master_names(m: TallyMasters) -> dict[str, list[str]]:
         "Ledger": sorted({led.name for led in m.ledgers}),
         "Stock item": sorted({i.name for i in m.stock_items}),
         "Unit": sorted({u.name for u in m.units}),
+        "Godown": sorted(set(m.godowns)),
     }
 
 
@@ -945,7 +1010,9 @@ def missing_masters(required: dict[str, list[str]], known: dict[str, list[str]])
     """Masters an export needs that are not in the imported Tally masters. Tally compares names without case."""
     out: dict[str, list[str]] = {}
     for kind, names in required.items():
-        have = {n.casefold() for n in known.get(kind, [])}
+        if kind not in known:  # masters read before this kind was kept
+            continue
+        have = {n.casefold() for n in known[kind]}
         miss = [n for n in names if n.casefold() not in have]
         if miss:
             out[kind] = miss

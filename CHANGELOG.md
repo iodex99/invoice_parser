@@ -158,6 +158,19 @@ All notable changes. Versions follow semantic versioning. Dates are IST.
   still works.
 
 ### Fixed
+- **Tally import merged vouchers:** TallyPrime groups imported rows into vouchers by date, type and number, and
+  read a 16-voucher export as 6 broken ones. Voucher Date, Voucher Type Name and Voucher Number are now on every
+  row; purchases take the supplier's invoice number; every voucher in a workbook gets a number of its own (a
+  repeat gets `-2`, a missing one is generated); the structural check fails a workbook that breaks this.
+- **Godown on stock lines:** every stock line now carries a godown, *Main Location* by default (`godown` in the
+  ledger settings), so the same layout imports into a company with one godown or several. The masters set it only
+  where the primary godown was renamed, and it is checked as a master.
+- **Line discounts:** written as the net rate (amount ÷ quantity), since TallyPrime ignored `Discount Amount`.
+- **TDS details:** purchase bills with TDS also carry the nature of payment, assessable value and TDS bill
+  allocation columns from the template's Read Me (not yet checked in an import).
+- The masters reader notes voucher types that number automatically (Tally replaces the file's numbers).
+- **Batch-wise stock items** (`batch_items`, from the masters) are exported with a warning: the invoice gives no
+  batch, and Tally may hold the voucher until one is entered.
 - After a forced password change, the company list stayed empty until the next sign-in; it now loads at once.
 - **Place of supply in the Tally export** was copied as printed ("29-Karnataka", "Karnataka (29)"). It is now the
   state's name for the code read from it, as Tally expects; the reading itself is unchanged.

@@ -70,9 +70,10 @@ Rules:
 * **Inventory.** With "use inventory" on, every item becomes a stock-item allocation under its rate's
   sales/purchase ledger (Item Invoice mode). If any item lacks a description, quantity or rate, the whole
   voucher falls back to Accounting Invoice mode with a warning. Item and non-item ledgers are never mixed.
-* **Numbers and references.** Sales and credit notes use the document number as the Voucher Number. Purchases
-  and received notes leave the Voucher Number to the firm's Tally numbering and put the supplier's number and
-  date in Reference No. / Reference Date (plus Supplier's Debit/Credit Note No./Date for received notes). With
+* **Numbers and references.** Every voucher uses the document number as the Voucher Number, because TallyPrime
+  tells imported vouchers apart by date, type and number. Purchases and received notes also put the supplier's
+  number and date in Reference No. / Reference Date (plus Supplier's Debit/Credit Note No./Date for received
+  notes). Where the voucher type numbers automatically in Tally, Tally replaces the number on import. With
   bill-by-bill on, the party line carries a *New Ref* bill allocation named after the document number.
 
 ## 4. Ledger mapping (per company)

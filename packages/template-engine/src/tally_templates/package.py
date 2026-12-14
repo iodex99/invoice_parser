@@ -67,6 +67,7 @@ def masters_required(vouchers: list[Voucher]) -> dict[str, list[str]]:
     items: Counter[str] = Counter()
     units: Counter[str] = Counter()
     vtypes: Counter[str] = Counter()
+    godowns: Counter[str] = Counter()
     for v in vouchers:
         vtypes[v.voucher_type_name] += 1
         for e in v.entries:
@@ -74,12 +75,17 @@ def masters_required(vouchers: list[Voucher]) -> dict[str, list[str]]:
             for a in e.items:
                 items[a.stock_item] += 1
                 units[a.unit] += 1
-    return {
+                if a.godown:
+                    godowns[a.godown] += 1
+    out = {
         "Voucher type": sorted(vtypes),
         "Ledger": sorted(ledgers),
         "Stock item": sorted(items),
         "Unit": sorted(units),
     }
+    if godowns:
+        out["Godown"] = sorted(godowns)
+    return out
 
 
 def build_export_workbook(

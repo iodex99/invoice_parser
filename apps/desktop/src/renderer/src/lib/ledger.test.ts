@@ -43,8 +43,9 @@ describe('ledger mapping form', () => {
       'deduct_tds',
       'tds_natures', // JSON view only (rates and limits from the Tally masters)
       'tds_parties', // JSON view only
+      'batch_items', // JSON view only (from the Tally masters)
     ]);
-    expect(keys.size).toBe(36);
+    expect(keys.size).toBe(38);
   });
 });
 

@@ -162,7 +162,7 @@ def test_purchase_intrastate_multi_rate_freight_round_off() -> None:
     assert s["Input CGST @9%"] == ("Dr", D("99.00"))
     assert s["Input SGST @9%"] == ("Dr", D("99.00"))
     assert s["Input CGST @2.5%"] == ("Dr", D("12.50"))
-    assert r.voucher.reference_no == "INV/25-26/0001" and r.voucher.number is None
+    assert r.voucher.reference_no == "INV/25-26/0001" and r.voucher.number == "INV/25-26/0001"
     assert r.voucher.balanced
 
 

@@ -4,8 +4,10 @@ Rules (see docs/TALLY_TEMPLATE_ANALYSIS.md and registry.json):
 * the template file must be byte-identical to the audited version (SHA-256);
 * sheets, sheet order, the Read Me and the 14 supplied headers are never changed;
 * extra columns are appended only if their header appears verbatim in the template's Read Me field list;
-* a voucher starts on a row with Voucher Date / Voucher Type Name; continuation rows leave them empty;
+* Voucher Date, Voucher Type Name and Voucher Number are written on every row of a voucher: TallyPrime groups
+  rows into vouchers by them, so every voucher in a workbook gets a number no other voucher of its type has;
 * amounts are positive with a Dr/Cr column; the first stock item shares its sales/purchase ledger row;
+* a stock item line carries its godown when the company names one (Tally needs it with several godowns);
 * values only - no formulas. Every text cell is stored as a string, so text that starts with '=' can never
   become a formula, and free-text fields starting with a formula trigger are prefixed with a space.
 """
@@ -26,7 +28,7 @@ from openpyxl.utils import get_column_letter
 from openpyxl.worksheet.worksheet import Worksheet
 
 from .registry import TemplateError, TemplateSpec, template_spec, verify_template_file
-from .vouchers import LedgerEntry, Voucher
+from .vouchers import LedgerEntry, TdsBill, Voucher
 
 _CONTROL = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]")
 _FORMULA_TRIGGER = ("=", "+", "-", "@", "\t", "\r")
@@ -63,14 +65,29 @@ _OPTIONAL_COLUMNS: list[tuple[str, str]] = [
     ("eway_bill_no", "e-Way Bill No."),
     ("order_no", "Order No(s)"),
     ("order_date", "Order - Date"),
-    ("_discount", "Discount Amount"),
     ("_reverse_charge", "Applicable for Reverse Charge"),
+    ("_godown", "Item Allocations - Godown Name"),
+    ("_tds", "TDS - Nature of Payments"),
+    ("_tds", "TDS - Assessable Value"),
+    ("_tds", "TDS Bill Allocations - Type of Ref"),
+    ("_tds", "TDS Bill Allocations - Name"),
+    ("_tds", "TDS Bill Allocations - TDS Nature of Payment"),
+    ("_tds", "TDS Bill Allocations - Party Ledger"),
+    ("_tds", "TDS Bill Allocations - Expenses Ledger"),
+    ("_tds", "TDS Bill Allocations - Duty Ledger"),
+    ("_tds", "TDS Bill Allocations - Assessable Amount"),
+    ("_tds", "TDS Bill Allocations - Payable Amount"),
 ]
+# written per row by the entry writer, not on the voucher's first row
+_ROW_ATTRS = {"bill_name", "_godown", "_tds"}
+_KEY_COLUMNS = ("Voucher Date", "Voucher Type Name", "Voucher Number")
 
 
 def _attr(v: Voucher, path: str) -> Any:
-    if path == "_discount":
-        return any(a.discount for e in v.entries for a in e.items) or None
+    if path == "_godown":
+        return next((a.godown for e in v.entries for a in e.items if a.godown), None)
+    if path == "_tds":
+        return any(e.tds_bills for e in v.entries) or None
     if path == "_reverse_charge":
         return "Yes" if v.reverse_charge else None
     obj: Any = v
@@ -117,13 +134,10 @@ class _SheetWriter:
             cell.value = clean_text(str(value), column, self.warnings)
             cell.data_type = "s"  # never a formula, whatever the text starts with
 
-    def write_voucher(self, v: Voucher) -> int:
+    def write_voucher(self, v: Voucher, number: str) -> int:
         rows: list[dict[str, Any]] = []
         p = v.party_entry
         first: dict[str, Any] = {
-            "Voucher Date": v.date,
-            "Voucher Type Name": v.voucher_type_name,
-            "Voucher Number": v.number,
             "Buyer/Supplier - Pincode": v.party.pincode,
             "Ledger Name": p.ledger,
             "Ledger Amount": p.amount,
@@ -131,7 +145,7 @@ class _SheetWriter:
             "Change Mode ": v.change_mode,
         }
         for attr, colname in _OPTIONAL_COLUMNS:
-            if colname not in self.col or attr in ("bill_name", "_discount"):
+            if colname not in self.col or attr in _ROW_ATTRS:
                 continue
             first[colname] = _attr(v, attr)
         if v.bill_name and "Bill Name" in self.col:
@@ -145,20 +159,28 @@ class _SheetWriter:
             )
         rows.append(first)
         for e in v.entries[1:]:
-            rows.extend(_entry_rows(e, "Discount Amount" in self.col))
+            rows.extend(_entry_rows(e, v.bill_name or v.reference_no or number, set(self.col)))
         for i, line in enumerate(v.party.address_lines):
             if i >= len(rows):
                 rows.append({})
             rows[i]["Buyer/Supplier - Address"] = line
         for data in rows:
+            data.update(zip(_KEY_COLUMNS, (v.date, v.voucher_type_name, number), strict=True))
             for column, value in data.items():
                 self.put(self.row, column, value)
             self.row += 1
         return len(rows)
 
 
-def _entry_rows(e: LedgerEntry, with_discount: bool) -> list[dict[str, Any]]:
+def _entry_rows(e: LedgerEntry, bill: str, columns: set[str]) -> list[dict[str, Any]]:
     base: dict[str, Any] = {"Ledger Name": e.ledger, "Ledger Amount": e.amount, "Ledger Amount Dr/Cr": e.dr_cr}
+    if e.tds_nature and "TDS - Nature of Payments" in columns:
+        base.update({"TDS - Nature of Payments": e.tds_nature, "TDS - Assessable Value": e.amount})
+    if e.tds_bills and "TDS Bill Allocations - Name" in columns:
+        return [
+            {**base, **_tds_bill(b, bill, e.ledger)} if i == 0 else _tds_bill(b, bill, e.ledger)
+            for i, b in enumerate(e.tds_bills)
+        ]
     if not e.items:
         return [base]
     out = []
@@ -173,10 +195,56 @@ def _entry_rows(e: LedgerEntry, with_discount: bool) -> list[dict[str, Any]]:
                 "Item Amount": a.amount,
             }
         )
-        if with_discount and a.discount:
-            row["Discount Amount"] = a.discount
+        if a.godown and "Item Allocations - Godown Name" in columns:
+            row["Item Allocations - Godown Name"] = a.godown
         out.append(row)
     return out
+
+
+def _tds_bill(b: TdsBill, bill: str, duty_ledger: str) -> dict[str, Any]:
+    return {
+        "TDS Bill Allocations - Type of Ref": "New Ref",
+        "TDS Bill Allocations - Name": bill,
+        "TDS Bill Allocations - TDS Nature of Payment": b.nature,
+        "TDS Bill Allocations - Party Ledger": b.party_ledger,
+        "TDS Bill Allocations - Expenses Ledger": b.expense_ledger,
+        "TDS Bill Allocations - Duty Ledger": duty_ledger,
+        "TDS Bill Allocations - Assessable Amount": b.assessable,
+        "TDS Bill Allocations - Payable Amount": b.payable,
+    }
+
+
+def voucher_numbers(vouchers: list[Voucher]) -> tuple[list[str], list[str]]:
+    """A number for each voucher (in order) that no other voucher of its type in the workbook has.
+
+    TallyPrime groups the rows of an import into vouchers by date, type and number, so two vouchers that share them
+    would be merged. A voucher without a number gets ``<type initials>/<date>/<n>``; a number used twice gets
+    ``-2``, ``-3`` … and a warning."""
+    used: set[tuple[str, str]] = set()
+    out: list[str] = []
+    warnings: list[str] = []
+    for v in vouchers:
+        vt = v.voucher_type_name.casefold()
+        base = (v.number or "").strip()
+        if not base:
+            initials = "".join(w[0] for w in v.voucher_type_name.split() if w[:1].isalnum()).upper() or "V"
+            base = f"{initials}/{v.date:%d%m%y}"
+            n, number = 1, f"{base}/1"
+            while (vt, number.casefold()) in used:
+                n += 1
+                number = f"{base}/{n}"
+        else:
+            n, number = 1, base
+            while (vt, number.casefold()) in used:
+                n += 1
+                number = f"{base}-{n}"
+            if n > 1:
+                warnings.append(
+                    f"{v.voucher_type_name} number {base!r} is used by more than one voucher; written as {number!r}."
+                )
+        used.add((vt, number.casefold()))
+        out.append(number)
+    return out, warnings
 
 
 def required_columns(vouchers: list[Voucher], spec: TemplateSpec) -> list[str]:
@@ -219,11 +287,10 @@ def write_accounting_workbook(
             copy(last.alignment),
         )
         ws.column_dimensions[get_column_letter(i)].width = max(last_width or 13, min(40, len(name) + 4))
-    warnings: list[str] = []
+    ordered = sorted(vouchers, key=lambda v: (v.date, v.voucher_type_name, v.number or "", v.reference_no or ""))
+    numbers, warnings = voucher_numbers(ordered)
     sw = _SheetWriter(ws, spec, columns, warnings)
-    rows = sum(
-        sw.write_voucher(v) for v in sorted(vouchers, key=lambda v: (v.date, v.number or "", v.reference_no or ""))
-    )
+    rows = sum(sw.write_voucher(v, n) for v, n in zip(ordered, numbers, strict=True))
     out_path.parent.mkdir(parents=True, exist_ok=True)
     wb.save(out_path)
     return WriteResult(out_path, len(vouchers), rows, columns, warnings)
@@ -278,12 +345,32 @@ def verify_accounting_workbook(
     formulas = [c.coordinate for row in ws.iter_rows(min_row=spec.data_start_row) for c in row if c.data_type == "f"]
     checks.append(Check("no formulas in data rows", not formulas, f"{formulas[:5]}"))
 
+    # TallyPrime groups rows by date, type and number: every row carries them and each voucher's are its own
     vouchers: list[list[int]] = []
+    keys: list[tuple[Any, ...]] = []
+    keyless: list[int] = []
     for r in range(spec.data_start_row, ws.max_row + 1):
-        if ws.cell(row=r, column=col["Voucher Date"]).value is not None:
-            vouchers.append([r])
-        elif vouchers and any(ws.cell(row=r, column=c).value is not None for c in range(1, ws.max_column + 1)):
+        if all(ws.cell(row=r, column=c).value is None for c in range(1, ws.max_column + 1)):
+            continue
+        key = tuple(ws.cell(row=r, column=col[k]).value if k in col else None for k in _KEY_COLUMNS)
+        if any(k in (None, "") for k in key):
+            keyless.append(r)
+        if vouchers and key == keys[-1]:
             vouchers[-1].append(r)
+        else:
+            vouchers.append([r])
+            keys.append(key)
+    checks.append(
+        Check(
+            "voucher date, type and number on every row",
+            not keyless,
+            f"missing on rows {keyless[:10]}" if keyless else "",
+        )
+    )
+    repeated = len(keys) - len({(k[1], str(k[2]).casefold()) for k in keys})
+    checks.append(
+        Check("each voucher has its own number", not repeated, f"{repeated} number(s) repeated" if repeated else "")
+    )
     checks.append(
         Check("voucher count", len(vouchers) == len(expected), f"{len(vouchers)} written, {len(expected)} expected")
     )

@@ -37,6 +37,18 @@
 ## Known risks until end-to-end verification
 
 - Header `Change Mode ` contains a trailing space in the supplied template; we keep it exactly. If a future template drops the space, the registry check fails rather than writing to the wrong column.
-- Item line discounts (`Discount Amount`) need the discount column enabled on the voucher type in TallyPrime; off by default in company settings.
+- Item line discounts are written as a net rate; `Discount Amount` was not taken by TallyPrime in the field report below.
 - Tally may recompute GST if "GST Rate Details" on the stock item/ledger differ from the invoice. We post tax amounts explicitly on duty ledgers, as the official samples do.
-- Purchase voucher numbering: blank `Voucher Number` relies on automatic numbering in the voucher type.
+- Voucher numbering: where a voucher type numbers automatically, TallyPrime replaces the file's numbers with its own. Set Method of Voucher Numbering to Manual to keep them. The masters reader notes which voucher types number automatically.
+- TallyPrime in Educational mode accepts vouchers dated only on the 1st, 2nd and 31st of a month; others are rejected on import.
+- TDS details (`TDS - Nature of Payments`, `TDS Bill Allocations - …`) are written from the Read Me field list and have not yet been checked in an import.
+
+## Field report (December 2026)
+
+A user imported an export of 16 synthetic vouchers into TallyPrime (Educational mode) and reported:
+
+- As exported (date, type and number on each voucher's first row only; purchases without a number; no godown), Tally read 6 vouchers, each stitched from rows of several, and held them as exceptions. None of the 16 reached the books.
+- With the date, type and number on every row, a number on each purchase, the godown *Main Location* on each stock line, and every date moved to the 31st (for Educational mode), all 16 imported and the totals matched the file.
+- The line `Discount Amount` was ignored (Disc % empty); the party in a credit note's `Original Invoice No.` must exist in the company.
+
+The exporter now writes the first three of those changes. Its new output has not itself been imported; the end-to-end column above stays **No** until it is.

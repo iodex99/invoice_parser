@@ -523,3 +523,56 @@ def test_gst_classifications_tds_exports_and_foreign_parties_are_read() -> None:
     rates = gst_rates(m)
     assert rates["items"]["phone b"] == "18" and rates["hsn"]["998221"] == "18"
     assert s.counts["gst_classifications"] == 2 and s.counts["tds_natures"] == 1
+
+
+# ------------------------------------------------------------------------------------------ godowns and numbering
+def godown(name: str) -> dict[str, Any]:
+    return {"metadata": {"type": "Godown", "name": name, "reservedname": ""}, "hasnostock": False}
+
+
+def numbered(name: str, method: str) -> dict[str, Any]:
+    vt = voucher_type(name, name)
+    vt["vouchernumberseries"] = [{"name": "Default", "numberingmethod": method, "isdefault": False}]
+    return vt
+
+
+def test_godowns_and_automatic_numbering_are_read() -> None:
+    msgs = [m for m in demo_company() if m.get("metadata", {}).get("type") != "Voucher Type"]
+    msgs += [godown("Andheri Showroom"), godown("Main Location"), godown("Bhiwandi Warehouse")]
+    msgs += [numbered("Sales", "Automatic"), numbered("Purchase", "Manual")]
+    m = read_masters(export(msgs))
+    assert m.godowns == ["Andheri Showroom", "Main Location", "Bhiwandi Warehouse"]
+    assert [(v.name, v.numbering) for v in m.voucher_types] == [("Sales", "Automatic"), ("Purchase", "Manual")]
+    s = suggest(m)
+    assert "godown" not in s.ledger_mapping  # the default: Tally's primary godown
+    assert LedgerMapping.model_validate(s.ledger_mapping).godown == "Main Location"
+    assert any("3 godowns" in n and "“Main Location”" in n for n in s.notes)
+    assert any("“Sales”" in n and "automatically" in n for n in s.notes)
+    assert not any("“Purchase”" in n and "automatically" in n for n in s.notes)
+    assert master_names(m)["Godown"] == ["Andheri Showroom", "Bhiwandi Warehouse", "Main Location"]
+    LedgerMapping.model_validate(s.ledger_mapping)
+
+
+def test_a_renamed_primary_godown_is_followed() -> None:
+    main = suggest(read_masters(export([*demo_company(), godown("Main Location")])))
+    assert "godown" not in main.ledger_mapping  # Main Location, the default
+    shop = suggest(read_masters(export([*demo_company(), godown("Shop")])))
+    assert shop.ledger_mapping["godown"] == "Shop"  # the only godown, renamed
+    two = suggest(read_masters(export([*demo_company(), godown("Shop"), godown("Store")])))
+    assert "godown" not in two.ledger_mapping and any("choose the godown for stock lines" in n for n in two.notes)
+
+
+def test_batch_wise_items_are_named() -> None:
+    msgs = demo_company()
+    for m in msgs:
+        if m.get("metadata", {}).get("name") == "Smartphone X1":
+            m["isbatchwiseon"] = True
+    s = suggest(read_masters(export(msgs)))
+    assert s.ledger_mapping["batch_items"] == ["Smartphone X1"] and any("kept in batches" in n for n in s.notes)
+    LedgerMapping.model_validate(s.ledger_mapping)
+
+
+def test_godowns_are_checked_only_for_companies_read_with_them() -> None:
+    required = {"Godown": ["Main Location"], "Unit": ["Nos"]}
+    assert missing_masters(required, {"Unit": ["Nos"]}) == {}  # masters read before godowns were kept
+    assert missing_masters(required, {"Unit": ["Nos"], "Godown": ["Shop"]}) == {"Godown": ["Main Location"]}

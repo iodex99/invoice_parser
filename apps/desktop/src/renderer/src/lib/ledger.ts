@@ -58,6 +58,7 @@ export const LEDGER_SECTIONS: LedgerSection[] = [
       { key: 'packing_ledger', label: 'Packing' },
       { key: 'other_charges_ledger', label: 'Other charges' },
       { key: 'round_off_ledger', label: 'Round off' },
+      { key: 'godown', label: 'Godown for stock lines', placeholder: 'Main Location' },
     ],
   },
 ];

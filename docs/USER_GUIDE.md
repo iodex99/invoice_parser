@@ -118,6 +118,15 @@ by a reviewer; the original reading is kept).
   from a lamp. Handwritten bill-book entries are not read reliably; expect to type those values.
 - **Wrong voucher type:** check the company's GSTIN under Companies.
 - **Tally refuses the import:** create the masters listed under the export's *Details*, then import again.
+- **Tally shows other voucher numbers than the invoices:** the voucher type numbers automatically in Tally. In
+  Tally, alter the voucher type and set *Method of Voucher Numbering* to *Manual* before importing.
+- **Only vouchers dated 1st, 2nd or 31st are imported:** TallyPrime in Educational mode accepts only those
+  dates. A licensed TallyPrime takes every date.
+- **Tally says the godown does not exist:** every stock line is placed in *Main Location*, the godown every
+  TallyPrime company starts with. If the client renamed it, set *Godown for stock lines* in the ledger settings
+  (reading the masters does this) and export again.
+- **Read the masters again after changing ledgers, items, godowns or voucher types in Tally:** the names in the
+  export come from them. The layout of the file is the same for every company.
 - **"Service not reachable":** the Invoice Parser service on the server is stopped; ask the Firm Admin.
 - **The banner says read-only:** the licence has lapsed past its grace period. You can still view documents,
   export what is already approved, take backups and delete, but not upload or approve. See *Licence*.
