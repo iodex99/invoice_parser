@@ -83,6 +83,9 @@ The **Dashboard** shows a getting-started checklist. Work through it top to bott
 4. **Turn on two-step sign-in** for your account (click your name, top right).
 5. **Take a backup** (Backups → Back up now). Automatic backups also run every 24 hours. Copy the backup folder
    to encrypted media off the server.
+   The list says how each backup was made (*Automatic*, *Back up now*, *Before an upgrade*). Search by name or by
+   the date shown (e.g. `14-12-2026`; the time in a file's name is UTC), filter by *Created* or with the chips, and
+   sort newest, oldest, largest, smallest or by number of files, or click the *Created*, *Size* or *Files* headings.
 
 **Help → How to…** has step-by-step guides for each of these tasks, and Ctrl + K finds them by any word (for
 example “tally masters” or “phone”).

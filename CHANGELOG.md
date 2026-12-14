@@ -184,6 +184,9 @@ All notable changes. Versions follow semantic versioning. Dates are IST.
   everyone who sees it; *No companies yet* finds people still to be given one); status chips with counts (Active,
   Switched off, Two-step on, Two-step not set up, Must change password); sort by name, username, last sign-in, role
   or status from a list or by clicking the column headings.
+- **Backup list filters and sorting:** a *Made* column (Automatic, Back up now, Before an upgrade, from the file
+  name); search by name or by the date as shown (file names carry UTC times); Created filter; chips with counts by
+  how each backup was made; sort by date, size or number of files, from a list or the column headings.
 - **Audit log filters and order:** search (every word, in the person, action, record id or details), Area,
   Person and When (today, last 7 or 30 days, or chosen dates as Indian days), newest or oldest first. The service
   does the filtering over the whole log: `GET /api/audit` takes `user`, `q`, `date_from`, `date_to`,

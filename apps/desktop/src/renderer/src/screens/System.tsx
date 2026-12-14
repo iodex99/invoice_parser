@@ -1,6 +1,7 @@
 import type {
   AuditEntry,
   AuditVerify,
+  BackupInfo,
   BackupList,
   License,
   LicenseState,
@@ -13,6 +14,23 @@ import { DateField } from '../components/DateField';
 import { Button, Empty, ErrorBox, Loading, Notice, PageHeader, SortHeading, TextField } from '../components/ui';
 import { ACTION_GROUPS, actionLabel, describeDetails } from '../lib/audit';
 import {
+  BACKUP_SORTS,
+  CREATED_FILTERS,
+  DEFAULT_BACKUP_FILTER,
+  KIND_FILTERS,
+  KIND_LABEL,
+  backupSortFrom,
+  backupSortValue,
+  filterBackups,
+  isBackupFiltered,
+  kindCounts,
+  kindOf,
+  toggleBackupSort,
+  type BackupFilter,
+  type BackupSortColumn,
+  type CreatedFilter,
+} from '../lib/backupList';
+import {
   AUDIT_ORDERS,
   AUDIT_PERIODS,
   DEFAULT_AUDIT_FILTER,
@@ -24,6 +42,7 @@ import {
 } from '../lib/auditFilter';
 import { useLoad } from '../hooks';
 import { formatBytes, formatDate, formatDateTime } from '../lib/format';
+import { ariaSort } from '../lib/userList';
 import { useSession } from '../state/session';
 
 // ------------------------------------------------------------------------------------------ audit
@@ -264,11 +283,109 @@ export function AuditScreen(): ReactNode {
 }
 
 // ------------------------------------------------------------------------------------------ backups
+/** Search, how it was made, when and sort, with chips that count within the other filters. */
+function BackupFilters({
+  filter,
+  onChange,
+  backups,
+  shown,
+}: {
+  filter: BackupFilter;
+  onChange: (f: BackupFilter) => void;
+  backups: BackupInfo[];
+  shown: number;
+}): ReactNode {
+  const counts = kindCounts(backups, filter);
+  const set = (part: Partial<BackupFilter>): void => onChange({ ...filter, ...part });
+  const current = backupSortValue(filter.sort);
+  return (
+    <>
+      <div className="queue-tools user-tools">
+        <div className="search">
+          <label htmlFor="backup-search" className="sr-only">
+            Search backups
+          </label>
+          <input
+            id="backup-search"
+            className="input"
+            type="search"
+            placeholder="Search name or date, e.g. 14-12-2026"
+            value={filter.q}
+            maxLength={100}
+            onChange={(e) => set({ q: e.target.value })}
+            onKeyDown={(e) => {
+              if (e.key === 'Escape') set({ q: '' });
+            }}
+          />
+        </div>
+        <label className="sort">
+          <span className="muted small">Created</span>
+          <select className="input" value={filter.created} onChange={(e) => set({ created: e.target.value as CreatedFilter })}>
+            {CREATED_FILTERS.map((o) => (
+              <option key={o.value} value={o.value}>
+                {o.label}
+              </option>
+            ))}
+          </select>
+        </label>
+        <label className="sort">
+          <span className="muted small">Sort</span>
+          <select className="input" value={current} onChange={(e) => set({ sort: backupSortFrom(e.target.value) })}>
+            {BACKUP_SORTS.find((o) => o.value === current) ? null : <option value={current}>Column order</option>}
+            {BACKUP_SORTS.map((o) => (
+              <option key={o.value} value={o.value}>
+                {o.label}
+              </option>
+            ))}
+          </select>
+        </label>
+      </div>
+      <div className="chips user-chips" role="group" aria-label="Filter by how the backup was made">
+        {KIND_FILTERS.map((k) => {
+          const on = filter.kind === k.value;
+          return (
+            <button
+              key={k.value}
+              type="button"
+              className={`chip${on ? ' chip-on' : ''}`}
+              aria-pressed={on}
+              title={k.title}
+              onClick={() => set({ kind: k.value })}
+            >
+              {k.label}
+              <span className="chip-n">{counts[k.value]}</span>
+            </button>
+          );
+        })}
+        {isBackupFiltered(filter) ? (
+          <span className="user-shown muted small" role="status">
+            Showing {shown} of {backups.length}
+            {' · '}
+            <button type="button" className="link" onClick={() => onChange({ ...DEFAULT_BACKUP_FILTER, sort: filter.sort })}>
+              Clear filters
+            </button>
+          </span>
+        ) : null}
+      </div>
+    </>
+  );
+}
+
 export function BackupsScreen(): ReactNode {
   const { readOnly, notify } = useSession();
   const list = useLoad(() => get<BackupList>('/api/backups'), []);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [filter, setFilter] = useState<BackupFilter>(DEFAULT_BACKUP_FILTER);
+  const shown = useMemo(() => filterBackups(list.data?.backups ?? [], filter), [list.data, filter]);
+  const heading = (label: string, by: BackupSortColumn, className?: string): ReactNode => (
+    <SortHeading
+      label={label}
+      className={className}
+      state={ariaSort(filter.sort, by)}
+      onSort={() => setFilter((f) => ({ ...f, sort: toggleBackupSort(f.sort, by) }))}
+    />
+  );
   const create = async (): Promise<void> => {
     setBusy(true);
     setError(null);
@@ -313,23 +430,35 @@ export function BackupsScreen(): ReactNode {
               protect against disk failure.
             </p>
           </section>
-          {d.backups.length === 0 ? (
-            <Empty>No backups yet.</Empty>
-          ) : (
+          {d.backups.length === 0 ? <Empty>No backups yet.</Empty> : null}
+          {d.backups.length > 0 ? (
+            <BackupFilters filter={filter} onChange={setFilter} backups={d.backups} shown={shown.length} />
+          ) : null}
+          {d.backups.length > 0 && shown.length === 0 ? (
+            <Empty>
+              No backup matches these filters.{' '}
+              <button type="button" className="link" onClick={() => setFilter({ ...DEFAULT_BACKUP_FILTER, sort: filter.sort })}>
+                Clear filters
+              </button>
+            </Empty>
+          ) : null}
+          {shown.length > 0 ? (
             <table className="table">
               <thead>
                 <tr>
                   <th>Name</th>
-                  <th>Created</th>
-                  <th className="right">Size</th>
-                  <th className="right">Files</th>
+                  <th>Made</th>
+                  {heading('Created', 'created')}
+                  {heading('Size', 'size', 'right')}
+                  {heading('Files', 'files', 'right')}
                   <th>Schema</th>
                 </tr>
               </thead>
               <tbody>
-                {d.backups.map((b) => (
+                {shown.map((b) => (
                   <tr key={b.name}>
                     <td className="mono small">{b.name}</td>
+                    <td>{KIND_LABEL[kindOf(b.name)]}</td>
                     <td>{formatDateTime(b.created_at)}</td>
                     <td className="right">{formatBytes(b.size_bytes)}</td>
                     <td className="right">{b.files}</td>
@@ -338,7 +467,7 @@ export function BackupsScreen(): ReactNode {
                 ))}
               </tbody>
             </table>
-          )}
+          ) : null}
         </>
       ) : null}
     </div>
