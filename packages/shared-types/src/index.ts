@@ -94,6 +94,25 @@ export interface User {
   company_ids?: string[] | null;
 }
 
+/** One person read from a filled-in Users template (nothing is created until the Firm Admin confirms). */
+export interface ImportedPerson {
+  /** The row number the spreadsheet shows. */
+  row: number | null;
+  username: string;
+  display_name: string;
+  /** null: the Role cell was not understood (see problems). */
+  role: Role | null;
+  company_ids: string[];
+  totp_required: boolean;
+  /** As typed in the file; null means the app makes one. */
+  password: string | null;
+  /** Empty: this person can be created. */
+  problems: string[];
+}
+
+/** A person created from the template, with the temporary password to hand them (shown once). */
+export type CreatedUser = User & { temporary_password: string; password_made_here: boolean };
+
 export interface TotpSetup {
   secret: string;
   uri: string;

@@ -54,6 +54,7 @@ describe('route allowlist', () => {
     ['DELETE', `/api/documents/${ID}`],
     ['DELETE', `/api/exports/${ID}`],
     ['DELETE', `/api/users/${ID}`],
+    ['POST', '/api/users/bulk'],
     ['GET', `/api/companies/${ID}/rules`],
     ['POST', `/api/rules/${ID}/deactivate`],
   ])('allows %s %s', (m, p) => expect(isAllowedRoute(m, p)).toBe(true));
@@ -67,6 +68,8 @@ describe('route allowlist', () => {
     ['GET', `/api/documents/${ID}/pages/0`],
     ['GET', `/api/documents/${ID}/file`],
     ['POST', '/api/tally-masters'],
+    ['POST', '/api/users/import'],
+    ['GET', '/api/users/import-template'],
     // wrong method / unknown / traversal
     ['PUT', `/api/companies/${ID}`],
     ['DELETE', `/api/companies/${ID}/exports`],

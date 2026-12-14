@@ -14,12 +14,14 @@ import {
   SelectField,
   TextField,
 } from '../components/ui';
-import { PickList } from '../components/PickList';
+import { MultiSelect } from '../components/MultiSelect';
+import { Icon } from '../components/Icon';
 import { useLoad } from '../hooks';
 import { companiesSummary, type Named } from '../lib/access';
 import { formatDateTime } from '../lib/format';
 import { useSession } from '../state/session';
 import { AuthLayout, ChangePasswordForm } from './Auth';
+import { BulkUsers } from './BulkUsers';
 
 // Staff do all the daily work; the Firm Admin also runs the installation. ("reviewer" accounts from before the
 // roles were merged have the same permissions as User and are shown as User.)
@@ -46,13 +48,15 @@ function CompanyTicks({
 }): ReactNode {
   if (role === 'firm_admin') return <p className="small muted">A Firm Admin sees every company.</p>;
   return (
-    <PickList
+    <MultiSelect
       label="Companies they work on"
       items={companies}
       selected={selected}
       onChange={onChange}
+      noun="companies"
+      placeholder="Choose one or more companies"
       hint="They see only these companies: their invoices, batches and exports. Firm Admins see every company."
-      emptyText="No companies yet. Add one under Companies, then tick it here."
+      emptyText="No companies yet. Add one under Companies first."
     />
   );
 }
@@ -190,9 +194,11 @@ function NewUserForm({ companies, onCreated }: { companies: Named[]; onCreated: 
         two-step sign-in (set up at first sign-in)
       </label>
       <ErrorBox message={error} />
-      <Button type="submit" variant="primary" busy={busy}>
-        Create user
-      </Button>
+      <div className="form-actions">
+        <Button type="submit" variant="primary" busy={busy}>
+          Create user
+        </Button>
+      </div>
     </form>
   );
 }
@@ -231,6 +237,28 @@ export function UsersScreen(): ReactNode {
   const [editing, setEditing] = useState<User | null>(null);
   const [deleting, setDeleting] = useState<User | null>(null);
   const [showNew, setShowNew] = useState(false);
+  const [showBulk, setShowBulk] = useState(false);
+  const [switching, setSwitching] = useState<string | null>(null);
+  const [switchingOff, setSwitchingOff] = useState<User | null>(null);
+
+  const setActive = async (u: User, active: boolean): Promise<void> => {
+    setSwitching(u.id);
+    setError(null);
+    try {
+      await patch<User>(`/api/users/${u.id}`, { active });
+      notify(
+        active
+          ? `${u.display_name} can sign in again.`
+          : `${u.display_name} is switched off and was signed out. Their work stays as it is.`,
+        'success',
+      );
+      await list.reload();
+    } catch (e) {
+      setError(errorMessage(e));
+    } finally {
+      setSwitching(null);
+    }
+  };
 
   return (
     <div>
@@ -239,13 +267,52 @@ export function UsersScreen(): ReactNode {
         sub="People who can sign in to this server."
         actions={
           !readOnly ? (
-            <Button variant="primary" onClick={() => setShowNew((v) => !v)} aria-expanded={showNew}>
-              {showNew ? 'Close' : 'New user'}
-            </Button>
+            <>
+              <Button
+                onClick={() => {
+                  setShowBulk((v) => !v);
+                  setShowNew(false);
+                }}
+                aria-expanded={showBulk}
+              >
+                <Icon name="table" size={16} /> Add several users
+              </Button>
+              <Button
+                variant="primary"
+                onClick={() => {
+                  setShowNew((v) => !v);
+                  setShowBulk(false);
+                }}
+                aria-expanded={showNew}
+              >
+                {showNew ? 'Close' : 'New user'}
+              </Button>
+            </>
           ) : null
         }
       />
       {showNew ? <NewUserForm companies={companies} onCreated={() => void list.reload()} /> : null}
+      {showBulk ? (
+        <BulkUsers companies={companies} onCreated={() => void list.reload()} onClose={() => setShowBulk(false)} />
+      ) : null}
+      {switchingOff ? (
+        <PromptDialog
+          title={`Switch off ${switchingOff.display_name}?`}
+          confirmLabel="Switch off"
+          danger
+          onClose={() => setSwitchingOff(null)}
+          onSubmit={async () => {
+            const u = switchingOff;
+            setSwitchingOff(null);
+            await setActive(u, false);
+          }}
+        >
+          <p>
+            They are signed out now and cannot sign in until you switch them on again. Nothing they did is removed, and
+            their companies stay as they are.
+          </p>
+        </PromptDialog>
+      ) : null}
       <ErrorBox message={error ?? list.error} />
       {editing ? (
         <EditUserDialog
@@ -320,7 +387,23 @@ export function UsersScreen(): ReactNode {
                     companiesSummary(u.company_ids, companies)
                   )}
                 </td>
-                <td>{u.active ? 'Active' : 'Switched off'}</td>
+                <td>
+                  <label
+                    className="switch"
+                    title={u.id === me.id ? 'You cannot switch off your own account.' : undefined}
+                  >
+                    <input
+                      type="checkbox"
+                      role="switch"
+                      checked={u.active}
+                      aria-label={`${u.display_name} can sign in`}
+                      disabled={readOnly || u.id === me.id || switching === u.id}
+                      onChange={(e) => (e.target.checked ? void setActive(u, true) : setSwitchingOff(u))}
+                    />
+                    <span className="switch-track" aria-hidden />
+                    <span>{u.active ? 'Active' : 'Switched off'}</span>
+                  </label>
+                </td>
                 <td>
                   <div>
                     {u.totp_enabled

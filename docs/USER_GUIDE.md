@@ -15,7 +15,8 @@ The same information is in the app under **Help & glossary**.
 
 **Who sees which company.** A Firm Admin sees every company. A User sees only the companies they are ticked
 for, with their batches, invoices, exports and dashboard figures; the others are not shown anywhere, not even in
-search. Tick them in *Users → New user* or the pencil (Edit), or on the company (*Companies →* pencil *→ Who works on it*).
+search. Choose them from the *Companies they work on* list in *Users → New user* or the pencil (Edit), or on the
+company (*Companies →* pencil *→ Who works on it*).
 Whoever adds a company sees it straight away. After upgrading, everyone keeps the companies they saw before.
 Taking someone off a company also lets go of any invoice they had open there and closes their phone QR code
 for it.
@@ -52,11 +53,22 @@ The **Dashboard** shows a getting-started checklist. Work through it top to bott
    the parts (Accounting, Inventory, Statutory, Payroll Masters), choose them together; they are read as one.
 2. **Ledger names without a Tally file:** in the *Ledger names* step, `{rate}` stands for the full GST rate and
    `{half}` for the CGST/SGST rate; the form shows what each pattern gives at 18%.
-3. **Add your team** (Users → New user). Give everyone their own sign-in and tick the companies they work on.
-   Tick *Require two-step sign-in* for
+3. **Add your team** (Users → New user). Give everyone their own sign-in and choose the companies they work on
+   (the list has a find box and *Choose all*). Tick *Require two-step sign-in* for
    anyone who must use it; they set it up at their first sign-in and cannot turn it off. The *Required* tick in
    the user list's *Two-step* column changes it later for each person. Someone already signed in when it is
    required is asked to set it up before they can do anything else.
+
+   **Many people at once:** *Users → Add several users*. Download the Excel template (or CSV), fill in one person
+   per row and choose the file. The Excel template lists your companies on its *Companies* sheet and explains each
+   column on *Read me*; write company names separated by `;`, or `All`. Leave *Temporary password* empty and the
+   app makes one. Nothing is created until you have seen every row: rows with a problem (a username already in
+   use, a company name that does not match, a short password) are marked, and nobody is created until all of them
+   are fixed in the file. After *Create*, the temporary passwords are shown once; *Copy all* puts them on the
+   clipboard to paste into Excel. If you typed passwords into the file, delete it afterwards.
+
+   **Someone leaving or on leave:** turn their *Active* switch off in the user list. They are signed out at once and
+   cannot sign in; their work and companies stay. Turn it on again to let them back. You cannot switch yourself off.
 4. **Turn on two-step sign-in** for your account (click your name, top right).
 5. **Take a backup** (Backups → Back up now). Automatic backups also run every 24 hours. Copy the backup folder
    to encrypted media off the server.

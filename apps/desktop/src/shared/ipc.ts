@@ -1,5 +1,5 @@
 /** The typed bridge between renderer and main. The renderer only ever sees `window.ip` (see preload). */
-import type { ApiErrorDetail, TallyMastersSuggestion, User } from '@invoice-parser/shared-types';
+import type { ApiErrorDetail, ImportedPerson, TallyMastersSuggestion, User } from '@invoice-parser/shared-types';
 import type { HttpMethod, Query } from './allowlist';
 
 export const CH = {
@@ -16,6 +16,8 @@ export const CH = {
   showSavedFile: 'ip:show-saved-file',
   copyText: 'ip:copy-text',
   readTallyMasters: 'ip:read-tally-masters',
+  saveUsersTemplate: 'ip:save-users-template',
+  readUsersFile: 'ip:read-users-file',
   appInfo: 'ip:app-info',
   // main -> renderer events
   sessionExpired: 'ip:session-expired',
@@ -49,6 +51,8 @@ export interface SaveOutcome {
 
 export type TallyMastersOutcome = { cancelled: true } | { cancelled: false; suggestion: TallyMastersSuggestion };
 
+export type UsersFileOutcome = { cancelled: true } | { cancelled: false; name: string; people: ImportedPerson[] };
+
 export interface AppInfo {
   version: string;
   apiBase: string;
@@ -73,6 +77,10 @@ export interface IpBridge {
   copyText(text: string): Promise<Result<null>>;
   /** Choose a TallyPrime masters export (JSON); the service on this server reads it and suggests the details. */
   chooseTallyMasters(): Promise<Result<TallyMastersOutcome>>;
+  /** Save the Users template (Excel or CSV) where the Firm Admin chooses. */
+  saveUsersTemplate(kind: 'xlsx' | 'csv'): Promise<Result<SaveOutcome>>;
+  /** Choose a filled-in Users template; the service reads and checks it. Nobody is created. */
+  chooseUsersFile(): Promise<Result<UsersFileOutcome>>;
   appInfo(): Promise<AppInfo>;
   onSessionExpired(cb: (reason: string) => void): () => void;
   onUploadProgress(cb: (p: UploadProgress) => void): () => void;

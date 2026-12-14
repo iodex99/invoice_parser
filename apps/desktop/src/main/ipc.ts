@@ -4,7 +4,7 @@ import { openAsBlob } from 'node:fs';
 import { stat, writeFile } from 'node:fs/promises';
 import { basename, extname, join } from 'node:path';
 import { app, BrowserWindow, clipboard, dialog, ipcMain, shell, type IpcMainInvokeEvent } from 'electron';
-import type { TallyMastersSuggestion, UploadResult } from '@invoice-parser/shared-types';
+import type { ImportedPerson, TallyMastersSuggestion, UploadResult } from '@invoice-parser/shared-types';
 import {
   IpcValidationError,
   validateDroppedPaths,
@@ -21,6 +21,7 @@ import {
   type SaveOutcome,
   type TallyMastersOutcome,
   type UploadOutcome,
+  type UsersFileOutcome,
 } from '../shared/ipc';
 import { filenameFromDisposition } from '../shared/filename';
 import { ApiClient, failure } from './api-client';
@@ -42,6 +43,8 @@ const MAX_PAGE_IMAGE_BYTES = 40 * 1024 * 1024;
 const MAX_EXPORT_BYTES = 1024 * 1024 * 1024;
 const MAX_TALLY_MASTERS_BYTES = 64 * 1024 * 1024;
 const MAX_TALLY_MASTERS_FILES = 10;
+const MAX_USERS_FILE_BYTES = 2 * 1024 * 1024;
+const MAX_USERS_TEMPLATE_BYTES = 10 * 1024 * 1024;
 
 export interface IpcContext {
   api: ApiClient;
@@ -198,6 +201,50 @@ async function readTallyMasters(ctx: IpcContext): Promise<Result<TallyMastersOut
   return { ok: true, status: 200, data: { cancelled: false, suggestion } };
 }
 
+/** Save the Users template (Excel or CSV) made by the service, where the Firm Admin chooses. */
+async function saveUsersTemplate(ctx: IpcContext, kind: 'xlsx' | 'csv'): Promise<Result<SaveOutcome>> {
+  const win = ctx.getWindow();
+  if (!win) return failure(0, 'no_window', 'No window.');
+  const r = await ctx.api.raw('GET', '/api/users/import-template', { query: [['format', kind]], timeoutMs: 60_000 });
+  if (!r.ok) return r;
+  const buf = Buffer.from(await r.res.arrayBuffer());
+  if (buf.length > MAX_USERS_TEMPLATE_BYTES) return failure(0, 'too_large', 'The template is too large.');
+  const choice = await dialog.showSaveDialog(win, {
+    title: 'Save the Users template',
+    defaultPath: join(app.getPath('downloads'), `Users_template.${kind}`),
+    filters: [kind === 'xlsx' ? { name: 'Excel workbook', extensions: ['xlsx'] } : { name: 'CSV', extensions: ['csv'] }],
+    properties: ['showOverwriteConfirmation', 'dontAddToRecent'],
+  });
+  if (choice.canceled || !choice.filePath) return { ok: true, status: 200, data: { cancelled: true } };
+  await writeFile(choice.filePath, buf);
+  savedFiles.add(choice.filePath);
+  return { ok: true, status: 200, data: { cancelled: false, path: choice.filePath } };
+}
+
+/** Send a filled-in Users template to the service on the firm's server, which reads and checks it. */
+async function readUsersFile(ctx: IpcContext): Promise<Result<UsersFileOutcome>> {
+  const win = ctx.getWindow();
+  if (!win) return failure(0, 'no_window', 'No window.');
+  const pick = await dialog.showOpenDialog(win, {
+    title: 'Choose the filled-in Users file',
+    properties: ['openFile', 'dontAddToRecent'],
+    filters: [{ name: 'Excel workbook or CSV', extensions: ['xlsx', 'csv'] }],
+  });
+  const path = pick.filePaths[0];
+  if (pick.canceled || !path) return { ok: true, status: 200, data: { cancelled: true } };
+  const info = await stat(path).catch(() => null);
+  if (!info?.isFile()) return failure(0, 'not_found', `File not found: ${basename(path)}`);
+  if (info.size > MAX_USERS_FILE_BYTES) {
+    return failure(0, 'too_large', 'The file is larger than 2 MB. Keep only the Users sheet and try again.');
+  }
+  const form = new FormData();
+  form.append('file', await openAsBlob(path, { type: 'application/octet-stream' }), basename(path));
+  const r = await ctx.api.raw('POST', '/api/users/import', { rawBody: form, timeoutMs: 120_000 });
+  if (!r.ok) return r;
+  const data = (await r.res.json()) as { people: ImportedPerson[] };
+  return { ok: true, status: 200, data: { cancelled: false, name: basename(path), people: data.people } };
+}
+
 async function pageImage(ctx: IpcContext, docId: string, page: number, dpi: number): Promise<Result<string>> {
   const r = await ctx.api.raw('GET', `/api/documents/${docId}/pages/${page}`, {
     query: [['dpi', String(dpi)]],
@@ -216,7 +263,7 @@ export function registerIpc(ctx: IpcContext): void {
 
   handle(ctx, CH.request, async (_e, method, path, body, query) => {
     const v = validateRequest(method, path, body, query);
-    const slow = v.method === 'POST' && /\/(exports|backups|license\/|updates\/check)/.test(v.path);
+    const slow = v.method === 'POST' && /\/(exports|backups|license\/|updates\/check|users\/bulk)/.test(v.path);
     return api.json(v.method, v.path, { body: v.body, query: v.query, timeoutMs: slow ? 10 * 60_000 : 60_000 });
   });
 
@@ -263,6 +310,13 @@ export function registerIpc(ctx: IpcContext): void {
   });
 
   handle(ctx, CH.readTallyMasters, async () => readTallyMasters(ctx));
+
+  handle(ctx, CH.saveUsersTemplate, async (_e, kind) => {
+    if (kind !== 'xlsx' && kind !== 'csv') throw new IpcValidationError('Unknown template type.');
+    return saveUsersTemplate(ctx, kind);
+  });
+
+  handle(ctx, CH.readUsersFile, async () => readUsersFile(ctx));
 
   handle(ctx, CH.appInfo, async (): Promise<AppInfo> => ({
     version: app.getVersion(),

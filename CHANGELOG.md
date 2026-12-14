@@ -158,7 +158,8 @@ All notable changes. Versions follow semantic versioning. Dates are IST.
 - Back navigation: a back arrow in the top bar, Alt + Left and the mouse's back button. From an invoice it returns
   to the list it was opened from, with the same filter, search, batch and sort; stepping through invoices does not
   fill the history. Closing a company form returns to the list; leaving it with unsaved changes asks first.
-- Document queue: a Batch filter, and Edit / Delete… on each row.
+- Document queue: a Batch filter, and edit and delete on each row.
+- Edit and delete are icons on every list (a pencil and a bin), each named when pointed at and to screen readers.
 - Batches can be renamed (anyone who uploads) and deleted with their invoices (Firm Admin, with a reason; refused
   while any is being read). Companies can be archived or restored from their row, and deleted with all their data
   by a Firm Admin after typing the company's name. Deleting stays possible when the licence is read-only.
@@ -168,6 +169,19 @@ All notable changes. Versions follow semantic versioning. Dates are IST.
   ticks kept on this computer, and what to do when Tally reports a problem. The import is still not verified
   automatically, and the steps say so.
 - How-tos: "Tally did not import everything" and "Delete a batch, a company or an invoice".
+
+### Added (users)
+
+- **Add several users from Excel or CSV** (Users → Add several users, Firm Admin): a template whose *Companies*
+  sheet lists the firm's companies and whose *Read me* explains each column; Role and Require two-step are lists.
+  The chosen file is read on the firm's server and every row is shown with its problems (username format or already
+  in use, also on another row, empty name, short password, unknown or archived company with the closest name
+  suggested). People are created all together or not at all, at most 200 per file. Empty passwords are made by the
+  app and shown once with *Copy all*. Each person created is audited.
+- **Companies are chosen from a dropdown** with a find box, *Choose all* and removable chips, in New user and Edit
+  user.
+- **Active switch** on each row of the user list; switching someone off asks first and signs them out at once. The
+  service now refuses to switch off your own account.
 
 ### Changed
 - **Company form in three steps** with a progress bar instead of one long form: *Company* (name and GSTIN first;

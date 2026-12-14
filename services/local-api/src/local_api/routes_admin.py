@@ -4,13 +4,15 @@ from __future__ import annotations
 
 from datetime import timedelta
 from pathlib import Path
-from typing import Annotated, Any
+from typing import Annotated, Any, Literal
 
 from fastapi import APIRouter, File, Query, UploadFile, status
+from fastapi.responses import Response
 from invoice_engine import gstin as gstin_mod
 from invoice_engine.classify import VoucherCategory
 from pydantic import Field, ValidationError
 from sqlalchemy import func, select, update
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session as DbSession
 from sqlalchemy.orm.exc import StaleDataError
 from tally_templates.masters import (
@@ -66,6 +68,19 @@ from .deps import (
 from .retention import DeletionError, delete_company
 from .routes_auth import USERNAME_PATTERN, Strict, _check_password, user_out
 from .security import Perm, Role, hash_password
+from .user_import import MAX_BYTES as MAX_IMPORT_BYTES
+from .user_import import MAX_ROWS as MAX_IMPORT_ROWS
+from .user_import import (
+    Candidate,
+    UserImportError,
+    candidate_out,
+    candidates_from_sheet,
+    new_password,
+    read_sheet,
+    template_csv,
+    template_xlsx,
+)
+from .user_import import check as check_people
 
 router = APIRouter(prefix="/api")
 
@@ -152,6 +167,114 @@ def create_user(body: UserIn, p: CanManageUsers, db: DbDep, state: StateDep) -> 
     return _user_admin_out(db, u)
 
 
+@router.get("/users/import-template")
+def users_template(
+    p: CanManageUsers, db: DbDep, kind: Annotated[Literal["xlsx", "csv"], Query(alias="format")] = "xlsx"
+) -> Response:
+    """The template for adding many people at once; the Excel one lists the current companies to copy from."""
+    if kind == "csv":
+        return Response(
+            template_csv(),
+            media_type="text/csv; charset=utf-8",
+            headers={"Content-Disposition": 'attachment; filename="Users_template.csv"'},
+        )
+    names = db.execute(select(Company.name).where(Company.archived.is_(False)).order_by(Company.name)).scalars()
+    return Response(
+        template_xlsx(list(names)),
+        media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+        headers={"Content-Disposition": 'attachment; filename="Users_template.xlsx"'},
+    )
+
+
+@router.post("/users/import")
+def read_users_file(p: CanManageUsers, db: DbDep, file: Annotated[UploadFile, File()]) -> dict[str, Any]:
+    """Read a filled-in Users template and check every row. Nothing is created here."""
+    try:
+        rows = read_sheet(file.file.read(MAX_IMPORT_BYTES + 1))
+    except UserImportError as e:
+        raise api_error(422, e.code, str(e)) from e
+    people = candidates_from_sheet(db, rows)
+    check_people(db, people)
+    return {"people": [candidate_out(x) for x in people]}
+
+
+class BulkUserIn(Strict):
+    row: int | None = Field(default=None, ge=1, le=1_000_000)  # where it came from in the file, for messages
+    username: str = Field(max_length=128)
+    display_name: str = Field(max_length=256)
+    role: Role
+    password: str | None = Field(default=None, max_length=256)  # None: the app makes one
+    totp_required: bool = False
+    company_ids: list[str] = Field(default_factory=list, max_length=5000)
+
+
+class BulkIn(Strict):
+    users: list[BulkUserIn] = Field(min_length=1, max_length=MAX_IMPORT_ROWS)
+
+
+@router.post("/users/bulk", status_code=201)
+def create_users(body: BulkIn, p: CanManageUsers, db: DbDep, state: StateDep) -> dict[str, Any]:
+    """Create many people at once: every one of them, or (if any has a problem) none."""
+    people = [
+        Candidate(
+            row=u.row,
+            username=u.username.strip().lower(),
+            display_name=" ".join(u.display_name.split()),
+            role=u.role,
+            company_ids=[] if u.role == Role.FIRM_ADMIN else list(dict.fromkeys(u.company_ids)),
+            totp_required=u.totp_required,
+            password=u.password or None,
+        )
+        for u in body.users
+    ]
+    check_people(db, people)
+    bad = [x for x in people if x.problems]
+    if bad:
+        raise api_error(
+            422,
+            "rows_have_problems",
+            f"{len(bad)} of {len(people)} people have problems, so nobody was created. Fix them and try again.",
+            people=[{"row": x.row, "username": x.username, "problems": x.problems} for x in people],
+        )
+    made: list[tuple[User, str, bool]] = []
+    for x in people:
+        assert x.role is not None
+        password = x.password or new_password()
+        u = User(
+            username=x.username,
+            display_name=x.display_name,
+            role=x.role.value,
+            password_hash=hash_password(password),
+            must_change_password=True,
+            totp_required=x.totp_required,
+        )
+        db.add(u)
+        db.flush()
+        audit.record(
+            db,
+            "user.created",
+            user=p.user,
+            entity="user",
+            entity_id=u.id,
+            details={"username": u.username, "role": u.role, "totp_required": u.totp_required, "source": "import"},
+        )
+        if x.company_ids and not sees_all(u):
+            _access_change(set_companies, db, state.settings, u, x.company_ids, p.user)
+        made.append((u, password, x.password is None))
+    try:
+        db.commit()
+    except IntegrityError as e:  # someone took one of the usernames a moment ago
+        db.rollback()
+        raise api_error(status.HTTP_409_CONFLICT, "username_taken", "A username was just taken. Try again.") from e
+    companies = companies_of(db, [u.id for u, _, _ in made])
+    return {
+        "users": [
+            {**_user_admin_out(db, u, companies), "temporary_password": pw, "password_made_here": generated}
+            for u, pw, generated in made
+        ]
+    }
+
+
 def _get_user(db: DbDep, user_id: str) -> User:
     u = db.get(User, user_id)
     if u is None or u.deleted_at is not None:
@@ -164,6 +287,8 @@ def update_user(user_id: str, body: UserPatch, p: CanManageUsers, db: DbDep, sta
     u = _get_user(db, user_id)
     changes = body.model_dump(exclude_none=True, exclude={"company_ids"})
     demoting = (body.role and body.role != Role.FIRM_ADMIN) or body.active is False
+    if body.active is False and u.id == p.user.id:
+        raise api_error(status.HTTP_409_CONFLICT, "self", "You cannot switch off your own account.")
     if u.role == Role.FIRM_ADMIN.value and demoting and _active_admins(db, excluding=u.id) == 0:
         raise api_error(status.HTTP_409_CONFLICT, "last_admin", "At least one active Firm Admin must remain.")
     if "display_name" in changes:

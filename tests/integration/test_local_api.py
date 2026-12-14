@@ -1355,3 +1355,168 @@ def test_rename_and_delete_batches_and_companies(client: TestClient, synth: Modu
     events = [a for a in client.get("/api/audit", headers=auth(admin)).json() if a["action"] == "company.deleted"]
     assert len(events) == 1 and events[0]["details"]["reason"] == "client left the firm"
     assert client.get("/api/audit/verify", headers=auth(admin)).json()["intact"] is True
+
+
+# ------------------------------------------------------------------------------------------ many users at once
+def _sheet(rows: list[list[Any]]) -> bytes:
+    from openpyxl import Workbook
+
+    wb = Workbook()
+    ws = wb.active
+    assert ws is not None
+    ws.title = "Users"
+    for r in rows:
+        ws.append(r)
+    out = io.BytesIO()
+    wb.save(out)
+    return out.getvalue()
+
+
+def test_users_from_a_spreadsheet(client: TestClient) -> None:
+    from local_api.db import AuditLog
+    from local_api.user_import import COLUMNS
+
+    admin = setup_admin(client)
+    ids = {}
+    for name in ("Shree Ganesh Trading Co.", "Maharashtra Demo Traders", "Old Client"):
+        r = client.post("/api/companies", headers=auth(admin), json={"name": name})
+        assert r.status_code == 201, r.text
+        ids[name] = r.json()["id"]
+    old = client.get(f"/api/companies/{ids['Old Client']}", headers=auth(admin)).json()
+    r = client.patch(
+        f"/api/companies/{ids['Old Client']}", headers=auth(admin), json={"archived": True, "version": old["version"]}
+    )
+    assert r.status_code == 200, r.text
+    _, staff = _staff(client, admin, "ravi", [ids["Shree Ganesh Trading Co."]])
+
+    # the template: Excel lists the current companies (not archived ones) and explains every column; CSV is the header
+    r = client.get("/api/users/import-template", headers=auth(admin))
+    assert r.status_code == 200 and "Users_template.xlsx" in r.headers["content-disposition"]
+    wb = load_workbook(io.BytesIO(r.content))
+    assert wb.sheetnames == ["Users", "Companies", "Read me"]
+    assert tuple(c.value for c in wb["Users"][1]) == COLUMNS
+    assert [c.value for c in wb["Companies"]["A"]][1:] == ["Maharashtra Demo Traders", "Shree Ganesh Trading Co."]
+    r = client.get("/api/users/import-template", headers=auth(admin), params={"format": "csv"})
+    assert r.status_code == 200 and r.content.decode("utf-8-sig").strip() == ",".join(COLUMNS)
+    assert client.get("/api/users/import-template", headers=auth(admin), params={"format": "pdf"}).status_code == 422
+
+    # only a Firm Admin may do any of it
+    assert client.get("/api/users/import-template", headers=auth(staff)).status_code == 403
+    sheet = _sheet([list(COLUMNS), ["a.b", "A B", "", "", "", ""]])
+    files = {"file": ("users.xlsx", sheet, "application/octet-stream")}
+    assert client.post("/api/users/import", headers=auth(staff), files=files).status_code == 403
+    one = {"username": "x.y", "display_name": "X Y", "role": "user"}
+    assert client.post("/api/users/bulk", headers=auth(staff), json={"users": [one]}).status_code == 403
+
+    # reading checks every row and changes nothing
+    sheet = _sheet(
+        [
+            [None],
+            list(COLUMNS),
+            ["Ravi.K", "  Ravi   Kumar ", "User", "shree ganesh trading co;  Maharashtra Demo Traders", None, "Yes"],
+            ["neha", "Neha Shah", "Firm Admin", "Nobody Ltd", None, None],
+            [None, None, None, None, None, None],
+            ["x", "", "Boss", "Unknown Co; Old Client; Maharashtra Demo Trader", "short", "maybe"],
+            ["ravi.k", "Ravi Again", "user", "", "Better-Pass-2026", "no"],
+            ["admin", "Someone", "", "All", "", ""],
+        ]
+    )
+    r = client.post("/api/users/import", headers=auth(admin), files={"file": ("users.xlsx", sheet, "x")})
+    assert r.status_code == 200, r.text
+    people = r.json()["people"]
+    assert [p["row"] for p in people] == [3, 4, 6, 7, 8]
+    ravi, neha, bad, dup, taken = people
+    assert ravi["username"] == "ravi.k" and ravi["display_name"] == "Ravi Kumar" and ravi["totp_required"] is True
+    assert ravi["company_ids"] == [ids["Shree Ganesh Trading Co."], ids["Maharashtra Demo Traders"]]
+    assert ravi["problems"] == [] and ravi["password"] is None
+    assert neha["role"] == "firm_admin" and neha["company_ids"] == [] and neha["problems"] == []
+    text = " ".join(bad["problems"])
+    for part in ("Role", "two-step", "Unknown Co", "archived", "Username must", "Full name is empty", "password"):
+        assert part in text, (part, text)
+    assert "Did you mean “Maharashtra Demo Traders”?" in text, text
+    assert any("also on row 3" in p for p in dup["problems"]), dup
+    assert any("already in use" in p for p in taken["problems"]), taken
+    assert sorted(taken["company_ids"]) == sorted([ids["Shree Ganesh Trading Co."], ids["Maharashtra Demo Traders"]])
+    assert len(client.get("/api/users", headers=auth(admin)).json()) == 2
+
+    # files that cannot be read say why
+    for raw, code in (
+        (b"\xd0\xcf\x11\xe0rest", "old_excel"),
+        (b"Name;Email\nA;b\n", "no_header"),
+        (b"", "empty"),
+        (b"Username,Full name\n", "empty"),
+        (("Username,Full name\n" + "".join(f"u{i:03d},U {i}\n" for i in range(201))).encode(), "too_many"),
+        (b"PK\x03\x04broken", "unreadable"),
+    ):
+        r = client.post("/api/users/import", headers=auth(admin), files={"file": ("f", raw, "x")})
+        assert r.status_code == 422 and r.json()["detail"]["code"] == code, (code, r.text)
+
+    # people typed into the downloaded template (500 formatted rows), with gaps, keep the row numbers Excel shows
+    tpl = load_workbook(io.BytesIO(client.get("/api/users/import-template", headers=auth(admin)).content))
+    tpl["Users"]["A2"], tpl["Users"]["B2"] = "first.one", "First One"
+    tpl["Users"]["A400"], tpl["Users"]["B400"] = "far.down", "Far Down"
+    out = io.BytesIO()
+    tpl.save(out)
+    r = client.post("/api/users/import", headers=auth(admin), files={"file": ("t.xlsx", out.getvalue(), "x")})
+    assert r.status_code == 200, r.text
+    assert [(p["row"], p["username"], p["problems"]) for p in r.json()["people"]] == [
+        (2, "first.one", []),
+        (400, "far.down", []),
+    ]
+
+    # CSV, with semicolons as Excel writes them in some regions
+    csv_raw = "\ufeffUsername;Full name;Role;Companies\nmeera;Meera Iyer;User;All\n".encode()
+    r = client.post("/api/users/import", headers=auth(admin), files={"file": ("u.csv", csv_raw, "text/csv")})
+    assert r.status_code == 200, r.text
+    (meera,) = r.json()["people"]
+    assert meera["problems"] == [] and len(meera["company_ids"]) == 2  # every current company, not the archived one
+
+    # creating is all or nothing: one bad person and nobody is created
+    good = [{k: ravi[k] for k in ("row", "username", "display_name", "role", "company_ids", "totp_required")}]
+    r = client.post("/api/users/bulk", headers=auth(admin), json={"users": [*good, {**one, "username": "ravi.k"}]})
+    assert r.status_code == 422 and r.json()["detail"]["code"] == "rows_have_problems", r.text
+    assert len(client.get("/api/users", headers=auth(admin)).json()) == 2
+
+    people_in = [
+        *good,
+        {"username": "neha", "display_name": "Neha Shah", "role": "firm_admin", "company_ids": [ids["Old Client"]]},
+        {"username": "meera", "display_name": "Meera Iyer", "role": "user", "password": "Lotus-Start-2026"},
+    ]
+    r = client.post("/api/users/bulk", headers=auth(admin), json={"users": people_in})
+    assert r.status_code == 201, r.text
+    made = {u["username"]: u for u in r.json()["users"]}
+    assert made["ravi.k"]["password_made_here"] is True
+    assert made["meera"]["password_made_here"] is False and made["meera"]["temporary_password"] == "Lotus-Start-2026"
+    assert made["neha"]["company_ids"] is None  # a Firm Admin sees every company
+    assert sorted(made["ravi.k"]["company_ids"]) == sorted(good[0]["company_ids"])
+    assert made["ravi.k"]["must_change_password"]
+    pw = made["ravi.k"]["temporary_password"]
+    assert len(pw) == 14 and pw.count("-") == 2
+    login = client.post("/api/auth/login", json={"username": "ravi.k", "password": pw})
+    assert login.status_code == 200, login.text
+    st = client.app_state  # type: ignore[attr-defined]
+    with st.sessionmaker() as db:
+        rows = db.query(AuditLog).filter(AuditLog.action == "user.created").all()
+        imported = [a for a in rows if (a.details or {}).get("source") == "import"]
+        assert sorted(a.details["username"] for a in imported) == ["meera", "neha", "ravi.k"]
+        assert not any(pw in json.dumps(a.details) for a in rows)
+    assert client.get("/api/audit/verify", headers=auth(admin)).json()["intact"] is True
+
+    # the same people again: every username is taken now
+    r = client.post("/api/users/bulk", headers=auth(admin), json={"users": people_in})
+    assert r.status_code == 422 and all(p["problems"] for p in r.json()["detail"]["people"])
+
+
+def test_switching_people_on_and_off(client: TestClient) -> None:
+    admin = setup_admin(client)
+    me = client.get("/api/auth/me", headers=auth(admin)).json()
+    r = client.patch(f"/api/users/{me['id']}", headers=auth(admin), json={"active": False})
+    assert r.status_code == 409 and r.json()["detail"]["code"] == "self"
+    uid, tok = _staff(client, admin, "ravi", [])
+    r = client.patch(f"/api/users/{uid}", headers=auth(admin), json={"active": False})
+    assert r.status_code == 200 and r.json()["active"] is False
+    assert client.get("/api/auth/me", headers=auth(tok)).status_code == 401  # signed out at once
+    assert client.post("/api/auth/login", json={"username": "ravi", "password": "Kite-Run-Pass-7"}).status_code != 200
+    r = client.patch(f"/api/users/{uid}", headers=auth(admin), json={"active": True})
+    assert r.status_code == 200 and r.json()["active"] is True
+    assert client.post("/api/auth/login", json={"username": "ravi", "password": "Kite-Run-Pass-7"}).status_code == 200
