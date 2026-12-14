@@ -180,6 +180,11 @@ All notable changes. Versions follow semantic versioning. Dates are IST.
   app and shown once with *Copy all*. Each person created is audited.
 - **Companies are chosen from a dropdown** with a find box, *Choose all* and removable chips, in New user and Edit
   user.
+- **Filters inside other lists:** export *Details* — *Find a master*, a *Kind* filter, *Only those not in
+  Tally* and A to Z within each kind (kinds keep Tally's creation order), plus a search and order for the invoices
+  left out; the company's *Ledger names* form — *Find a name*, *Show* (filled in or using the standard name) and
+  an A to Z order, with matching groups opened; the bulk-user check — search, *To fix* / *Ready* chips with
+  counts, and sorting by file order, name, username or role.
 - **Review screen filters and sorting:** issue chips by severity with counts and a *Most serious first* / *As
   found* order; *Find a field* and a *Show* choice (*Filled in or flagged*, *Needs a look* — the same fields the N
   key visits — or *Every field*) replace the *Show all fields* tick; line items get a search (description,

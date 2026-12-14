@@ -8,6 +8,17 @@
 import { useEffect, useId, useMemo, useState, type ReactNode } from 'react';
 import { optionsSummary, sectionCount, voucherTypeCount, type SectionCount } from '../lib/companySteps';
 import { countOf, formatPairs, LEDGER_SECTIONS, PAIR_LISTS, parsePairs, previewName, VOUCHER_TYPES } from '../lib/ledger';
+import {
+  DEFAULT_LEDGER_FILTER,
+  isLedgerFiltered,
+  LEDGER_ORDERS,
+  LEDGER_SHOWS,
+  ledgerFieldShown,
+  orderLedgerFields,
+  type LedgerFilter,
+  type LedgerOrder,
+  type LedgerShow,
+} from '../lib/ledgerFilter';
 import { Button } from './ui';
 
 type Obj = Record<string, unknown>;
@@ -161,6 +172,9 @@ export function LedgerMappingEditor({
 }): ReactNode {
   const [mode, setMode] = useState<'form' | 'json'>('form');
   const [pairErrors, setPairErrors] = useState<Record<string, string | null>>({});
+  const [lf, setLf] = useState<LedgerFilter>(DEFAULT_LEDGER_FILTER);
+  const setL = (part: Partial<LedgerFilter>): void => setLf((x) => ({ ...x, ...part }));
+  const filtering = isLedgerFiltered(lf);
   const parsed = useMemo(() => parseLedgerJson(text), [text]);
   const jsonId = useId();
   const valid = parsed.ok && (mode === 'json' || Object.values(pairErrors).every((e) => !e));
@@ -175,6 +189,9 @@ export function LedgerMappingEditor({
   };
   const vt = (m.voucher_type_names && typeof m.voucher_type_names === 'object' ? m.voucher_type_names : {}) as Obj;
   const listCount = PAIR_LISTS.reduce((n, p) => n + countOf(m[p.key]), 0);
+  const anyShown =
+    LEDGER_SECTIONS.some((s) => s.fields.some((f) => ledgerFieldShown(f.label, str(m[f.key]), f.placeholder ?? '', s.title, lf))) ||
+    VOUCHER_TYPES.some((t) => ledgerFieldShown(t.label, str(vt[t.key]), t.label, 'Voucher types', lf));
   const listError = Object.values(pairErrors).some(Boolean);
 
   return (
@@ -220,9 +237,58 @@ export function LedgerMappingEditor({
         </div>
       ) : (
         <>
-          {LEDGER_SECTIONS.map((s) => (
-                <Fold key={s.title} title={s.title} count={sectionCount(s, m)} hint={s.hint}>
-                  {s.fields.map((f) => {
+          <div className="row gap wrap review-filters">
+            <input
+              className="input field-find"
+              type="search"
+              placeholder="Find a name, e.g. freight or IGST"
+              aria-label="Find a ledger name"
+              value={lf.q}
+              maxLength={80}
+              onChange={(e) => setL({ q: e.target.value })}
+              onKeyDown={(e) => {
+                if (e.key === 'Escape') setL({ q: '' });
+              }}
+            />
+            <label className="sort small">
+              <span className="muted">Show</span>
+              <select className="input" value={lf.show} onChange={(e) => setL({ show: e.target.value as LedgerShow })}>
+                {LEDGER_SHOWS.map((o) => (
+                  <option key={o.value} value={o.value}>
+                    {o.label}
+                  </option>
+                ))}
+              </select>
+            </label>
+            <label className="sort small">
+              <span className="muted">Order</span>
+              <select className="input" value={lf.order} onChange={(e) => setL({ order: e.target.value as LedgerOrder })}>
+                {LEDGER_ORDERS.map((o) => (
+                  <option key={o.value} value={o.value}>
+                    {o.label}
+                  </option>
+                ))}
+              </select>
+            </label>
+            {filtering ? (
+              <span className="small muted" role="status">
+                Settings and name lists are hidden while filtering ·{' '}
+                <button type="button" className="link" onClick={() => setLf({ ...DEFAULT_LEDGER_FILTER, order: lf.order })}>
+                  Clear filters
+                </button>
+              </span>
+            ) : null}
+          </div>
+          {filtering && !anyShown ? <p className="small muted">No name matches these filters.</p> : null}
+          {LEDGER_SECTIONS.map((s) => {
+            const fields = orderLedgerFields(s.fields, lf.order).filter((f) =>
+              ledgerFieldShown(f.label, str(m[f.key]), f.placeholder ?? '', s.title, lf),
+            );
+            if (!fields.length) return null;
+            return (
+                // opened while filtering, so the boxes found are in view
+                <Fold key={`${s.title}${filtering ? '-found' : ''}`} title={s.title} count={sectionCount(s, m)} hint={s.hint} open={filtering || undefined}>
+                  {fields.map((f) => {
                     const v = str(m[f.key]);
                     return (
                       <Text
@@ -236,9 +302,22 @@ export function LedgerMappingEditor({
                     );
                   })}
                 </Fold>
-              ))}
-          <Fold title="Voucher types" count={voucherTypeCount(m)} hint="Voucher type names in Tally, if the company uses its own.">
-              {VOUCHER_TYPES.map((t) => (
+            );
+          })}
+          {(() => {
+            const types = orderLedgerFields(VOUCHER_TYPES, lf.order).filter((t) =>
+              ledgerFieldShown(t.label, str(vt[t.key]), t.label, 'Voucher types', lf),
+            );
+            if (!types.length) return null;
+            return (
+          <Fold
+            key={`vt${filtering ? '-found' : ''}`}
+            title="Voucher types"
+            count={voucherTypeCount(m)}
+            hint="Voucher type names in Tally, if the company uses its own."
+            open={filtering || undefined}
+          >
+              {types.map((t) => (
                 <Text
                   key={t.key}
                   label={t.label}
@@ -252,6 +331,10 @@ export function LedgerMappingEditor({
                 />
               ))}
           </Fold>
+            );
+          })()}
+          {filtering ? null : (
+          <>
           <Fold title="Settings" summary={optionsSummary(m)} hint="The defaults suit most companies.">
             <div className="stack">
               <label className="check">
@@ -306,6 +389,8 @@ export function LedgerMappingEditor({
                 />
               ))}
           </Fold>
+          </>
+          )}
         </>
       )}
     </div>

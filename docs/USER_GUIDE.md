@@ -66,6 +66,9 @@ The **Dashboard** shows a getting-started checklist. Work through it top to bott
    headings. *Switch off* stops a correction from being used again.
 2. **Ledger names without a Tally file:** in the *Ledger names* step, `{rate}` stands for the full GST rate and
    `{half}` for the CGST/SGST rate; the form shows what each pattern gives at 18%.
+   *Find a name* (for example “freight” or “IGST”) searches the boxes, their standard names and the group
+   titles; *Show* narrows to the names *Filled in* or *Using the standard name*; *Order* lists the boxes A to Z.
+   Groups with a match open by themselves; the settings and name lists are hidden while filtering.
 3. **Add your team** (Users → New user). Give everyone their own sign-in and choose the companies they work on
    (the list has a find box and *Choose all*). Tick *Require two-step sign-in* for
    anyone who must use it; they set it up at their first sign-in and cannot turn it off. The *Required* tick in
@@ -79,6 +82,8 @@ The **Dashboard** shows a getting-started checklist. Work through it top to bott
    use, a company name that does not match, a short password) are marked, and nobody is created until all of them
    are fixed in the file. After *Create*, the temporary passwords are shown once; *Copy all* puts them on the
    clipboard to paste into Excel. If you typed passwords into the file, delete it afterwards.
+   In the check, search by name, username or problem, use the chips *To fix* and *Ready* (with counts), and sort
+   by file order, full name, username or role. *Create* still creates every row.
 
    **Someone leaving or on leave:** turn their *Active* switch off in the user list. They are signed out at once and
    cannot sign in; their work and companies stay. Turn it on again to let them back. You cannot switch yourself off.
@@ -154,6 +159,10 @@ chips, or sort each topic A to Z (steps stay in order). Topics with a match open
    when it was made (*Today* in India time, *Last 7 days*, *Last 30 days*); and use the chips for *Ready to import*,
    *Something to look at*, *Invoices left out* or *Not downloaded here* (on this computer). Sort from the *Sort*
    list or by clicking the *Created*, *Exported* or *Not exported* headings.
+   Inside *Details*, *Find a master* searches the masters (both the ones to create first and the full list),
+   *Kind* narrows to ledgers, stock items and so on, *Only those not in Tally* keeps the missing ones, and
+   *Order* lists names A to Z within each kind (kinds stay in the order Tally needs them). The documents left out
+   can be searched by file name or reason and listed by name or grouped by reason.
 5. **Import into TallyPrime yourself.** As soon as the file is saved, the import steps open: where the file is
    (*Show in folder*, *Copy path*), the client company to open, the missing masters to create first (*Copy the
    list*), *Gateway of Tally → Import → Transactions* with the mapping template *Default*, and the number of

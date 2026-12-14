@@ -22,6 +22,17 @@ import {
   type ExportFilter,
   type ExportSortColumn,
 } from '../lib/exportList';
+import {
+  DEFAULT_MASTER_FILTER,
+  filterLeftOut,
+  filterMasters,
+  isMasterFiltered,
+  LEFT_OUT_ORDERS,
+  NAME_ORDERS,
+  type LeftOutOrder,
+  type MasterFilter,
+  type NameOrder,
+} from '../lib/exportDetail';
 import { masterLabel, orderedKinds, readiness, readinessHeadline, type CheckState } from '../lib/exportReadiness';
 import { expectedVouchers, exportStage, type ExportStage } from '../lib/importGuide';
 import { ariaSort } from '../lib/userList';
@@ -124,27 +135,96 @@ function ExportFilters({
 function MasterLists({ s }: { s: ExportRecord['summary'] }): ReactNode {
   const masters = s.masters ?? {};
   const missing = s.masters_missing ?? {};
+  const [f, setF] = useState<MasterFilter>(DEFAULT_MASTER_FILTER);
+  const set = (part: Partial<MasterFilter>): void => setF((x) => ({ ...x, ...part }));
   const kinds = orderedKinds(masters);
   const total = kinds.reduce((n, k) => n + (masters[k]?.length ?? 0), 0);
-  const missingKinds = orderedKinds(missing).filter((k) => missing[k]?.length);
+  const missingTotal = Object.values(missing).reduce((n, v) => n + v.length, 0);
+  // the "create first" list keeps Tally's creation order of kinds; search and kind narrow it too
+  const toCreate = filterMasters(missing, {}, { ...f, missingOnly: false });
+  const every = filterMasters(masters, missing, f);
+  const shown = every.reduce((n, [, v]) => n + v.length, 0);
+  const filtered = isMasterFiltered(f);
   if (!total) return null;
   return (
     <>
-      {missingKinds.length ? (
+      {total > 1 ? (
+        <div className="row gap wrap review-filters">
+          <input
+            className="input field-find"
+            type="search"
+            placeholder="Find a master, e.g. courier"
+            aria-label="Find a master"
+            value={f.q}
+            maxLength={80}
+            onChange={(e) => set({ q: e.target.value })}
+            onKeyDown={(e) => {
+              if (e.key === 'Escape') set({ q: '' });
+            }}
+          />
+          {kinds.length > 1 ? (
+            <label className="sort small">
+              <span className="muted">Kind</span>
+              <select className="input" value={f.kind} onChange={(e) => set({ kind: e.target.value })}>
+                <option value="">Every kind</option>
+                {kinds.map((k) => (
+                  <option key={k} value={k}>
+                    {masterLabel(k)} ({masters[k]?.length ?? 0})
+                  </option>
+                ))}
+              </select>
+            </label>
+          ) : null}
+          {missingTotal ? (
+            <label className="check small">
+              <input type="checkbox" checked={f.missingOnly} onChange={(e) => set({ missingOnly: e.target.checked })} /> Only
+              those not in Tally ({missingTotal})
+            </label>
+          ) : null}
+          <label className="sort small">
+            <span className="muted">Order</span>
+            <select className="input" value={f.order} onChange={(e) => set({ order: e.target.value as NameOrder })}>
+              {NAME_ORDERS.map((o) => (
+                <option key={o.value} value={o.value}>
+                  {o.label}
+                </option>
+              ))}
+            </select>
+          </label>
+          {filtered ? (
+            <span className="small muted" role="status">
+              Showing {formatCount(shown)} of {formatCount(total)}
+              {' · '}
+              <button type="button" className="link" onClick={() => setF({ ...DEFAULT_MASTER_FILTER, order: f.order })}>
+                Clear filters
+              </button>
+            </span>
+          ) : null}
+        </div>
+      ) : null}
+      {missingTotal ? (
         <div className="missing-masters">
           <h3>Create these in TallyPrime first</h3>
           <p className="small muted">
             Not in the masters read on {formatDateTime(s.masters_checked_at)}. Create them in this order (Gateway of
             Tally → Create), or correct the company’s ledger settings and export again.
           </p>
+          {!toCreate.length ? (
+            <p className="small">
+              None of the {formatCount(missingTotal)} to create matches these filters.{' '}
+              <button type="button" className="link" onClick={() => setF({ ...DEFAULT_MASTER_FILTER, order: f.order })}>
+                Clear filters
+              </button>
+            </p>
+          ) : null}
           <div className="grid-3">
-            {missingKinds.map((k) => (
+            {toCreate.map(([k, names]) => (
               <div key={k}>
                 <strong className="small">
-                  {masterLabel(k)} ({missing[k]?.length ?? 0})
+                  {masterLabel(k)} ({names.length})
                 </strong>
                 <ul className="compact-list small mono">
-                  {(missing[k] ?? []).map((n) => (
+                  {names.map((n) => (
                     <li key={n} className="master-missing">
                       {n}
                     </li>
@@ -155,18 +235,22 @@ function MasterLists({ s }: { s: ExportRecord['summary'] }): ReactNode {
           </div>
         </div>
       ) : null}
-      <details className="lm-fold">
+      {/* opened while filtering, so what was found is in view */}
+      <details key={filtered ? 'found' : 'all'} className="lm-fold" open={filtered || undefined}>
         <summary>
-          <span className="lm-fold-title">Every master the file uses ({formatCount(total)})</span>
+          <span className="lm-fold-title">
+            Every master the file uses ({filtered ? `${formatCount(shown)} of ${formatCount(total)}` : formatCount(total)})
+          </span>
         </summary>
         <div className="lm-fold-body grid-3">
-          {kinds.map((k) => (
+          {every.length === 0 ? <p className="small muted">No master matches these filters.</p> : null}
+          {every.map(([k, names]) => (
             <div key={k}>
               <strong className="small">
-                {masterLabel(k)} ({masters[k]?.length ?? 0})
+                {masterLabel(k)} ({names.length})
               </strong>
               <ul className="compact-list small mono">
-                {(masters[k] ?? []).map((n) => (
+                {names.map((n) => (
                   <li key={n} className={missing[k]?.includes(n) ? 'master-missing' : undefined}>
                     {n}
                     {missing[k]?.includes(n) ? <span className="badge fs-uncertain">not in Tally</span> : null}
@@ -177,6 +261,72 @@ function MasterLists({ s }: { s: ExportRecord['summary'] }): ReactNode {
           ))}
         </div>
       </details>
+    </>
+  );
+}
+
+function LeftOutList({ list }: { list: ExportRecord['summary']['excluded'] }): ReactNode {
+  const [q, setQ] = useState('');
+  const [order, setOrder] = useState<LeftOutOrder>('listed');
+  const shown = filterLeftOut(list, q, order);
+  return (
+    <>
+      <h3>Left out of the file ({list.length})</h3>
+      {list.length > 1 ? (
+        <div className="row gap wrap review-filters">
+          <input
+            className="input field-find"
+            type="search"
+            placeholder="Find a file or reason"
+            aria-label="Find a file left out"
+            value={q}
+            maxLength={80}
+            onChange={(e) => setQ(e.target.value)}
+            onKeyDown={(e) => {
+              if (e.key === 'Escape') setQ('');
+            }}
+          />
+          <label className="sort small">
+            <span className="muted">Order</span>
+            <select className="input" value={order} onChange={(e) => setOrder(e.target.value as LeftOutOrder)}>
+              {LEFT_OUT_ORDERS.map((o) => (
+                <option key={o.value} value={o.value}>
+                  {o.label}
+                </option>
+              ))}
+            </select>
+          </label>
+          {q.trim() ? (
+            <span className="small muted" role="status">
+              Showing {shown.length} of {list.length}
+              {' · '}
+              <button type="button" className="link" onClick={() => setQ('')}>
+                Clear
+              </button>
+            </span>
+          ) : null}
+        </div>
+      ) : null}
+      {shown.length ? (
+        <table className="table">
+          <thead>
+            <tr>
+              <th>Document</th>
+              <th>Reasons</th>
+            </tr>
+          </thead>
+          <tbody>
+            {shown.map((x) => (
+              <tr key={x.document_id}>
+                <td>{x.name}</td>
+                <td className="small">{x.reasons.join('; ')}</td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      ) : (
+        <p className="small muted">No file left out matches.</p>
+      )}
     </>
   );
 }
@@ -208,27 +358,7 @@ function ExportDetail({ e, onGuide }: { e: ExportRecord; onGuide: () => void }):
         </ul>
       </div>
       <MasterLists s={s} />
-      {s.excluded.length ? (
-        <>
-          <h3>Left out of the file ({s.excluded.length})</h3>
-          <table className="table">
-            <thead>
-              <tr>
-                <th>Document</th>
-                <th>Reasons</th>
-              </tr>
-            </thead>
-            <tbody>
-              {s.excluded.map((x) => (
-                <tr key={x.document_id}>
-                  <td>{x.name}</td>
-                  <td className="small">{x.reasons.join('; ')}</td>
-                </tr>
-              ))}
-            </tbody>
-          </table>
-        </>
-      ) : null}
+      {s.excluded.length ? <LeftOutList list={s.excluded} /> : null}
       {s.warnings.length ? (
         <>
           <h3>Warnings ({s.warnings.length})</h3>
