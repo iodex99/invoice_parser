@@ -68,7 +68,7 @@ export function importSteps(e: ExportRecord, companyName: string): ImportStep[] 
       key: 'masters',
       title: `Make sure the ${n(total, 'master')} the file uses exist`,
       detail:
-        'They were not checked, because the company has no Tally masters file. Details lists them. Add the client’s Tally file to the company (Companies → Edit) to have them checked next time.',
+        'They were not checked, because the company has no Tally masters file. Details lists them. Add the client’s Tally file to the company (Companies, then the pencil) to have them checked next time.',
     });
   }
   steps.push({

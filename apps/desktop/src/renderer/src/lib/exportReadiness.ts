@@ -45,7 +45,7 @@ export function readiness(s: ExportSummary): ReadinessCheck[] {
           key: 'masters',
           label: 'Masters in Tally',
           state: 'info',
-          detail: `Not checked. Make sure the ${plural(total, 'master')} the file uses exist in Tally, or add the client's Tally file to the company (Companies → Edit) to have them checked.`,
+          detail: `Not checked. Make sure the ${plural(total, 'master')} the file uses exist in Tally, or add the client's Tally file to the company (Companies, then the pencil) to have them checked.`,
         }
       : missing
         ? {

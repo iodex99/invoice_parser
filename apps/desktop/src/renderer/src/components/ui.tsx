@@ -2,6 +2,7 @@ import type { DocumentStatus, FieldStatus, Method } from '@invoice-parser/shared
 import { useEffect, useId, useRef, useState, type ButtonHTMLAttributes, type ReactNode } from 'react';
 import { METHOD_LABEL, STATUS_LABEL } from '../lib/fields';
 import { createGate } from '../lib/gate';
+import { Icon, type IconName } from './Icon';
 
 type Variant = 'primary' | 'secondary' | 'danger' | 'ghost';
 
@@ -23,6 +24,37 @@ export function Button({
     >
       {busy ? <span className="spinner" aria-hidden /> : null}
       {children}
+    </button>
+  );
+}
+
+/** A row action shown as an icon only (Edit, Delete): its name is the tooltip and what screen readers say. */
+export function IconButton({
+  icon,
+  label,
+  danger,
+  busy,
+  disabled,
+  onClick,
+}: {
+  icon: IconName;
+  label: string;
+  danger?: boolean;
+  busy?: boolean;
+  disabled?: boolean;
+  onClick: () => void;
+}): ReactNode {
+  return (
+    <button
+      type="button"
+      className={`icon-btn row-icon${danger ? ' icon-btn-danger' : ''}`}
+      aria-label={label}
+      title={label}
+      disabled={disabled || busy}
+      aria-busy={busy || undefined}
+      onClick={onClick}
+    >
+      {busy ? <span className="spinner" aria-hidden /> : <Icon name={icon} size={16} />}
     </button>
   );
 }

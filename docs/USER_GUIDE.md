@@ -15,7 +15,7 @@ The same information is in the app under **Help & glossary**.
 
 **Who sees which company.** A Firm Admin sees every company. A User sees only the companies they are ticked
 for, with their batches, invoices, exports and dashboard figures; the others are not shown anywhere, not even in
-search. Tick them in *Users → New user* or *Edit…*, or on the company (*Companies → Edit → Who works on it*).
+search. Tick them in *Users → New user* or the pencil (Edit), or on the company (*Companies →* pencil *→ Who works on it*).
 Whoever adds a company sees it straight away. After upgrading, everyone keeps the companies they saw before.
 Taking someone off a company also lets go of any invoice they had open there and closes their phone QR code
 for it.
@@ -35,7 +35,7 @@ The **Dashboard** shows a getting-started checklist. Work through it top to bott
       *Choose Tally file…* and pick it. No file? Click *Skip*.
    3. *Ledger names:* names exactly as in the client's Tally. An empty box uses the standard name. Each group is
       folded with a count until opened. *Settings* holds stock items (inventory), bill-wise details and TDS.
-   Click *Create company*. Change anything later with *Edit*.
+   Click *Create company*. Change anything later with the pencil (Edit).
 
    **What the Tally file does.** It is read on this server only. It fills the PAN, the ledger names (sales and
    purchase, GST, round-off, voucher types, units, each party by GSTIN) and keeps the client's masters so every
@@ -48,7 +48,7 @@ The **Dashboard** shows a getting-started checklist. Work through it top to bott
    * party ledgers kept in a foreign currency: those bills are left out of the export; enter them in Tally;
    * reverse charge: a bill marked so is exported with *Applicable for Reverse Charge* set.
 
-   Read the file again (Companies → Edit → *Tally file*) after masters or rates change in Tally. If you only have
+   Read the file again (Companies → pencil → *Tally file*) after masters or rates change in Tally. If you only have
    the parts (Accounting, Inventory, Statutory, Payroll Masters), choose them together; they are read as one.
 2. **Ledger names without a Tally file:** in the *Ledger names* step, `{rate}` stands for the full GST rate and
    `{half}` for the CGST/SGST rate; the form shows what each pattern gives at 18%.
@@ -109,7 +109,7 @@ example “tally masters” or “phone”).
 **Getting around.** The back arrow at the top left (or **Alt + ←**, or the mouse's back button) returns to the
 previous screen; from an invoice it returns to the list you opened it from, with the same filter, search and
 sort. The Document queue can be narrowed to one batch with the *Batch* list. Rows have their own buttons:
-*Edit*, *Rename*, *Archive*, and for a Firm Admin *Delete…* (an invoice, a whole batch with its invoices, or a
+a pencil to edit or rename, *Archive*, and for a Firm Admin a bin to delete (an invoice, a whole batch with its invoices, or a
 company with all its data after typing its name; each with a reason kept in the audit log). Archiving a company
 hides it and keeps everything. Press **Ctrl + K** anywhere to search invoices (by number, party, GSTIN or amount), go to
 any screen or run a common action; the search runs on this server only. The sidebar shows how many documents

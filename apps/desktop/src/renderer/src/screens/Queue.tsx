@@ -8,8 +8,17 @@ import type {
 } from '@invoice-parser/shared-types';
 import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { del, errorMessage, get, post } from '../api';
-import { Icon } from '../components/Icon';
-import { Button, DOC_STATUS_LABEL, DocStatusBadge, Empty, ErrorBox, Loading, PageHeader, PromptDialog } from '../components/ui';
+import {
+  Button,
+  DOC_STATUS_LABEL,
+  DocStatusBadge,
+  Empty,
+  ErrorBox,
+  IconButton,
+  Loading,
+  PageHeader,
+  PromptDialog,
+} from '../components/ui';
 import { useInterval, useLoad } from '../hooks';
 import { formatCount, formatDate, formatINR } from '../lib/format';
 import { routeLabel } from '../lib/history';
@@ -398,20 +407,13 @@ export function QueueScreen({ route }: { route: Extract<Route, { name: 'queue' }
                   </td>
                   <td className="right nowrap sticky-end">
                     <span className="row-icons">
-                      {(() => {
-                        const verb = can('review') && !readOnly && EDITABLE.has(d.status) ? 'Edit' : 'Open';
-                        return (
-                          <button type="button" className="icon-btn" onClick={() => open(d.id)}
-                            aria-label={`${verb} ${d.original_name}`} title={verb}>
-                            <Icon name={verb === 'Edit' ? 'edit' : 'eye'} size={16} />
-                          </button>
-                        );
-                      })()}
+                      {can('review') && !readOnly && EDITABLE.has(d.status) ? (
+                        <IconButton icon="edit" label={`Edit ${d.original_name}`} onClick={() => open(d.id)} />
+                      ) : (
+                        <IconButton icon="eye" label={`Open ${d.original_name}`} onClick={() => open(d.id)} />
+                      )}
                       {canDelete && d.status !== 'processing' ? (
-                        <button type="button" className="icon-btn icon-btn-danger" onClick={() => setDeleting(d)}
-                          aria-label={`Delete ${d.original_name}`} title="Delete…">
-                          <Icon name="trash" size={16} />
-                        </button>
+                        <IconButton icon="trash" danger label={`Delete ${d.original_name}`} onClick={() => setDeleting(d)} />
                       ) : null}
                     </span>
                   </td>

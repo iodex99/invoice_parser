@@ -4,7 +4,7 @@ import { del, errorMessage, get, post, unwrap } from '../api';
 import { DateField } from '../components/DateField';
 import { Icon } from '../components/Icon';
 import { downloadedExports, ImportGuide, markDownloaded } from '../components/ImportGuide';
-import { Button, Empty, ErrorBox, Loading, PageHeader, PromptDialog } from '../components/ui';
+import { Button, Empty, ErrorBox, IconButton, Loading, PageHeader, PromptDialog } from '../components/ui';
 import { useLoad } from '../hooks';
 import { formatCount, formatDateTime, parseUserDate } from '../lib/format';
 import { masterLabel, orderedKinds, readiness, readinessHeadline, type CheckState } from '../lib/exportReadiness';
@@ -419,9 +419,7 @@ export function ExportsScreen(): ReactNode {
                         </Button>
                       ) : null}
                       {can('manage_settings') ? (
-                        <Button small variant="ghost" className="btn-danger-text" onClick={() => setDeleting(e)}>
-                          Delete…
-                        </Button>
+                        <IconButton icon="trash" danger label="Delete this export" onClick={() => setDeleting(e)} />
                       ) : null}
                     </span>
                   </td>

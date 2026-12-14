@@ -4201,12 +4201,6 @@ fieldset.wizard-body {
 .row-actions .btn {
   margin-right: 0;
 }
-.btn-ghost.btn-danger-text {
-  color: var(--err-text);
-}
-.btn-ghost.btn-danger-text:hover:not(:disabled) {
-  background: var(--err-soft);
-}
 .queue-tools {
   flex-wrap: wrap;
 }
@@ -4443,4 +4437,23 @@ fieldset.wizard-body {
 }
 .table tbody tr:hover .sticky-end {
   background: var(--surface-2);
+}
+.row-icon {
+  width: 30px;
+  height: 30px;
+  border-radius: 8px;
+  color: var(--muted);
+}
+.row-icon:disabled {
+  opacity: 0.4;
+  cursor: default;
+  background: none;
+}
+.row-icon .spinner {
+  width: 14px;
+  height: 14px;
+}
+.review-actions .row-icon {
+  border: 1px solid var(--err-line);
+  color: var(--err-text);
 }

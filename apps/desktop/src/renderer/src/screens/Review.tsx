@@ -16,6 +16,7 @@ import {
   DocStatusBadge,
   ErrorBox,
   FieldStatusBadge,
+  IconButton,
   Kbd,
   Loading,
   MethodTag,
@@ -841,9 +842,7 @@ export function ReviewScreen({ docId, queue }: { docId: string; queue: string[] 
             </Button>
           ) : null}
           {can('manage_settings') && doc.status !== 'processing' ? (
-            <Button small variant="danger" onClick={() => setDialog('delete')}>
-              Delete…
-            </Button>
+            <IconButton icon="trash" danger label="Delete this document" onClick={() => setDialog('delete')} />
           ) : null}
           <Button small variant="ghost" onClick={() => setDialog('help')} aria-label="Keyboard shortcuts" title="Keyboard shortcuts (?)">
             ?

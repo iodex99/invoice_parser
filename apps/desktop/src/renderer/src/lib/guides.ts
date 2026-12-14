@@ -33,7 +33,7 @@ export const GUIDES: Guide[] = [
       'In the client’s TallyPrime, export Masters → All Masters as JSON. Click Choose Tally file… and pick it. No file? Click Skip.',
       'Check the ledger names, then click Create company.',
     ],
-    tip: 'Empty ledger names use the standard names. Change anything later with Edit.',
+    tip: 'Empty ledger names use the standard names. Change anything later with the pencil (Edit).',
     go: { screen: 'companies', label: 'Open Companies' },
     keywords:
       'tally masters json all masters accounting inventory statutory payroll ledger gstin new company client setup import tds sac reverse charge export currency file',
@@ -125,9 +125,9 @@ export const GUIDES: Guide[] = [
     summary: 'Firm Admin only. Each deletion is kept in the audit log.',
     perm: 'manage_settings',
     steps: [
-      'A batch: Batches & upload, then Delete… on its row. Its invoices go with it.',
-      'A company: Companies, then Delete… on its row, and type its name.',
-      'One invoice: Delete… on its row in the Document queue.',
+      'A batch: Batches & upload, then the bin on its row. Its invoices go with it.',
+      'A company: Companies, then the bin on its row, and type its name.',
+      'One invoice: the bin on its row in the Document queue.',
       'Give a reason. It is kept in the audit log.',
     ],
     tip: 'To hide a company but keep its data, click Archive instead.',
@@ -176,7 +176,7 @@ export const GUIDES: Guide[] = [
     summary: 'Choose who sees a company; they share its invoices without clashing.',
     perm: 'manage_users',
     steps: [
-      'Open Companies, click Edit on the company and open Who works on it.',
+      'Open Companies, click the pencil on the company and open Who works on it.',
       'Tick each person who works on it, then click Save changes.',
       'In review, Next opens an invoice nobody else has open, so two people never check the same one.',
     ],

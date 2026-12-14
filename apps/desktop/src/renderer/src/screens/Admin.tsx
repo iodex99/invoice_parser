@@ -5,6 +5,7 @@ import {
   Button,
   Empty,
   ErrorBox,
+  IconButton,
   Loading,
   Modal,
   Notice,
@@ -340,9 +341,6 @@ export function UsersScreen(): ReactNode {
                 </td>
                 <td>{formatDateTime(u.last_login_at)}</td>
                 <td className="right nowrap">
-                  <Button small disabled={readOnly} onClick={() => setEditing(u)}>
-                    Edit…
-                  </Button>
                   <Button small disabled={readOnly} onClick={() => setResetFor(u)}>
                     Reset password…
                   </Button>
@@ -351,11 +349,13 @@ export function UsersScreen(): ReactNode {
                       Reset two-step…
                     </Button>
                   ) : null}
-                  {u.id !== me.id ? (
-                    <Button small variant="danger" disabled={readOnly} onClick={() => setDeleting(u)}>
-                      Delete…
-                    </Button>
-                  ) : null}
+                  <span className="row-icons">
+                    <IconButton icon="edit" label={`Edit ${u.username}`} disabled={readOnly} onClick={() => setEditing(u)} />
+                    {u.id !== me.id ? (
+                      <IconButton icon="trash" danger label={`Delete ${u.username}`} disabled={readOnly}
+                        onClick={() => setDeleting(u)} />
+                    ) : null}
+                  </span>
                 </td>
               </tr>
             ))}

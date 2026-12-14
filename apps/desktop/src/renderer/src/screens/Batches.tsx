@@ -2,8 +2,18 @@ import type { Batch, DocumentStatus } from '@invoice-parser/shared-types';
 import { useEffect, useState, type DragEvent, type FormEvent, type ReactNode } from 'react';
 import { del, errorMessage, get, patch, post, unwrap } from '../api';
 import { PhoneCaptureDialog } from '../components/PhoneCapture';
-import { Icon } from '../components/Icon';
-import { Button, DOC_STATUS_LABEL, Empty, ErrorBox, Loading, Notice, PageHeader, PromptDialog, TextField } from '../components/ui';
+import {
+  Button,
+  DOC_STATUS_LABEL,
+  Empty,
+  ErrorBox,
+  IconButton,
+  Loading,
+  Notice,
+  PageHeader,
+  PromptDialog,
+  TextField,
+} from '../components/ui';
 import { useInterval, useLoad } from '../hooks';
 import { formatCount, formatDateTime } from '../lib/format';
 import { useSession } from '../state/session';
@@ -390,18 +400,20 @@ export function BatchesScreen(): ReactNode {
                   <Button small variant="ghost" onClick={() => navigate({ name: 'queue', batchId: b.id })}>
                     Documents
                   </Button>
-                  {canUpload ? (
-                    <Button small variant="ghost" disabled={!!busy} onClick={() => setRenaming(b)} aria-label={`Rename ${b.name}`}>
-                      <Icon name="edit" size={14} /> Rename
-                    </Button>
-                  ) : null}
-                  {can('manage_settings') ? (
-                    <Button small variant="ghost" className="btn-danger-text" disabled={!!busy || isBatchBusy(b)}
-                      title={isBatchBusy(b) ? 'Wait until its invoices have been read' : 'Delete the batch and its invoices'}
-                      onClick={() => setDeleting(b)}>
-                      Delete…
-                    </Button>
-                  ) : null}
+                  <span className="row-icons">
+                    {canUpload ? (
+                      <IconButton icon="edit" label={`Rename ${b.name}`} disabled={!!busy} onClick={() => setRenaming(b)} />
+                    ) : null}
+                    {can('manage_settings') ? (
+                      <IconButton
+                        icon="trash"
+                        danger
+                        label={isBatchBusy(b) ? 'Delete (wait until its invoices have been read)' : `Delete ${b.name}`}
+                        disabled={!!busy || isBatchBusy(b)}
+                        onClick={() => setDeleting(b)}
+                      />
+                    ) : null}
+                  </span>
                 </td>
               </tr>
             ))}

@@ -4,8 +4,18 @@ import { ApiError, del, errorMessage, get, patch, post, unwrap } from '../api';
 import { LedgerMappingEditor, parseLedgerJson } from '../components/LedgerMappingEditor';
 import { PickList } from '../components/PickList';
 import { Stepper } from '../components/Stepper';
-import { Icon } from '../components/Icon';
-import { Button, Empty, ErrorBox, Loading, Modal, Notice, PageHeader, SelectField, TextField } from '../components/ui';
+import {
+  Button,
+  Empty,
+  ErrorBox,
+  IconButton,
+  Loading,
+  Modal,
+  Notice,
+  PageHeader,
+  SelectField,
+  TextField,
+} from '../components/ui';
 import { useLoad } from '../hooks';
 import { peopleSummary, type Named } from '../lib/access';
 import { companySteps, gstinProblem, ledgerCount, progressOf, type StepKey } from '../lib/companySteps';
@@ -746,15 +756,6 @@ export function CompaniesScreen(): ReactNode {
                 {isAdmin ? <td className="access-cell">{peopleSummary(c.people, staff)}</td> : null}
                 <td className="right nowrap">
                   <span className="row-actions">
-                    <Button small onClick={() => navigate({ name: 'companies', edit: c.id })}>
-                      {canEdit ? (
-                        <>
-                          <Icon name="edit" size={14} /> Edit
-                        </>
-                      ) : (
-                        'View'
-                      )}
-                    </Button>
                     {canEdit ? (
                       <Button
                         small
@@ -766,10 +767,13 @@ export function CompaniesScreen(): ReactNode {
                         {c.archived ? 'Restore' : 'Archive'}
                       </Button>
                     ) : null}
+                    <IconButton
+                      icon={canEdit ? 'edit' : 'eye'}
+                      label={`${canEdit ? 'Edit' : 'View'} ${c.name}`}
+                      onClick={() => navigate({ name: 'companies', edit: c.id })}
+                    />
                     {can('manage_settings') ? (
-                      <Button small variant="ghost" className="btn-danger-text" onClick={() => setDeleting(c)}>
-                        Delete…
-                      </Button>
+                      <IconButton icon="trash" danger label={`Delete ${c.name}`} onClick={() => setDeleting(c)} />
                     ) : null}
                   </span>
                 </td>
