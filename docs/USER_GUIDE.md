@@ -69,6 +69,11 @@ The **Dashboard** shows a getting-started checklist. Work through it top to bott
 
    **Someone leaving or on leave:** turn their *Active* switch off in the user list. They are signed out at once and
    cannot sign in; their work and companies stay. Turn it on again to let them back. You cannot switch yourself off.
+
+   **Finding someone:** search by name or username, filter by role or company (*Company* shows everyone who sees
+   it, Firm Admins included; *No companies yet* shows who still needs one), and use the chips for *Active*,
+   *Switched off*, *Two-step on*, *Two-step not set up* or *Must change password*. Sort from the *Sort* list or by
+   clicking the *User*, *Role*, *Status* or *Last sign-in* headings (click again to reverse).
 4. **Turn on two-step sign-in** for your account (click your name, top right).
 5. **Take a backup** (Backups → Back up now). Automatic backups also run every 24 hours. Copy the backup folder
    to encrypted media off the server.

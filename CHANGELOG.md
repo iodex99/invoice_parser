@@ -180,6 +180,10 @@ All notable changes. Versions follow semantic versioning. Dates are IST.
   app and shown once with *Copy all*. Each person created is audited.
 - **Companies are chosen from a dropdown** with a find box, *Choose all* and removable chips, in New user and Edit
   user.
+- **User list filters and sorting:** search by name or username; Role and Company filters (a company shows
+  everyone who sees it; *No companies yet* finds people still to be given one); status chips with counts (Active,
+  Switched off, Two-step on, Two-step not set up, Must change password); sort by name, username, last sign-in, role
+  or status from a list or by clicking the column headings.
 - **Active switch** on each row of the user list; switching someone off asks first and signs them out at once. The
   service now refuses to switch off your own account.
 

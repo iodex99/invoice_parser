@@ -1,5 +1,5 @@
 import type { Company, Role, TotpSetup, User } from '@invoice-parser/shared-types';
-import { useState, type FormEvent, type ReactNode } from 'react';
+import { useMemo, useState, type FormEvent, type ReactNode } from 'react';
 import { del, errorMessage, get, patch, post } from '../api';
 import {
   Button,
@@ -19,6 +19,23 @@ import { Icon } from '../components/Icon';
 import { useLoad } from '../hooks';
 import { companiesSummary, type Named } from '../lib/access';
 import { formatDateTime } from '../lib/format';
+import {
+  DEFAULT_FILTER,
+  NO_COMPANY,
+  SORTS,
+  STATUS_FILTERS,
+  ariaSort,
+  filterUsers,
+  isFiltered,
+  sortFrom,
+  sortValue,
+  statusCounts,
+  toggleSort,
+  type RoleFilter,
+  type SortColumn,
+  type UserFilter,
+  type UserSort,
+} from '../lib/userList';
 import { useSession } from '../state/session';
 import { AuthLayout, ChangePasswordForm } from './Auth';
 import { BulkUsers } from './BulkUsers';
@@ -203,6 +220,135 @@ function NewUserForm({ companies, onCreated }: { companies: Named[]; onCreated: 
   );
 }
 
+function SortHeading({
+  label,
+  by,
+  sort,
+  onSort,
+}: {
+  label: string;
+  by: SortColumn;
+  sort: UserSort;
+  onSort: (by: SortColumn) => void;
+}): ReactNode {
+  const state = ariaSort(sort, by);
+  return (
+    <th aria-sort={state}>
+      <button type="button" className="th-sort" onClick={() => onSort(by)} title={`Sort by ${label.toLowerCase()}`}>
+        {label}
+        <span className="th-sort-arrow" aria-hidden>
+          {state === 'ascending' ? '↑' : state === 'descending' ? '↓' : '↕'}
+        </span>
+      </button>
+    </th>
+  );
+}
+
+/** Search, role, company and sort, with status chips that count within the other filters. */
+function UserFilters({
+  filter,
+  onChange,
+  users,
+  companies,
+  shown,
+}: {
+  filter: UserFilter;
+  onChange: (f: UserFilter) => void;
+  users: User[];
+  companies: Named[];
+  shown: number;
+}): ReactNode {
+  const counts = statusCounts(users, filter);
+  const set = (part: Partial<UserFilter>): void => onChange({ ...filter, ...part });
+  return (
+    <>
+      <div className="queue-tools user-tools">
+        <div className="search">
+          <label htmlFor="user-search" className="sr-only">
+            Search people
+          </label>
+          <input
+            id="user-search"
+            className="input"
+            type="search"
+            placeholder="Search name or username"
+            value={filter.q}
+            maxLength={100}
+            onChange={(e) => set({ q: e.target.value })}
+            onKeyDown={(e) => {
+              if (e.key === 'Escape') set({ q: '' });
+            }}
+          />
+        </div>
+        <label className="sort">
+          <span className="muted small">Role</span>
+          <select className="input" value={filter.role} onChange={(e) => set({ role: e.target.value as RoleFilter })}>
+            <option value="all">All roles</option>
+            <option value="user">User</option>
+            <option value="firm_admin">Firm Admin</option>
+          </select>
+        </label>
+        <label className="sort">
+          <span className="muted small">Company</span>
+          <select
+            className="input"
+            value={filter.company}
+            onChange={(e) => set({ company: e.target.value })}
+            title="Who sees the company: the people ticked for it and every Firm Admin"
+          >
+            <option value="">All companies</option>
+            {companies.map((c) => (
+              <option key={c.id} value={c.id}>
+                {c.name}
+              </option>
+            ))}
+            <option value={NO_COMPANY}>No companies yet</option>
+          </select>
+        </label>
+        <label className="sort">
+          <span className="muted small">Sort</span>
+          <select className="input" value={sortValue(filter.sort)} onChange={(e) => set({ sort: sortFrom(e.target.value) })}>
+            {SORTS.find((o) => o.value === sortValue(filter.sort)) ? null : (
+              <option value={sortValue(filter.sort)}>Column order</option>
+            )}
+            {SORTS.map((o) => (
+              <option key={o.value} value={o.value}>
+                {o.label}
+              </option>
+            ))}
+          </select>
+        </label>
+      </div>
+      <div className="chips user-chips" role="group" aria-label="Filter by status">
+        {STATUS_FILTERS.map((s) => {
+          const on = filter.status === s.value;
+          return (
+            <button
+              key={s.value}
+              type="button"
+              className={`chip${on ? ' chip-on' : ''}`}
+              aria-pressed={on}
+              onClick={() => set({ status: s.value })}
+            >
+              {s.label}
+              <span className="chip-n">{counts[s.value]}</span>
+            </button>
+          );
+        })}
+        {isFiltered(filter) ? (
+          <span className="user-shown muted small" role="status">
+            Showing {shown} of {users.length}
+            {' · '}
+            <button type="button" className="link" onClick={() => onChange({ ...DEFAULT_FILTER, sort: filter.sort })}>
+              Clear filters
+            </button>
+          </span>
+        ) : null}
+      </div>
+    </>
+  );
+}
+
 export function UsersScreen(): ReactNode {
   const { user: me, setUser, readOnly, notify } = useSession();
   const list = useLoad(() => get<User[]>('/api/users'), []);
@@ -238,6 +384,9 @@ export function UsersScreen(): ReactNode {
   const [deleting, setDeleting] = useState<User | null>(null);
   const [showNew, setShowNew] = useState(false);
   const [showBulk, setShowBulk] = useState(false);
+  const [filter, setFilter] = useState<UserFilter>(DEFAULT_FILTER);
+  const shown = useMemo(() => filterUsers(list.data ?? [], filter), [list.data, filter]);
+  const sortBy = (by: SortColumn): void => setFilter((f) => ({ ...f, sort: toggleSort(f.sort, by) }));
   const [switching, setSwitching] = useState<string | null>(null);
   const [switchingOff, setSwitchingOff] = useState<User | null>(null);
 
@@ -358,20 +507,31 @@ export function UsersScreen(): ReactNode {
       {list.loading && !list.data ? <Loading /> : null}
       {list.data?.length === 0 ? <Empty>No users.</Empty> : null}
       {list.data?.length ? (
+        <UserFilters filter={filter} onChange={setFilter} users={list.data} companies={companies} shown={shown.length} />
+      ) : null}
+      {list.data?.length && !shown.length ? (
+        <Empty>
+          No one matches these filters.{' '}
+          <button type="button" className="link" onClick={() => setFilter({ ...DEFAULT_FILTER, sort: filter.sort })}>
+            Clear filters
+          </button>
+        </Empty>
+      ) : null}
+      {shown.length ? (
         <table className="table">
           <thead>
             <tr>
-              <th>User</th>
-              <th>Role</th>
+              <SortHeading label="User" by="name" sort={filter.sort} onSort={sortBy} />
+              <SortHeading label="Role" by="role" sort={filter.sort} onSort={sortBy} />
               <th>Companies</th>
-              <th>Status</th>
+              <SortHeading label="Status" by="status" sort={filter.sort} onSort={sortBy} />
               <th>Two-step</th>
-              <th>Last sign-in</th>
+              <SortHeading label="Last sign-in" by="last" sort={filter.sort} onSort={sortBy} />
               <th className="right">Actions</th>
             </tr>
           </thead>
           <tbody>
-            {list.data.map((u) => (
+            {shown.map((u) => (
               <tr key={u.id} className={u.active ? undefined : 'row-muted'}>
                 <td>
                   {u.display_name} <span className="muted mono small">{u.username}</span>

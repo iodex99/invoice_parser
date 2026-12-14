@@ -4729,3 +4729,44 @@ fieldset.wizard-body {
   gap: 8px;
   margin-top: 14px;
 }
+
+/* user list: filters and sortable headings */
+.user-tools {
+  flex-wrap: wrap;
+}
+.user-chips {
+  align-items: center;
+}
+.user-shown {
+  margin-left: auto;
+}
+.th-sort {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 0;
+  border: 0;
+  background: none;
+  font: inherit;
+  color: inherit;
+  letter-spacing: inherit;
+  text-transform: inherit;
+  cursor: pointer;
+}
+.th-sort:hover {
+  color: var(--ink);
+}
+.th-sort:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+  border-radius: 4px;
+}
+.th-sort-arrow {
+  font-size: 11px;
+  opacity: 0.45;
+}
+th[aria-sort='ascending'] .th-sort-arrow,
+th[aria-sort='descending'] .th-sort-arrow {
+  opacity: 1;
+  color: var(--accent);
+}
