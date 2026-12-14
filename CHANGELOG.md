@@ -184,6 +184,11 @@ All notable changes. Versions follow semantic versioning. Dates are IST.
   everyone who sees it; *No companies yet* finds people still to be given one); status chips with counts (Active,
   Switched off, Two-step on, Two-step not set up, Must change password); sort by name, username, last sign-in, role
   or status from a list or by clicking the column headings.
+- **Audit log filters and order:** search (every word, in the person, action, record id or details), Area,
+  Person and When (today, last 7 or 30 days, or chosen dates as Indian days), newest or oldest first. The service
+  does the filtering over the whole log: `GET /api/audit` takes `user`, `q`, `date_from`, `date_to`,
+  `order=newest|oldest` and `after_id` (for paging oldest first), and `GET /api/audit/people` lists the usernames
+  in the log. The "action code starts with" box is replaced by the search.
 - **Export list filters and sorting:** search for a file left out or a ledger or party the export uses; Created
   filter (today in India, last 7 or 30 days); chips with counts for exports ready to import, with something to
   look at, with invoices left out, or not downloaded on this computer; sort by date, invoices exported or invoices

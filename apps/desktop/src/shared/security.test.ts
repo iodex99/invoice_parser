@@ -55,6 +55,7 @@ describe('route allowlist', () => {
     ['DELETE', `/api/exports/${ID}`],
     ['DELETE', `/api/users/${ID}`],
     ['POST', '/api/users/bulk'],
+    ['GET', '/api/audit/people'],
     ['GET', `/api/companies/${ID}/rules`],
     ['POST', `/api/rules/${ID}/deactivate`],
   ])('allows %s %s', (m, p) => expect(isAllowedRoute(m, p)).toBe(true));

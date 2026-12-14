@@ -192,3 +192,7 @@ by a reviewer; the original reading is kept).
   (`IP_RETENTION_DAYS` on the server; see *Privacy & security* in the app).
 - The *Audit log* shows every sign-in, change, decision and export; *Verify chain* checks that no entry was
   altered or removed.
+  Search it for a name, reason, action or id (every word must appear); narrow it by *Area* (sign-ins, documents,
+  uploads, exports…), *Person* (everyone who appears in the log, past accounts too) and *When* (today, the last 7
+  or 30 days, or chosen dates, as Indian days); and choose *Newest first* or *Oldest first* (or click *When*). The
+  filters search the whole log, not only the entries on screen; *Load older entries* continues the same search.

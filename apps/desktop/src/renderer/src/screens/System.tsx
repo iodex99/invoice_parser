@@ -7,10 +7,21 @@ import type {
   Privacy,
   UpdatesInfo,
 } from '@invoice-parser/shared-types';
-import { useId, useState, type FormEvent, type ReactNode } from 'react';
+import { useEffect, useId, useMemo, useRef, useState, type FormEvent, type ReactNode } from 'react';
 import { errorMessage, get, post } from '../api';
-import { Button, Empty, ErrorBox, Loading, Notice, PageHeader, SelectField, TextField } from '../components/ui';
+import { DateField } from '../components/DateField';
+import { Button, Empty, ErrorBox, Loading, Notice, PageHeader, SortHeading, TextField } from '../components/ui';
 import { ACTION_GROUPS, actionLabel, describeDetails } from '../lib/audit';
+import {
+  AUDIT_ORDERS,
+  AUDIT_PERIODS,
+  DEFAULT_AUDIT_FILTER,
+  auditQuery,
+  isAuditFiltered,
+  type AuditFilter,
+  type AuditOrder,
+  type AuditPeriod,
+} from '../lib/auditFilter';
 import { useLoad } from '../hooks';
 import { formatBytes, formatDate, formatDateTime } from '../lib/format';
 import { useSession } from '../state/session';
@@ -18,35 +29,143 @@ import { useSession } from '../state/session';
 // ------------------------------------------------------------------------------------------ audit
 const AUDIT_PAGE = 100;
 
+/** Search, area, person, period and order. The service filters the whole log, not only the entries shown. */
+function AuditFilters({
+  filter,
+  onChange,
+  people,
+  dateError,
+}: {
+  filter: AuditFilter;
+  onChange: (f: AuditFilter) => void;
+  people: string[];
+  dateError: string | null;
+}): ReactNode {
+  const set = (part: Partial<AuditFilter>): void => onChange({ ...filter, ...part });
+  return (
+    <>
+      <div className="queue-tools user-tools">
+        <div className="search">
+          <label htmlFor="audit-search" className="sr-only">
+            Search the audit log
+          </label>
+          <input
+            id="audit-search"
+            className="input"
+            type="search"
+            placeholder="Search names, reasons, actions or ids"
+            value={filter.q}
+            maxLength={100}
+            onChange={(e) => set({ q: e.target.value })}
+            onKeyDown={(e) => {
+              if (e.key === 'Escape') set({ q: '' });
+            }}
+          />
+        </div>
+        <label className="sort">
+          <span className="muted small">Area</span>
+          <select className="input" value={filter.area} onChange={(e) => set({ area: e.target.value })}>
+            {ACTION_GROUPS.map((g) => (
+              <option key={g.prefix} value={g.prefix}>
+                {g.label}
+              </option>
+            ))}
+          </select>
+        </label>
+        <label className="sort">
+          <span className="muted small">Person</span>
+          <select className="input" value={filter.user} onChange={(e) => set({ user: e.target.value })}>
+            <option value="">Anyone</option>
+            {people.map((u) => (
+              <option key={u} value={u}>
+                {u}
+              </option>
+            ))}
+          </select>
+        </label>
+        <label className="sort">
+          <span className="muted small">When</span>
+          <select className="input" value={filter.period} onChange={(e) => set({ period: e.target.value as AuditPeriod })}>
+            {AUDIT_PERIODS.map((o) => (
+              <option key={o.value} value={o.value}>
+                {o.label}
+              </option>
+            ))}
+          </select>
+        </label>
+        <label className="sort">
+          <span className="muted small">Sort</span>
+          <select className="input" value={filter.order} onChange={(e) => set({ order: e.target.value as AuditOrder })}>
+            {AUDIT_ORDERS.map((o) => (
+              <option key={o.value} value={o.value}>
+                {o.label}
+              </option>
+            ))}
+          </select>
+        </label>
+      </div>
+      {filter.period === 'dates' ? (
+        <div className="row gap end wrap audit-dates">
+          <DateField label="From" value={filter.from} onChange={(v) => set({ from: v })} />
+          <DateField label="To" value={filter.to} onChange={(v) => set({ to: v })} />
+        </div>
+      ) : null}
+      <ErrorBox message={dateError} />
+      {isAuditFiltered(filter) ? (
+        <p className="small muted" role="status">
+          Showing entries that match these filters ·{' '}
+          <button type="button" className="link" onClick={() => onChange({ ...DEFAULT_AUDIT_FILTER, order: filter.order })}>
+            Clear filters
+          </button>
+        </p>
+      ) : null}
+    </>
+  );
+}
+
 export function AuditScreen(): ReactNode {
   const [rows, setRows] = useState<AuditEntry[]>([]);
-  const [action, setAction] = useState('');
-  const [applied, setApplied] = useState('');
+  const [filter, setFilter] = useState<AuditFilter>(DEFAULT_AUDIT_FILTER);
+  // typing waits a moment before asking the service; the other filters apply at once
+  const [q, setQ] = useState('');
+  useEffect(() => {
+    const t = window.setTimeout(() => setQ(filter.q), 300);
+    return () => window.clearTimeout(t);
+  }, [filter.q]);
+  const asked = useMemo(() => auditQuery({ ...filter, q }), [filter, q]);
+  const query = 'query' in asked ? asked.query : null;
+  const key = JSON.stringify(query);
   const [more, setMore] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [loading, setLoading] = useState(false);
   const [verify, setVerify] = useState<AuditVerify | null>(null);
   const [verifying, setVerifying] = useState(false);
+  const people = useLoad(() => get<string[]>('/api/audit/people'), []);
+  const latest = useRef(0);
 
-  const load = async (before: number | null, filter: string): Promise<void> => {
+  const load = async (cursor: number | null): Promise<void> => {
+    if (!query) return;
+    const ask = ++latest.current;
     setLoading(true);
     setError(null);
     try {
       const page = await get<AuditEntry[]>('/api/audit', {
         limit: AUDIT_PAGE,
-        ...(before ? { before_id: before } : {}),
-        ...(filter ? { action: filter } : {}),
+        ...query,
+        ...(cursor ? (query.order === 'oldest' ? { after_id: cursor } : { before_id: cursor }) : {}),
       });
-      setRows((r) => (before ? [...r, ...page] : page));
+      if (ask !== latest.current) return; // a newer filter has been asked for since
+      setRows((r) => (cursor ? [...r, ...page] : page));
       setMore(page.length === AUDIT_PAGE);
     } catch (e) {
-      setError(errorMessage(e));
+      if (ask === latest.current) setError(errorMessage(e));
     } finally {
-      setLoading(false);
+      if (ask === latest.current) setLoading(false);
     }
   };
 
-  useLoad(() => load(null, applied), [applied]);
+  // ``key`` stands for the query: a new filter starts again from the first page
+  useEffect(() => void load(null), [key]);
 
   const runVerify = async (): Promise<void> => {
     setVerifying(true);
@@ -59,6 +178,7 @@ export function AuditScreen(): ReactNode {
     }
   };
 
+  const oldest = filter.order === 'oldest';
   return (
     <div>
       <PageHeader
@@ -80,37 +200,36 @@ export function AuditScreen(): ReactNode {
           </Notice>
         )
       ) : null}
-      <div className="row gap end">
-        <SelectField
-          label="Show"
-          value={ACTION_GROUPS.some((g) => g.prefix === applied) ? applied : ''}
-          onChange={(v) => {
-            setAction(v);
-            setApplied(v);
-          }}
-          options={ACTION_GROUPS.map((g) => ({ value: g.prefix, label: g.label }))}
-        />
-        <form
-          className="row gap end"
-          onSubmit={(e) => {
-            e.preventDefault();
-            setApplied(action.trim());
-          }}
-        >
-          <TextField label="Or action code starts with" value={action} onChange={setAction} placeholder="e.g. document.approved"
-            maxLength={64} />
-          <Button type="submit">Filter</Button>
-        </form>
-      </div>
+      <AuditFilters
+        filter={filter}
+        onChange={setFilter}
+        people={people.data ?? []}
+        dateError={'error' in asked ? asked.error : null}
+      />
       <ErrorBox message={error} />
       {rows.length === 0 && loading ? <Loading /> : null}
-      {rows.length === 0 && !loading ? <Empty>No entries.</Empty> : null}
+      {rows.length === 0 && !loading && query ? (
+        isAuditFiltered(filter) ? (
+          <Empty>
+            No entries match these filters.{' '}
+            <button type="button" className="link" onClick={() => setFilter({ ...DEFAULT_AUDIT_FILTER, order: filter.order })}>
+              Clear filters
+            </button>
+          </Empty>
+        ) : (
+          <Empty>No entries.</Empty>
+        )
+      ) : null}
       {rows.length ? (
         <table className="table">
           <thead>
             <tr>
               <th>#</th>
-              <th>When</th>
+              <SortHeading
+                label="When"
+                state={oldest ? 'ascending' : 'descending'}
+                onSort={() => setFilter((f) => ({ ...f, order: oldest ? 'newest' : 'oldest' }))}
+              />
               <th>User</th>
               <th>Action</th>
               <th>Entity</th>
@@ -136,8 +255,8 @@ export function AuditScreen(): ReactNode {
         </table>
       ) : null}
       {more && rows.length ? (
-        <Button busy={loading} onClick={() => void load(rows[rows.length - 1]!.id, applied)}>
-          Load older entries
+        <Button busy={loading} onClick={() => void load(rows[rows.length - 1]!.id)}>
+          {oldest ? 'Load later entries' : 'Load older entries'}
         </Button>
       ) : null}
     </div>

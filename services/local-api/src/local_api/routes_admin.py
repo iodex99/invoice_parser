@@ -2,16 +2,17 @@
 
 from __future__ import annotations
 
-from datetime import timedelta
+from datetime import UTC, date, datetime, time, timedelta
 from pathlib import Path
 from typing import Annotated, Any, Literal
+from zoneinfo import ZoneInfo
 
 from fastapi import APIRouter, File, Query, UploadFile, status
 from fastapi.responses import Response
 from invoice_engine import gstin as gstin_mod
 from invoice_engine.classify import VoucherCategory
 from pydantic import Field, ValidationError
-from sqlalchemy import func, select, update
+from sqlalchemy import String, cast, func, or_, select, update
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session as DbSession
 from sqlalchemy.orm.exc import StaleDataError
@@ -681,22 +682,57 @@ def read_tally_masters(
 
 
 # ------------------------------------------------------------------------------------------ audit
+IST = ZoneInfo("Asia/Kolkata")
+
+
+def _ist_day_start(d: date) -> datetime:
+    """The start of an Indian day as the naive-UTC time the audit log stores."""
+    return datetime.combine(d, time.min, IST).astimezone(UTC).replace(tzinfo=None)
+
+
 @router.get("/audit")
 def list_audit(
     p: CanViewAudit,
     db: DbDep,
     limit: int = Query(100, ge=1, le=1000),
     before_id: int | None = Query(None, ge=0, le=2**31 - 1),  # audit ids are 32-bit integers
+    after_id: int | None = Query(None, ge=0, le=2**31 - 1),
     action: str | None = Query(None, max_length=64),
     entity_id: str | None = Query(None, max_length=64),
+    user: str | None = Query(None, max_length=64),
+    q: str | None = Query(None, max_length=100),
+    date_from: date | None = None,
+    date_to: date | None = None,
+    order: Literal["newest", "oldest"] = "newest",
 ) -> list[dict[str, Any]]:
-    q = select(AuditLog).order_by(AuditLog.id.desc()).limit(limit)
+    """Newest first, paged with ``before_id``; or oldest first, paged with ``after_id``. Dates are Indian days."""
+    if date_from and date_to and date_from > date_to:
+        raise api_error(422, "invalid_request", "The from date is after the to date.")
+    newest = order == "newest"
+    q_ = select(AuditLog).order_by(AuditLog.id.desc() if newest else AuditLog.id.asc()).limit(limit)
     if before_id:
-        q = q.where(AuditLog.id < before_id)
+        q_ = q_.where(AuditLog.id < before_id)
+    if after_id:
+        q_ = q_.where(AuditLog.id > after_id)
     if action:  # a prefix, matched literally ("%" and "_" are not wildcards)
-        q = q.where(AuditLog.action.startswith(action, autoescape=True))
+        q_ = q_.where(AuditLog.action.startswith(action, autoescape=True))
     if entity_id:
-        q = q.where(AuditLog.entity_id == entity_id)
+        q_ = q_.where(AuditLog.entity_id == entity_id)
+    if user:
+        q_ = q_.where(AuditLog.username == user)
+    if date_from:
+        q_ = q_.where(AuditLog.ts >= _ist_day_start(date_from))
+    if date_to:
+        q_ = q_.where(AuditLog.ts < _ist_day_start(date_to + timedelta(days=1)))
+    for word in (q or "").lower().split()[:8]:  # every word, anywhere: who, what, which record or the details
+        q_ = q_.where(
+            or_(
+                *(
+                    func.lower(col).contains(word, autoescape=True)
+                    for col in (AuditLog.username, AuditLog.action, AuditLog.entity_id, cast(AuditLog.details, String))
+                )
+            )
+        )
     return [
         {
             "id": r.id,
@@ -707,8 +743,21 @@ def list_audit(
             "entity_id": r.entity_id,
             "details": r.details,
         }
-        for r in db.execute(q).scalars()
+        for r in db.execute(q_).scalars()
     ]
+
+
+@router.get("/audit/people")
+def audit_people(p: CanViewAudit, db: DbDep) -> list[str]:
+    """Everyone who appears in the audit log, for its filter: past accounts too, by the name recorded."""
+    q = (
+        select(AuditLog.username)
+        .where(AuditLog.username.is_not(None))
+        .distinct()
+        .order_by(AuditLog.username)
+        .limit(500)
+    )
+    return [u for u in db.execute(q).scalars() if u]
 
 
 @router.get("/audit/verify")

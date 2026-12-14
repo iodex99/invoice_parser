@@ -72,6 +72,7 @@ export const ROUTES: readonly Rule[] = [
   rule('GET', '/api/dashboard'),
   rule('GET', '/api/audit'),
   rule('GET', '/api/audit/verify'),
+  rule('GET', '/api/audit/people'),
   rule('GET', '/api/backups'),
   rule('POST', '/api/backups'),
   rule('GET', '/api/privacy'),

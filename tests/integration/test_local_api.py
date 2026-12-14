@@ -7,7 +7,7 @@ import hashlib
 import io
 import json
 from collections.abc import Iterator
-from datetime import UTC, datetime
+from datetime import UTC, date, datetime
 from decimal import Decimal
 from pathlib import Path
 from types import ModuleType
@@ -1520,3 +1520,45 @@ def test_switching_people_on_and_off(client: TestClient) -> None:
     r = client.patch(f"/api/users/{uid}", headers=auth(admin), json={"active": True})
     assert r.status_code == 200 and r.json()["active"] is True
     assert client.post("/api/auth/login", json={"username": "ravi", "password": "Kite-Run-Pass-7"}).status_code == 200
+
+
+def test_audit_log_filters(client: TestClient) -> None:
+    admin = setup_admin(client)
+    get = lambda **params: client.get("/api/audit", headers=auth(admin), params=params)  # noqa: E731
+    assert client.post("/api/companies", headers=auth(admin), json={"name": "Annapurna Foods"}).status_code == 201
+    assert client.post("/api/companies", headers=auth(admin), json={"name": "Kaveri Textiles"}).status_code == 201
+    _uid, ravi = _staff(client, admin, "ravi", [])
+    everything = get(limit=1000).json()
+    assert len(everything) >= 5
+
+    # who
+    assert client.get("/api/audit/people", headers=auth(admin)).json() == ["admin", "ravi"]
+    assert client.get("/api/audit/people", headers=auth(ravi)).status_code == 403
+    mine = get(user="ravi").json()
+    assert mine and all(e["user"] == "ravi" for e in mine)
+    assert get(user="nobody").json() == []
+
+    # search: every word, in who, what or the details; wildcards are plain text
+    found = get(q="annapurna").json()
+    assert [e["action"] for e in found] == ["company.created"]
+    assert get(q="ANNAPURNA foods").json() == found
+    assert get(q="annapurna kaveri").json() == []
+    assert {e["action"] for e in get(q="company.created").json()} == {"company.created"}
+    for q in ("%", "_x_", "\\"):
+        assert get(q=q).json() == [], q
+
+    # Indian days
+    today = datetime.now(ZoneInfo("Asia/Kolkata")).date()
+    yesterday = date.fromordinal(today.toordinal() - 1)
+    assert len(get(limit=1000, date_from=today.isoformat(), date_to=today.isoformat()).json()) == len(everything)
+    assert get(date_to=yesterday.isoformat()).json() == []
+    r = get(date_from=today.isoformat(), date_to=yesterday.isoformat())
+    assert r.status_code == 422 and r.json()["detail"]["code"] == "invalid_request"
+
+    # oldest first, page by page
+    first = get(order="oldest", limit=2).json()
+    assert first[0]["action"] == "setup.first_admin" and first[0]["id"] < first[1]["id"]
+    second = get(order="oldest", limit=2, after_id=first[-1]["id"]).json()
+    assert second and second[0]["id"] > first[-1]["id"]
+    assert [e["id"] for e in get(order="oldest", limit=1000).json()] == sorted(e["id"] for e in everything)
+    assert get(order="sideways").status_code == 422
