@@ -51,6 +51,32 @@ export interface License {
   last_refresh_error?: string | null;
 }
 
+/** seat: used the app within the idle time; idle: signed in but not lately (holds no seat); out: not signed in. */
+export type SeatState = 'seat' | 'idle' | 'out';
+
+export interface SeatHolder {
+  id: string;
+  username: string;
+  display_name: string;
+  role: Role;
+  active: boolean;
+  seat: SeatState;
+  /** Latest use of a live sign-in, else the last sign-in. */
+  last_active_at: string | null;
+  /** Earliest live sign-in. */
+  signed_in_at: string | null;
+  sign_ins: number;
+  /** What each live sign-in reported itself as, e.g. "desktop/0.1.0". */
+  clients: string[];
+}
+
+export interface LicenseSeats {
+  seats: number | null;
+  in_use: number;
+  idle_minutes: number;
+  people: SeatHolder[];
+}
+
 export interface UpdatesInfo {
   current_version: string;
   update: { version?: string; notes?: string; [k: string]: unknown } | null;

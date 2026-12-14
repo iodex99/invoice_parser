@@ -2,14 +2,17 @@
 
 from __future__ import annotations
 
+from datetime import datetime, timedelta
 from typing import Any
 
 from fastapi import APIRouter
 from pydantic import Field
+from sqlalchemy import select
 
 from . import __version__, audit
-from .deps import CanManageSettings, CanView, DbDep, StateDep, api_error
-from .routes_auth import Strict
+from .db import Session, User, utcnow
+from .deps import CanManageSettings, CanView, DbDep, StateDep, api_error, aware
+from .routes_auth import Strict, seats_in_use
 from .security import Perm
 
 router = APIRouter(prefix="/api")
@@ -84,6 +87,59 @@ def refresh(p: CanManageSettings, state: StateDep) -> dict[str, Any]:
     if not res.get("ok"):
         raise api_error(409, "refresh_failed", str(res.get("error") or "Renewal check failed."))
     return license_out(state)
+
+
+def _iso(dt: datetime | None) -> str | None:
+    d = aware(dt)
+    return d.isoformat() if d else None
+
+
+@router.get("/license/seats")
+def license_seats(p: CanManageSettings, db: DbDep, state: StateDep) -> dict[str, Any]:
+    """Who holds a licensed seat now. A seat is taken by anyone with a sign-in used in the last ``idle`` minutes
+    (the same rule sign-in enforces); someone signed in but idle longer holds none until they are active again.
+    Only names, roles and times: no tokens, addresses or passwords."""
+    now = utcnow()
+    fresh_after = now - timedelta(minutes=state.settings.session_idle_minutes)
+    rows = db.execute(
+        select(
+            Session.user_id,
+            Session.created_at,
+            Session.last_seen_at,
+            Session.client,
+            (Session.last_seen_at > fresh_after).label("fresh"),
+        ).where(Session.kind == "session", Session.revoked.is_(False), Session.expires_at > now)
+    ).all()
+    live: dict[str, list[Any]] = {}
+    for r in rows:
+        live.setdefault(r.user_id, []).append(r)
+    people = []
+    for u in db.execute(select(User).where(User.deleted_at.is_(None))).scalars():
+        mine = live.get(u.id, [])
+        fresh = [r for r in mine if r.fresh]
+        seat = "seat" if fresh else "idle" if mine else "out"
+        seen = [d for r in mine if (d := aware(r.last_seen_at))]
+        began = [d for r in mine if (d := aware(r.created_at))]
+        people.append(
+            {
+                "id": u.id,
+                "username": u.username,
+                "display_name": u.display_name,
+                "role": u.role,
+                "active": u.active,
+                "seat": seat,
+                "last_active_at": _iso(max(seen) if seen else u.last_login_at),
+                "signed_in_at": _iso(min(began) if began else None),
+                "sign_ins": len(mine),
+                "clients": sorted({r.client for r in mine if r.client}),
+            }
+        )
+    return {
+        "seats": state.license.status().seats,
+        "in_use": seats_in_use(db, state),
+        "idle_minutes": state.settings.session_idle_minutes,
+        "people": people,
+    }
 
 
 def updates_out(state: StateDep) -> dict[str, Any]:

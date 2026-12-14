@@ -69,7 +69,7 @@ def _client(request: Request) -> str:
     return (request.headers.get("x-client-name") or "")[:128] or "unknown"
 
 
-def _seats_in_use(db: DbDep, state: StateDep, excluding_user: str | None = None) -> int:
+def seats_in_use(db: DbDep, state: StateDep, excluding_user: str | None = None) -> int:
     now = utcnow()
     idle_cutoff = now - timedelta(minutes=state.settings.session_idle_minutes)
     q = select(func.count(func.distinct(Session.user_id))).where(
@@ -85,7 +85,7 @@ def _seats_in_use(db: DbDep, state: StateDep, excluding_user: str | None = None)
 
 def _check_seats(db: DbDep, state: StateDep, user: User) -> None:
     seats = state.license.status().seats
-    if seats is not None and _seats_in_use(db, state, excluding_user=user.id) >= seats:
+    if seats is not None and seats_in_use(db, state, excluding_user=user.id) >= seats:
         raise api_error(
             status.HTTP_403_FORBIDDEN,
             "seats_exhausted",
@@ -111,7 +111,7 @@ def _start_session(db: DbDep, state: StateDep, user: User, request: Request, kin
     )
     if kind == "session":
         db.flush()
-        state.license.record_seats(_seats_in_use(db, state))
+        state.license.record_seats(seats_in_use(db, state))
     return token
 
 

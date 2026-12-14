@@ -180,6 +180,12 @@ All notable changes. Versions follow semantic versioning. Dates are IST.
   app and shown once with *Copy all*. Each person created is audited.
 - **Companies are chosen from a dropdown** with a find box, *Choose all* and removable chips, in New user and Edit
   user.
+- **Who is using the seats** (Licence screen, Firm Admin): everyone with their seat (*Holding a seat*, *Signed in,
+  idle* or *Signed out*), last activity, earliest live sign-in and the programs signed in from; "N of M seats in
+  use"; search by name, username or device, a Role filter, chips with counts, and sorting by seat, last active,
+  sign-in time, name or role from a list or the column headings. New `GET /api/license/seats` (Firm Admin only,
+  read-only, nothing leaves the server) uses the same rule as sign-in: a seat is a sign-in used within the idle
+  time.
 - **Help filters and sorting:** the how-to guides have a Screen filter (with counts) and an A to Z order beside
   their search; *Good to know* has its own search over every status, label, term and key, topic chips with counts,
   and an A to Z order within each topic (steps stay in order). Topics with a match open by themselves, and *Clear

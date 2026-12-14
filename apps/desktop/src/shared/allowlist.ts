@@ -78,6 +78,7 @@ export const ROUTES: readonly Rule[] = [
   rule('GET', '/api/privacy'),
   // licence and updates (updates are installed by the server-side agent; the client only shows status)
   rule('GET', '/api/license'),
+  rule('GET', '/api/license/seats'),
   rule('POST', '/api/license/(activate|import|refresh)'),
   rule('GET', '/api/updates'),
   rule('POST', '/api/updates/check'),

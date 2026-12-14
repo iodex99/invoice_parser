@@ -198,6 +198,11 @@ by a reviewer; the original reading is kept).
 - **"Service not reachable":** the Invoice Parser service on the server is stopped; ask the Firm Admin.
 - **The banner says read-only:** the licence has lapsed past its grace period. You can still view documents,
   export what is already approved, take backups and delete, but not upload or approve. See *Licence*.
+- **"All N licensed seats are in use" at sign-in:** a seat is held by anyone who used the app in the last 30
+  minutes. *Licence → Who is using the seats* (Firm Admin) lists everyone with *Holding a seat*, *Signed in, idle*
+  or *Signed out*, when they were last active, since when they are signed in and from which program. Search by
+  name, username or device, filter by role, and sort by seat, last active, sign-in time, name or role. Ask
+  someone holding a seat to sign out, or add seats.
 
 ## Privacy and deletion
 

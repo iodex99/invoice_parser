@@ -781,6 +781,51 @@ def test_read_only_without_licence(tmp_path: Path, license_kit: Any) -> None:
         assert lic.state.value == "expired" and lic.read_only
 
 
+def test_license_seats(client: TestClient) -> None:
+    """The licence screen's seat list: who holds a seat now, who is signed in but idle, who is signed out."""
+    from datetime import timedelta
+
+    from local_api.db import Session as DbSessionRow
+    from sqlalchemy import update
+
+    admin = setup_admin(client)
+    for name in ("ravi", "meena"):
+        r = client.post(
+            "/api/users",
+            headers=auth(admin),
+            json={"username": name, "display_name": name.title(), "role": "user", "password": "Temp-Pass-991"},
+        )
+        assert r.status_code == 201, r.text
+    ravi = client.post("/api/auth/login", json={"username": "ravi", "password": "Temp-Pass-991"}).json()["token"]
+    assert client.get("/api/license/seats", headers=auth(ravi)).status_code == 403  # Firm Admin only
+
+    out = client.get("/api/license/seats", headers=auth(admin)).json()
+    assert out["in_use"] == 2 and out["idle_minutes"] == 30
+    by = {p["username"]: p for p in out["people"]}
+    assert set(by) == {"admin", "ravi", "meena"}
+    assert by["admin"]["seat"] == by["ravi"]["seat"] == "seat" and by["meena"]["seat"] == "out"
+    assert by["ravi"]["sign_ins"] == 1 and by["ravi"]["signed_in_at"] and by["ravi"]["last_active_at"]
+    assert by["meena"]["signed_in_at"] is None and by["meena"]["sign_ins"] == 0
+    assert not {"token", "token_hash", "password_hash"} & set(by["ravi"])
+
+    # Ravi's sign-in has not been used for longer than the idle time: signed in, but no longer holding a seat
+    users = {p["username"]: p["id"] for p in out["people"]}
+    with client.app_state.sessionmaker() as db:  # type: ignore[attr-defined]
+        db.execute(
+            update(DbSessionRow)
+            .where(DbSessionRow.user_id == users["ravi"])
+            .values(last_seen_at=datetime.now(UTC) - timedelta(minutes=45))
+        )
+        db.commit()
+    out = client.get("/api/license/seats", headers=auth(admin)).json()
+    by = {p["username"]: p for p in out["people"]}
+    assert out["in_use"] == 1 and by["ravi"]["seat"] == "idle"
+
+    client.post("/api/auth/logout", headers=auth(ravi))
+    by = {p["username"]: p for p in client.get("/api/license/seats", headers=auth(admin)).json()["people"]}
+    assert by["ravi"]["seat"] == "out" and by["ravi"]["last_active_at"]  # falls back to the last sign-in
+
+
 # ------------------------------------------------------------------------------------------ learning
 def test_learning_from_corrections(client: TestClient, synth: ModuleType, tmp_path: Path) -> None:
     admin = setup_admin(client)

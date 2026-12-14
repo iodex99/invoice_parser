@@ -4734,6 +4734,19 @@ fieldset.wizard-body {
   margin-top: 14px;
 }
 
+/* licence: who holds a seat */
+.badge.seat-seat {
+  background: var(--ok-soft);
+  color: var(--ok-text);
+}
+.badge.seat-idle {
+  background: var(--warn-soft);
+  color: var(--warn-text);
+}
+.seat-count {
+  color: var(--ink);
+}
+
 /* user list: filters and sortable headings */
 .user-tools {
   flex-wrap: wrap;

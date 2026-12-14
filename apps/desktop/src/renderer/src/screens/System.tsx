@@ -4,6 +4,7 @@ import type {
   BackupInfo,
   BackupList,
   License,
+  LicenseSeats,
   LicenseState,
   Privacy,
   UpdatesInfo,
@@ -42,6 +43,23 @@ import {
 } from '../lib/auditFilter';
 import { useLoad } from '../hooks';
 import { formatBytes, formatDate, formatDateTime } from '../lib/format';
+import {
+  DEFAULT_SEAT_FILTER,
+  SEAT_FILTERS,
+  SEAT_LABEL,
+  SEAT_SORTS,
+  clientName,
+  filterSeats,
+  isSeatFiltered,
+  roleName,
+  seatCounts,
+  seatSortFrom,
+  seatSortValue,
+  toggleSeatSort,
+  type SeatFilter,
+  type SeatRole,
+  type SeatSortColumn,
+} from '../lib/seatList';
 import { ariaSort } from '../lib/userList';
 import { useSession } from '../state/session';
 
@@ -486,6 +504,158 @@ const STATE_TEXT: Record<LicenseState, { label: string; kind: 'success' | 'warni
   not_yet_valid: { label: 'Not yet valid', kind: 'error' },
 };
 
+/** Who holds a licensed seat now: the same rule sign-in enforces when the seats run out. Firm Admin only. */
+function SeatList({ seats: licensed }: { seats: number | null | undefined }): ReactNode {
+  const data = useLoad(() => get<LicenseSeats>('/api/license/seats'), []);
+  const [filter, setFilter] = useState<SeatFilter>(DEFAULT_SEAT_FILTER);
+  const set = (part: Partial<SeatFilter>): void => setFilter((f) => ({ ...f, ...part }));
+  const people = data.data?.people ?? [];
+  const shown = useMemo(() => filterSeats(people, filter), [people, filter]);
+  const counts = seatCounts(people, filter);
+  const current = seatSortValue(filter.sort);
+  const limit = data.data?.seats ?? licensed ?? null;
+  const heading = (label: string, by: SeatSortColumn, className?: string): ReactNode => (
+    <SortHeading
+      label={label}
+      className={className}
+      state={ariaSort(filter.sort, by)}
+      onSort={() => set({ sort: toggleSeatSort(filter.sort, by) })}
+    />
+  );
+  return (
+    <section className="card" aria-labelledby="seats-h">
+      <div className="row gap between wrap">
+        <h2 id="seats-h">Who is using the seats</h2>
+        <Button small busy={data.loading && !!data.data} onClick={() => void data.reload()}>
+          Refresh
+        </Button>
+      </div>
+      {data.data ? (
+        <p className="small muted">
+          <strong className="seat-count">
+            {limit != null ? `${data.data.in_use} of ${limit} seats in use` : `${data.data.in_use} in use; this licence has no seat limit`}
+          </strong>
+          . A seat is held by anyone who used the app in the last {data.data.idle_minutes} minutes. Someone idle longer
+          holds none until they are active again; signing out frees a seat at once.
+        </p>
+      ) : null}
+      <ErrorBox message={data.error} onRetry={() => void data.reload()} />
+      {!data.data && data.loading ? <Loading /> : null}
+      {people.length ? (
+        <>
+          <div className="queue-tools user-tools">
+            <div className="search">
+              <label htmlFor="seat-search" className="sr-only">
+                Search people
+              </label>
+              <input
+                id="seat-search"
+                className="input"
+                type="search"
+                placeholder="Search name, username or device"
+                value={filter.q}
+                maxLength={100}
+                onChange={(e) => set({ q: e.target.value })}
+                onKeyDown={(e) => {
+                  if (e.key === 'Escape') set({ q: '' });
+                }}
+              />
+            </div>
+            <label className="sort">
+              <span className="muted small">Role</span>
+              <select className="input" value={filter.role} onChange={(e) => set({ role: e.target.value as SeatRole })}>
+                <option value="all">Everyone</option>
+                <option value="user">Users</option>
+                <option value="firm_admin">Firm Admins</option>
+              </select>
+            </label>
+            <label className="sort">
+              <span className="muted small">Sort</span>
+              <select className="input" value={current} onChange={(e) => set({ sort: seatSortFrom(e.target.value) })}>
+                {SEAT_SORTS.find((o) => o.value === current) ? null : <option value={current}>Column order</option>}
+                {SEAT_SORTS.map((o) => (
+                  <option key={o.value} value={o.value}>
+                    {o.label}
+                  </option>
+                ))}
+              </select>
+            </label>
+          </div>
+          <div className="chips user-chips" role="group" aria-label="Seat">
+            {SEAT_FILTERS.map((c) => {
+              const on = filter.seat === c.value;
+              return (
+                <button
+                  key={c.value}
+                  type="button"
+                  className={`chip${on ? ' chip-on' : ''}`}
+                  aria-pressed={on}
+                  title={c.title}
+                  onClick={() => set({ seat: c.value })}
+                >
+                  {c.label}
+                  <span className="chip-n">{counts[c.value]}</span>
+                </button>
+              );
+            })}
+            {isSeatFiltered(filter) ? (
+              <span className="user-shown muted small" role="status">
+                Showing {shown.length} of {people.length}
+                {' · '}
+                <button type="button" className="link" onClick={() => setFilter({ ...DEFAULT_SEAT_FILTER, sort: filter.sort })}>
+                  Clear filters
+                </button>
+              </span>
+            ) : null}
+          </div>
+        </>
+      ) : null}
+      {people.length && !shown.length ? (
+        <Empty>
+          Nobody matches these filters.{' '}
+          <button type="button" className="link" onClick={() => setFilter({ ...DEFAULT_SEAT_FILTER, sort: filter.sort })}>
+            Clear filters
+          </button>
+        </Empty>
+      ) : null}
+      {shown.length ? (
+        <table className="table">
+          <thead>
+            <tr>
+              {heading('Name', 'name')}
+              {heading('Role', 'role')}
+              {heading('Seat', 'seat')}
+              {heading('Last active', 'active')}
+              {heading('Signed in since', 'since')}
+              <th>Where</th>
+            </tr>
+          </thead>
+          <tbody>
+            {shown.map((p) => (
+              <tr key={p.id} className={p.active ? undefined : 'row-muted'}>
+                <td>
+                  {p.display_name} <span className="muted small">{p.username}</span>
+                </td>
+                <td>{roleName(p.role)}</td>
+                <td>
+                  <span className={`badge seat-${p.seat}`}>{SEAT_LABEL[p.seat]}</span>
+                  {!p.active ? <span className="badge">Switched off</span> : null}
+                </td>
+                <td className="nowrap">{p.last_active_at ? formatDateTime(p.last_active_at) : 'Never'}</td>
+                <td className="nowrap">{p.signed_in_at ? formatDateTime(p.signed_in_at) : '—'}</td>
+                <td className="small">
+                  {p.clients.length ? p.clients.map(clientName).join(', ') : '—'}
+                  {p.sign_ins > 1 ? <span className="muted"> ({p.sign_ins} sign-ins)</span> : null}
+                </td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      ) : null}
+    </section>
+  );
+}
+
 export function LicenseScreen(): ReactNode {
   const { can, reloadLicense, notify } = useSession();
   const lic = useLoad(() => get<License>('/api/license'), []);
@@ -557,6 +727,7 @@ export function LicenseScreen(): ReactNode {
           )}
         </section>
       ) : null}
+      {manage && l ? <SeatList seats={l.seats} /> : null}
       {manage ? (
         <details className="card lm-fold licence-activate" open={!l || l.state !== 'active'}>
           <summary>

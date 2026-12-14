@@ -50,6 +50,7 @@ describe('route allowlist', () => {
     ['DELETE', `/api/batches/${ID}`],
     ['DELETE', `/api/companies/${ID}`],
     ['POST', '/api/license/import'],
+    ['GET', '/api/license/seats'],
     ['GET', `/api/companies/${ID}/exports`],
     ['DELETE', `/api/documents/${ID}`],
     ['DELETE', `/api/exports/${ID}`],
