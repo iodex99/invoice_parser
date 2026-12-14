@@ -2,14 +2,28 @@ import { requirePageAdmin } from "@/lib/auth/session";
 import { can } from "@/lib/auth/roles";
 import { prisma } from "@/lib/db";
 import { inr } from "@/lib/format";
+import { PLAN_ACTIVE, PLAN_SORTS, isPlanFiltered, parsePlanFilter, planOrderBy, planWhere, type Params } from "@/lib/list-filters";
 import { createPlan, setPlanActive } from "../actions";
+import { Apply, Choice, Search, Shown } from "../list-tools";
 
-export default async function PlansPage() {
+export default async function PlansPage({ searchParams }: { searchParams: Promise<Params> }) {
   const admin = await requirePageAdmin("firms:read");
-  const plans = await prisma.plan.findMany({ orderBy: { code: "asc" }, include: { _count: { select: { subscriptions: true } } } });
+  const f = parsePlanFilter(await searchParams);
+  const filtered = isPlanFiltered(f);
+  const [plans, total] = await Promise.all([
+    prisma.plan.findMany({ where: planWhere(f), orderBy: planOrderBy(f), include: { _count: { select: { subscriptions: true } } } }),
+    prisma.plan.count(),
+  ]);
   return (
     <>
       <h1>Plans</h1>
+      <form className="row list-tools" method="get">
+        <Search value={f.q} placeholder="Code or name" />
+        <Choice name="active" label="Show" value={f.active} options={PLAN_ACTIVE} />
+        <Choice name="sort" label="Sort" value={f.sort} options={PLAN_SORTS} />
+        <Apply />
+      </form>
+      <Shown shown={plans.length} total={total} filtered={filtered} clearHref="/admin/plans" />
       <div className="table-wrap">
       <table>
         <thead>
@@ -30,7 +44,7 @@ export default async function PlansPage() {
           {plans.length === 0 ? (
             <tr>
               <td colSpan={10} className="empty">
-                No plans yet.
+                {filtered ? "No plan matches these filters." : "No plans yet."}
               </td>
             </tr>
           ) : null}

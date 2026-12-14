@@ -3,13 +3,32 @@ import { requirePageAdmin } from "@/lib/auth/session";
 import { prisma } from "@/lib/db";
 import { inr } from "@/lib/format";
 import { dbDateDisplay } from "@/lib/ist";
+import { INVOICE_SORTS, INVOICE_TAXES, invoiceOrderBy, invoiceWhere, isInvoiceFiltered, parseInvoiceFilter, type Params } from "@/lib/list-filters";
+import { Apply, Choice, DateRange, Search, Shown } from "../list-tools";
 
-export default async function InvoicesPage() {
+const CAP = 300;
+
+export default async function InvoicesPage({ searchParams }: { searchParams: Promise<Params> }) {
   await requirePageAdmin("payments:read");
-  const invoices = await prisma.invoice.findMany({ orderBy: [{ fy: "desc" }, { sequence: "desc" }], take: 300 });
+  const f = parseInvoiceFilter(await searchParams);
+  const filtered = isInvoiceFiltered(f);
+  const [invoices, years, total] = await Promise.all([
+    prisma.invoice.findMany({ where: invoiceWhere(f), orderBy: invoiceOrderBy(f), take: CAP }),
+    prisma.invoice.groupBy({ by: ["fy"], orderBy: { fy: "desc" } }),
+    prisma.invoice.count(),
+  ]);
   return (
     <>
       <h1>Invoices</h1>
+      <form className="row list-tools" method="get">
+        <Search value={f.q} placeholder="Number, customer or GSTIN" />
+        <Choice name="fy" label="Financial year" value={f.fy} options={[{ value: "", label: "Any year" }, ...years.map((y) => ({ value: y.fy, label: y.fy }))]} />
+        <DateRange from={f.from} to={f.to} />
+        <Choice name="tax" label="Tax" value={f.tax} options={INVOICE_TAXES} />
+        <Choice name="sort" label="Sort" value={f.sort} options={INVOICE_SORTS} />
+        <Apply />
+      </form>
+      <Shown shown={invoices.length} total={total} cap={CAP} filtered={filtered} clearHref="/admin/invoices" />
       <div className="table-wrap">
         <table>
           <thead>
@@ -28,7 +47,7 @@ export default async function InvoicesPage() {
             {invoices.length === 0 ? (
               <tr>
                 <td colSpan={8} className="empty">
-                  No invoices yet. A tax invoice is issued when a Razorpay payment is captured.
+                  {filtered ? "No invoice matches these filters." : "No invoices yet. A tax invoice is issued when a Razorpay payment is captured."}
                 </td>
               </tr>
             ) : null}

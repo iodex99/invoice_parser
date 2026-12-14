@@ -3,13 +3,20 @@ import { can } from "@/lib/auth/roles";
 import { getAppConfig } from "@/lib/config";
 import { prisma } from "@/lib/db";
 import { ist } from "@/lib/format";
+import { RELEASE_CHANNELS, RELEASE_SORTS, RELEASE_STATUSES, filterReleases, isReleaseFiltered, parseReleaseFilter, type Params } from "@/lib/list-filters";
 import { releaseStatuses } from "@/lib/releases/manifest";
 import { createRelease, rollbackRelease } from "../actions";
+import { Apply, Choice, Search, Shown } from "../list-tools";
 
-export default async function ReleasesPage() {
+const CAP = 100;
+
+export default async function ReleasesPage({ searchParams }: { searchParams: Promise<Params> }) {
   const admin = await requirePageAdmin("firms:read");
-  const releases = await prisma.release.findMany({ orderBy: { releasedAt: "desc" }, take: 100 });
-  const statuses = releaseStatuses(releases);
+  const f = parseReleaseFilter(await searchParams);
+  const filtered = isReleaseFiltered(f);
+  const [all, total] = await Promise.all([prisma.release.findMany({ orderBy: { releasedAt: "desc" }, take: CAP }), prisma.release.count()]);
+  const statuses = releaseStatuses(all);
+  const releases = filterReleases(all, (r) => statuses.get(r), f);
   const hosts = getAppConfig().releaseArtifactHosts;
   return (
     <>
@@ -18,6 +25,14 @@ export default async function ReleasesPage() {
         On each channel the highest version that is not rolled back is <strong>live</strong>: it is what the update
         manifest serves. Older releases are superseded.
       </p>
+      <form className="row list-tools" method="get">
+        <Search value={f.q} placeholder="Version or notes" />
+        <Choice name="channel" label="Channel" value={f.channel} options={RELEASE_CHANNELS} />
+        <Choice name="status" label="Status" value={f.status} options={RELEASE_STATUSES} />
+        <Choice name="sort" label="Sort" value={f.sort} options={RELEASE_SORTS} />
+        <Apply />
+      </form>
+      <Shown shown={releases.length} total={total} filtered={filtered} clearHref="/admin/releases" />
       <div className="table-wrap">
         <table>
           <thead>
@@ -35,7 +50,7 @@ export default async function ReleasesPage() {
             {releases.length === 0 ? (
               <tr>
                 <td colSpan={7} className="empty">
-                  No releases published yet.
+                  {filtered ? "No release matches these filters." : "No releases published yet."}
                 </td>
               </tr>
             ) : null}

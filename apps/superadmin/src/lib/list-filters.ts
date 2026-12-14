@@ -1,0 +1,567 @@
+/**
+ * Filters and sort orders for the admin lists. Each list reads its filters from the page's query string (plain GET
+ * forms, so a filtered list can be bookmarked or shared with another operator) and turns them into a Prisma
+ * `where` and `orderBy`. Only the values listed here are accepted: anything else falls back to the default, so a
+ * hand-edited URL can never reach an unexpected column.
+ */
+import type { Prisma } from "@prisma/client";
+import { addDays, istDateStart, isIstDate, toIstDate, type IstDate } from "@invoice-parser/billing-engine";
+import { istToDbDate } from "@/lib/ist";
+
+/** What Next.js passes as `searchParams`. */
+export type Params = Record<string, string | string[] | undefined>;
+
+export type Option<T extends string> = { value: T; label: string };
+
+const TEXT_MAX = 100;
+
+/** The first value of a query parameter, trimmed. */
+export function param(sp: Params, key: string): string {
+  const v = sp[key];
+  return (Array.isArray(v) ? (v[0] ?? "") : (v ?? "")).trim();
+}
+
+/** Free text from the query string, at most 100 characters. */
+export function textParam(sp: Params, key: string): string {
+  return param(sp, key).slice(0, TEXT_MAX);
+}
+
+/** One of the allowed values, else the fallback (the first allowed value when none is given). */
+export function pick<T extends string>(sp: Params, key: string, allowed: readonly T[], fallback: T = allowed[0]!): T {
+  const v = param(sp, key);
+  return (allowed as readonly string[]).includes(v) ? (v as T) : fallback;
+}
+
+/** A date from an `<input type="date">` (YYYY-MM-DD), or "" when it is missing or not a real date. */
+export function dateParam(sp: Params, key: string): IstDate | "" {
+  const v = param(sp, key);
+  return isIstDate(v) ? v : "";
+}
+
+/** Values of an `<option>` list. */
+export function values<T extends string>(options: readonly Option<T>[]): T[] {
+  return options.map((o) => o.value);
+}
+
+/** Every word typed appears in the field (case-insensitive): one `AND` of `OR`s across the given fields. */
+function words(q: string): string[] {
+  return q.split(/\s+/).filter(Boolean).slice(0, 8);
+}
+
+/** Instant range for IST calendar days: from the start of `from` up to (not including) the day after `to`. */
+export function istDayRange(from: IstDate | "", to: IstDate | ""): { gte?: Date; lt?: Date } | undefined {
+  if (!from && !to) return undefined;
+  const r: { gte?: Date; lt?: Date } = {};
+  if (from) r.gte = istDateStart(from);
+  if (to) r.lt = istDateStart(addDays(to, 1));
+  return r;
+}
+
+/** Range on a @db.Date column (stored as UTC midnight of the IST date). */
+export function dbDateRange(from: IstDate | "", to: IstDate | ""): { gte?: Date; lte?: Date } | undefined {
+  if (!from && !to) return undefined;
+  const r: { gte?: Date; lte?: Date } = {};
+  if (from) r.gte = istToDbDate(from);
+  if (to) r.lte = istToDbDate(to);
+  return r;
+}
+
+/** The list's address keeping only the given parameters: "Clear filters" on a page with two filter forms. */
+export function hrefKeeping(path: string, sp: Params, keys: readonly string[]): string {
+  const u = new URLSearchParams();
+  for (const k of keys) {
+    const v = param(sp, k);
+    if (v) u.set(k, v);
+  }
+  const qs = u.toString();
+  return qs ? `${path}?${qs}` : path;
+}
+
+// ------------------------------------------------------------------------------------------------ firms
+
+export const FIRM_STATUSES = [
+  { value: "", label: "Any status" },
+  { value: "active", label: "Active" },
+  { value: "suspended", label: "Suspended" },
+  { value: "closed", label: "Closed" },
+] as const satisfies readonly Option<string>[];
+
+export const FIRM_RENEWALS = [
+  { value: "", label: "Any" },
+  { value: "overdue", label: "Paid-until date has passed" },
+  { value: "soon", label: "Renews in the next 30 days" },
+  { value: "later", label: "Paid for more than 30 days" },
+  { value: "none", label: "No subscription" },
+] as const satisfies readonly Option<string>[];
+
+export const FIRM_SORTS = [
+  { value: "name", label: "Name, A to Z" },
+  { value: "name_desc", label: "Name, Z to A" },
+  { value: "paid_until", label: "Paid until, soonest first" },
+  { value: "paid_until_desc", label: "Paid until, latest first" },
+  { value: "seats", label: "Most seats first" },
+  { value: "newest", label: "Newest firm first" },
+  { value: "oldest", label: "Oldest firm first" },
+] as const satisfies readonly Option<string>[];
+
+export type FirmFilter = {
+  q: string;
+  status: (typeof FIRM_STATUSES)[number]["value"];
+  plan: string;
+  state: string;
+  renewal: (typeof FIRM_RENEWALS)[number]["value"];
+  sort: (typeof FIRM_SORTS)[number]["value"];
+};
+
+export const RENEWAL_SOON_DAYS = 30;
+
+/** `plan` is a plan id from the page's own list, or "none"; `state` is a two-digit GST state code. */
+export function parseFirmFilter(sp: Params, planIds: readonly string[]): FirmFilter {
+  const plan = param(sp, "plan");
+  const state = param(sp, "state");
+  return {
+    q: textParam(sp, "q"),
+    status: pick(sp, "status", values(FIRM_STATUSES)),
+    plan: plan === "none" || planIds.includes(plan) ? plan : "",
+    state: /^\d{2}$/.test(state) ? state : "",
+    renewal: pick(sp, "renewal", values(FIRM_RENEWALS)),
+    sort: pick(sp, "sort", values(FIRM_SORTS)),
+  };
+}
+
+export function isFirmFiltered(f: FirmFilter): boolean {
+  return Boolean(f.q || f.status || f.plan || f.state || f.renewal);
+}
+
+/** `today` is the IST date the page is shown on. Paid until is exclusive: a firm whose end is today has lapsed. */
+export function firmWhere(f: FirmFilter, today: IstDate): Prisma.FirmWhereInput {
+  const and: Prisma.FirmWhereInput[] = [];
+  for (const w of words(f.q)) {
+    and.push({
+      OR: [
+        { name: { contains: w, mode: "insensitive" } },
+        { contactEmail: { contains: w, mode: "insensitive" } },
+        { contactPhone: { contains: w, mode: "insensitive" } },
+        { gstin: { contains: w, mode: "insensitive" } },
+      ],
+    });
+  }
+  if (f.status) and.push({ status: f.status });
+  if (f.state) and.push({ stateCode: f.state });
+  if (f.plan === "none") and.push({ subscription: { is: null } });
+  else if (f.plan) and.push({ subscription: { is: { planId: f.plan } } });
+  const end = (r: Prisma.DateTimeFilter): Prisma.FirmWhereInput => ({ subscription: { is: { currentPeriodEnd: r } } });
+  const todayDb = istToDbDate(today);
+  const soonDb = istToDbDate(addDays(today, RENEWAL_SOON_DAYS));
+  if (f.renewal === "overdue") and.push(end({ lte: todayDb }));
+  else if (f.renewal === "soon") and.push(end({ gt: todayDb, lte: soonDb }));
+  else if (f.renewal === "later") and.push(end({ gt: soonDb }));
+  else if (f.renewal === "none") and.push({ subscription: { is: null } });
+  return and.length ? { AND: and } : {};
+}
+
+export function firmOrderBy(f: FirmFilter): Prisma.FirmOrderByWithRelationInput[] {
+  const byName: Prisma.FirmOrderByWithRelationInput = { name: "asc" };
+  switch (f.sort) {
+    case "name":
+      return [byName, { id: "asc" }];
+    case "name_desc":
+      return [{ name: "desc" }, { id: "asc" }];
+    case "paid_until":
+      return [{ subscription: { currentPeriodEnd: "asc" } }, byName];
+    case "paid_until_desc":
+      return [{ subscription: { currentPeriodEnd: "desc" } }, byName];
+    case "seats":
+      return [{ subscription: { seats: "desc" } }, byName];
+    case "newest":
+      return [{ createdAt: "desc" }, byName];
+    case "oldest":
+      return [{ createdAt: "asc" }, byName];
+  }
+}
+
+// ------------------------------------------------------------------------------------------------ invoices
+
+export const INVOICE_TAXES = [
+  { value: "", label: "Any tax" },
+  { value: "intra", label: "CGST + SGST (same state)" },
+  { value: "inter", label: "IGST (other state)" },
+] as const satisfies readonly Option<string>[];
+
+export const INVOICE_SORTS = [
+  { value: "number_desc", label: "Number, latest first" },
+  { value: "number", label: "Number, earliest first" },
+  { value: "total_desc", label: "Largest total first" },
+  { value: "total", label: "Smallest total first" },
+  { value: "customer", label: "Customer, A to Z" },
+] as const satisfies readonly Option<string>[];
+
+export type InvoiceFilter = {
+  q: string;
+  fy: string;
+  from: IstDate | "";
+  to: IstDate | "";
+  tax: (typeof INVOICE_TAXES)[number]["value"];
+  sort: (typeof INVOICE_SORTS)[number]["value"];
+};
+
+export function parseInvoiceFilter(sp: Params): InvoiceFilter {
+  const fy = param(sp, "fy");
+  return {
+    q: textParam(sp, "q"),
+    fy: /^\d{4}-\d{2}$/.test(fy) ? fy : "",
+    from: dateParam(sp, "from"),
+    to: dateParam(sp, "to"),
+    tax: pick(sp, "tax", values(INVOICE_TAXES)),
+    sort: pick(sp, "sort", values(INVOICE_SORTS)),
+  };
+}
+
+export function isInvoiceFiltered(f: InvoiceFilter): boolean {
+  return Boolean(f.q || f.fy || f.from || f.to || f.tax);
+}
+
+export function invoiceWhere(f: InvoiceFilter): Prisma.InvoiceWhereInput {
+  const and: Prisma.InvoiceWhereInput[] = [];
+  for (const w of words(f.q)) {
+    and.push({
+      OR: [
+        { number: { contains: w, mode: "insensitive" } },
+        { customerName: { contains: w, mode: "insensitive" } },
+        { customerGstin: { contains: w, mode: "insensitive" } },
+      ],
+    });
+  }
+  if (f.fy) and.push({ fy: f.fy });
+  const range = dbDateRange(f.from, f.to);
+  if (range) and.push({ issueDate: range });
+  if (f.tax === "inter") and.push({ igstPaise: { gt: 0 } });
+  else if (f.tax === "intra") and.push({ igstPaise: 0 });
+  return and.length ? { AND: and } : {};
+}
+
+export function invoiceOrderBy(f: InvoiceFilter): Prisma.InvoiceOrderByWithRelationInput[] {
+  const latest: Prisma.InvoiceOrderByWithRelationInput[] = [{ fy: "desc" }, { sequence: "desc" }];
+  switch (f.sort) {
+    case "number_desc":
+      return latest;
+    case "number":
+      return [{ fy: "asc" }, { sequence: "asc" }];
+    case "total_desc":
+      return [{ totalPaise: "desc" }, ...latest];
+    case "total":
+      return [{ totalPaise: "asc" }, ...latest];
+    case "customer":
+      return [{ customerName: "asc" }, ...latest];
+  }
+}
+
+// ------------------------------------------------------------------------------------------------ payments
+
+export const PAYMENT_STATUSES = [
+  { value: "", label: "Any status" },
+  { value: "created", label: "Awaiting payment" },
+  { value: "authorized", label: "Authorized" },
+  { value: "captured", label: "Captured" },
+  { value: "failed", label: "Failed" },
+] as const satisfies readonly Option<string>[];
+
+export const PAYMENT_PURPOSES = [
+  { value: "", label: "Any purpose" },
+  { value: "renewal", label: "Renewal" },
+  { value: "seat_increase", label: "Seat increase" },
+  { value: "plan_change", label: "Plan change" },
+] as const satisfies readonly Option<string>[];
+
+export const PAYMENT_INVOICED = [
+  { value: "", label: "Any" },
+  { value: "yes", label: "Invoice issued" },
+  { value: "no", label: "No invoice yet" },
+] as const satisfies readonly Option<string>[];
+
+export const PAYMENT_SORTS = [
+  { value: "newest", label: "Newest first" },
+  { value: "oldest", label: "Oldest first" },
+  { value: "amount_desc", label: "Largest amount first" },
+  { value: "amount", label: "Smallest amount first" },
+  { value: "firm", label: "Firm, A to Z" },
+] as const satisfies readonly Option<string>[];
+
+export type PaymentFilter = {
+  q: string;
+  status: (typeof PAYMENT_STATUSES)[number]["value"];
+  purpose: (typeof PAYMENT_PURPOSES)[number]["value"];
+  invoiced: (typeof PAYMENT_INVOICED)[number]["value"];
+  from: IstDate | "";
+  to: IstDate | "";
+  sort: (typeof PAYMENT_SORTS)[number]["value"];
+};
+
+export function parsePaymentFilter(sp: Params): PaymentFilter {
+  return {
+    q: textParam(sp, "q"),
+    status: pick(sp, "status", values(PAYMENT_STATUSES)),
+    purpose: pick(sp, "purpose", values(PAYMENT_PURPOSES)),
+    invoiced: pick(sp, "invoiced", values(PAYMENT_INVOICED)),
+    from: dateParam(sp, "from"),
+    to: dateParam(sp, "to"),
+    sort: pick(sp, "sort", values(PAYMENT_SORTS)),
+  };
+}
+
+export function isPaymentFiltered(f: PaymentFilter): boolean {
+  return Boolean(f.q || f.status || f.purpose || f.invoiced || f.from || f.to);
+}
+
+export function paymentWhere(f: PaymentFilter): Prisma.PaymentWhereInput {
+  const and: Prisma.PaymentWhereInput[] = [];
+  for (const w of words(f.q)) {
+    and.push({
+      OR: [
+        { firm: { name: { contains: w, mode: "insensitive" } } },
+        { razorpayOrderId: { contains: w, mode: "insensitive" } },
+        { razorpayPaymentId: { contains: w, mode: "insensitive" } },
+        { failureCode: { contains: w, mode: "insensitive" } },
+        { invoice: { is: { number: { contains: w, mode: "insensitive" } } } },
+      ],
+    });
+  }
+  if (f.status) and.push({ status: f.status });
+  if (f.purpose) and.push({ purpose: f.purpose });
+  if (f.invoiced === "yes") and.push({ invoice: { isNot: null } });
+  else if (f.invoiced === "no") and.push({ invoice: { is: null } });
+  const range = istDayRange(f.from, f.to);
+  if (range) and.push({ createdAt: range });
+  return and.length ? { AND: and } : {};
+}
+
+export function paymentOrderBy(f: PaymentFilter): Prisma.PaymentOrderByWithRelationInput[] {
+  const newest: Prisma.PaymentOrderByWithRelationInput = { createdAt: "desc" };
+  switch (f.sort) {
+    case "newest":
+      return [newest, { id: "asc" }];
+    case "oldest":
+      return [{ createdAt: "asc" }, { id: "asc" }];
+    case "amount_desc":
+      return [{ amountPaise: "desc" }, newest];
+    case "amount":
+      return [{ amountPaise: "asc" }, newest];
+    case "firm":
+      return [{ firm: { name: "asc" } }, newest];
+  }
+}
+
+// ------------------------------------------------------------------------------------------------ webhook events
+// These share the payments page, so their parameters start with "e" to keep the two forms apart.
+
+export const EVENT_SORTS = [
+  { value: "newest", label: "Newest first" },
+  { value: "oldest", label: "Oldest first" },
+] as const satisfies readonly Option<string>[];
+
+export type EventFilter = { q: string; type: string; outcome: string; sort: (typeof EVENT_SORTS)[number]["value"] };
+
+/** `types` and `outcomes` are the values present in the table; "-" stands for "no outcome recorded". */
+export function parseEventFilter(sp: Params, types: readonly string[], outcomes: readonly string[]): EventFilter {
+  const type = param(sp, "etype");
+  const outcome = param(sp, "eout");
+  return {
+    q: textParam(sp, "eq"),
+    type: types.includes(type) ? type : "",
+    outcome: outcome === "-" || outcomes.includes(outcome) ? outcome : "",
+    sort: pick(sp, "esort", values(EVENT_SORTS)),
+  };
+}
+
+export function isEventFiltered(f: EventFilter): boolean {
+  return Boolean(f.q || f.type || f.outcome);
+}
+
+export function eventWhere(f: EventFilter): Prisma.WebhookEventWhereInput {
+  const and: Prisma.WebhookEventWhereInput[] = [];
+  for (const w of words(f.q)) {
+    and.push({ OR: [{ eventId: { contains: w, mode: "insensitive" } }, { payloadSha256: { startsWith: w.toLowerCase() } }] });
+  }
+  if (f.type) and.push({ eventType: f.type });
+  if (f.outcome === "-") and.push({ outcome: null });
+  else if (f.outcome) and.push({ outcome: f.outcome });
+  return and.length ? { AND: and } : {};
+}
+
+export function eventOrderBy(f: EventFilter): Prisma.WebhookEventOrderByWithRelationInput[] {
+  return f.sort === "oldest" ? [{ receivedAt: "asc" }, { id: "asc" }] : [{ receivedAt: "desc" }, { id: "asc" }];
+}
+
+// ------------------------------------------------------------------------------------------------ audit log
+
+export const AUDIT_SORTS = [
+  { value: "newest", label: "Newest first" },
+  { value: "oldest", label: "Oldest first" },
+] as const satisfies readonly Option<string>[];
+
+export type AuditFilter = {
+  q: string;
+  admin: string;
+  action: string;
+  from: IstDate | "";
+  to: IstDate | "";
+  sort: (typeof AUDIT_SORTS)[number]["value"];
+};
+
+/** `admin` is an admin user id from the page's list, or "system" for records written without a signed-in admin. */
+export function parseAuditFilter(sp: Params, adminIds: readonly string[], actions: readonly string[]): AuditFilter {
+  const admin = param(sp, "admin");
+  const action = param(sp, "action");
+  return {
+    q: textParam(sp, "q"),
+    admin: admin === "system" || adminIds.includes(admin) ? admin : "",
+    action: actions.includes(action) ? action : "",
+    from: dateParam(sp, "from"),
+    to: dateParam(sp, "to"),
+    sort: pick(sp, "sort", values(AUDIT_SORTS)),
+  };
+}
+
+export function isAuditFiltered(f: AuditFilter): boolean {
+  return Boolean(f.q || f.admin || f.action || f.from || f.to);
+}
+
+export function auditWhere(f: AuditFilter): Prisma.AdminAuditLogWhereInput {
+  const and: Prisma.AdminAuditLogWhereInput[] = [];
+  for (const w of words(f.q)) {
+    and.push({
+      OR: [
+        { action: { contains: w, mode: "insensitive" } },
+        { targetType: { contains: w, mode: "insensitive" } },
+        { targetId: { contains: w, mode: "insensitive" } },
+        { adminUser: { is: { email: { contains: w, mode: "insensitive" } } } },
+      ],
+    });
+  }
+  if (f.admin === "system") and.push({ adminUserId: null });
+  else if (f.admin) and.push({ adminUserId: f.admin });
+  if (f.action) and.push({ action: f.action });
+  const range = istDayRange(f.from, f.to);
+  if (range) and.push({ at: range });
+  return and.length ? { AND: and } : {};
+}
+
+export function auditOrderBy(f: AuditFilter): Prisma.AdminAuditLogOrderByWithRelationInput[] {
+  return f.sort === "oldest" ? [{ at: "asc" }, { id: "asc" }] : [{ at: "desc" }, { id: "asc" }];
+}
+
+// ------------------------------------------------------------------------------------------------ plans
+
+export const PLAN_ACTIVE = [
+  { value: "", label: "Active and inactive" },
+  { value: "active", label: "Active only" },
+  { value: "inactive", label: "Inactive only" },
+] as const satisfies readonly Option<string>[];
+
+export const PLAN_SORTS = [
+  { value: "code", label: "Code, A to Z" },
+  { value: "name", label: "Name, A to Z" },
+  { value: "price", label: "Cheapest seat first" },
+  { value: "price_desc", label: "Dearest seat first" },
+  { value: "subs", label: "Most subscriptions first" },
+] as const satisfies readonly Option<string>[];
+
+export type PlanFilter = {
+  q: string;
+  active: (typeof PLAN_ACTIVE)[number]["value"];
+  sort: (typeof PLAN_SORTS)[number]["value"];
+};
+
+export function parsePlanFilter(sp: Params): PlanFilter {
+  return { q: textParam(sp, "q"), active: pick(sp, "active", values(PLAN_ACTIVE)), sort: pick(sp, "sort", values(PLAN_SORTS)) };
+}
+
+export function isPlanFiltered(f: PlanFilter): boolean {
+  return Boolean(f.q || f.active);
+}
+
+export function planWhere(f: PlanFilter): Prisma.PlanWhereInput {
+  const and: Prisma.PlanWhereInput[] = [];
+  for (const w of words(f.q)) {
+    and.push({ OR: [{ code: { contains: w, mode: "insensitive" } }, { name: { contains: w, mode: "insensitive" } }] });
+  }
+  if (f.active) and.push({ active: f.active === "active" });
+  return and.length ? { AND: and } : {};
+}
+
+export function planOrderBy(f: PlanFilter): Prisma.PlanOrderByWithRelationInput[] {
+  const byCode: Prisma.PlanOrderByWithRelationInput = { code: "asc" };
+  switch (f.sort) {
+    case "code":
+      return [byCode];
+    case "name":
+      return [{ name: "asc" }, byCode];
+    case "price":
+      return [{ perSeatMonthlyPaise: "asc" }, byCode];
+    case "price_desc":
+      return [{ perSeatMonthlyPaise: "desc" }, byCode];
+    case "subs":
+      return [{ subscriptions: { _count: "desc" } }, byCode];
+  }
+}
+
+// ------------------------------------------------------------------------------------------------ releases
+// The live/superseded status depends on every release of the channel, so this list is filtered after loading.
+
+export const RELEASE_CHANNELS = [
+  { value: "", label: "Both channels" },
+  { value: "stable", label: "Stable" },
+  { value: "beta", label: "Beta" },
+] as const satisfies readonly Option<string>[];
+
+export const RELEASE_STATUSES = [
+  { value: "", label: "Any status" },
+  { value: "live", label: "Live" },
+  { value: "superseded", label: "Superseded" },
+  { value: "rolled_back", label: "Rolled back" },
+] as const satisfies readonly Option<string>[];
+
+export const RELEASE_SORTS = [
+  { value: "newest", label: "Released, newest first" },
+  { value: "oldest", label: "Released, oldest first" },
+] as const satisfies readonly Option<string>[];
+
+export type ReleaseFilter = {
+  q: string;
+  channel: (typeof RELEASE_CHANNELS)[number]["value"];
+  status: (typeof RELEASE_STATUSES)[number]["value"];
+  sort: (typeof RELEASE_SORTS)[number]["value"];
+};
+
+export function parseReleaseFilter(sp: Params): ReleaseFilter {
+  return {
+    q: textParam(sp, "q"),
+    channel: pick(sp, "channel", values(RELEASE_CHANNELS)),
+    status: pick(sp, "status", values(RELEASE_STATUSES)),
+    sort: pick(sp, "sort", values(RELEASE_SORTS)),
+  };
+}
+
+export function isReleaseFiltered(f: ReleaseFilter): boolean {
+  return Boolean(f.q || f.channel || f.status);
+}
+
+type ReleaseRow = { version: string; minSupportedVersion: string; channel: string; notes: string; releasedAt: Date };
+
+/** Keeps the matching releases; `statusOf` gives each release's live/superseded/rolled_back status. */
+export function filterReleases<T extends ReleaseRow>(rows: readonly T[], statusOf: (r: T) => string | undefined, f: ReleaseFilter): T[] {
+  const ws = words(f.q.toLowerCase());
+  const out = rows.filter((r) => {
+    if (f.channel && r.channel !== f.channel) return false;
+    if (f.status && statusOf(r) !== f.status) return false;
+    const hay = `${r.version} ${r.minSupportedVersion} ${r.notes}`.toLowerCase();
+    return ws.every((w) => hay.includes(w));
+  });
+  const dir = f.sort === "oldest" ? 1 : -1;
+  return out.sort((a, b) => dir * (a.releasedAt.getTime() - b.releasedAt.getTime()));
+}
+
+/** Today's date in India, for the renewal filters. */
+export function istToday(now: Date = new Date()): IstDate {
+  return toIstDate(now);
+}

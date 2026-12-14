@@ -103,6 +103,26 @@ Rate limiting is an **in-memory token bucket per client IP**, so it is only corr
 Behind a reverse proxy, set `TRUST_PROXY=true`. With more than one instance, move rate limiting to the proxy
 or a shared store.
 
+## Admin lists: filters and sorting
+
+Every admin list has a filter form above it. The forms are plain GET forms, so a filtered list is an
+ordinary address that can be bookmarked or sent to another operator. The line under each form says how many
+rows are shown out of the whole list; *Clear filters* resets the form.
+
+| List | Filters | Sort |
+|---|---|---|
+| Firms | search (name, email, phone, GSTIN); status; plan or no subscription; state; renewal (paid-until date has passed, renews in the next 30 days, paid for longer, no subscription) | name, paid until, seats, created |
+| Payments | search (firm, Razorpay order or payment id, failure code, invoice number); status; purpose; invoice issued or not; created from/to | created, amount, firm |
+| Webhook events (on Payments) | search (event id, start of the payload sha256); type; outcome | received |
+| Invoices | search (number, customer, customer GSTIN); financial year; issue date from/to; CGST + SGST or IGST | number, total, customer |
+| Plans | search (code, name); active or inactive | code, name, seat price, subscriptions |
+| Releases | search (version, notes); channel; status (live, superseded, rolled back) | released |
+| Audit log | search (action, target, admin email); admin or system; action; from/to | time |
+
+Dates are IST calendar days. Only listed values are accepted (`src/lib/list-filters.ts`); anything else in the
+address falls back to the default. Lists still load at most 200 firms or payments, 300 invoices, 100 releases,
+50 webhook events and 500 audit records; when a list reaches its limit the line under the form says so.
+
 ## Security
 
 * Admin sessions use a random 256-bit token in a `__Host-om_admin` cookie (`HttpOnly`, `Secure`,

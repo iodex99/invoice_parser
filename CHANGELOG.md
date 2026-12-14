@@ -180,6 +180,13 @@ All notable changes. Versions follow semantic versioning. Dates are IST.
   app and shown once with *Copy all*. Each person created is audited.
 - **Companies are chosen from a dropdown** with a find box, *Choose all* and removable chips, in New user and Edit
   user.
+- **Control plane list filters and sorting:** Firms (search by name, email, phone or GSTIN; status, plan, state
+  and renewal — paid-until date passed, renews within 30 days, paid for longer, no subscription), Payments
+  (search including Razorpay ids and invoice number; status, purpose, invoice issued, created from/to) and their
+  webhook events (type, outcome), Invoices (financial year, issue dates, CGST + SGST or IGST), Plans, Releases
+  (channel, live/superseded/rolled back) and the Audit log (admin or system, action, dates). Each list has sort
+  orders and a "Showing N of M · Clear filters" line; filters are in the address, so a filtered list can be
+  bookmarked. Dates are IST days; only listed values are accepted.
 - **Filters inside other lists:** export *Details* — *Find a master*, a *Kind* filter, *Only those not in
   Tally* and A to Z within each kind (kinds keep Tally's creation order), plus a search and order for the invoices
   left out; the company's *Ledger names* form — *Find a name*, *Show* (filled in or using the standard name) and

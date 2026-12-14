@@ -1,0 +1,195 @@
+/** Filters and sort orders of the admin lists: only listed values get through, and each turns into the right query. */
+import { describe, expect, it } from "vitest";
+import {
+  auditOrderBy,
+  auditWhere,
+  dateParam,
+  eventWhere,
+  filterReleases,
+  firmOrderBy,
+  firmWhere,
+  hrefKeeping,
+  invoiceOrderBy,
+  invoiceWhere,
+  isFirmFiltered,
+  istDayRange,
+  istToday,
+  parseAuditFilter,
+  parseEventFilter,
+  parseFirmFilter,
+  parseInvoiceFilter,
+  parsePaymentFilter,
+  parsePlanFilter,
+  parseReleaseFilter,
+  paymentOrderBy,
+  paymentWhere,
+  pick,
+  planOrderBy,
+  planWhere,
+} from "@/lib/list-filters";
+
+describe("query string parsing", () => {
+  it("accepts only listed values and falls back to the default", () => {
+    expect(pick({ sort: "amount" }, "sort", ["newest", "amount"] as const)).toBe("amount");
+    expect(pick({ sort: "createdAt; drop" }, "sort", ["newest", "amount"] as const)).toBe("newest");
+    expect(pick({ sort: ["amount", "newest"] }, "sort", ["newest", "amount"] as const)).toBe("amount");
+    expect(pick({}, "sort", ["newest", "amount"] as const)).toBe("newest");
+  });
+
+  it("takes real calendar dates only", () => {
+    expect(dateParam({ from: "2026-12-01" }, "from")).toBe("2026-12-01");
+    expect(dateParam({ from: "2026-02-30" }, "from")).toBe("");
+    expect(dateParam({ from: "01-12-2026" }, "from")).toBe("");
+  });
+
+  it("cuts long search text and trims it", () => {
+    const f = parsePaymentFilter({ q: `  ${"x".repeat(300)} ` });
+    expect(f.q).toHaveLength(100);
+  });
+
+  it("uses IST days: 1 Dec means 30 Nov 18:30 UTC up to 2 Dec 18:30 UTC for a one-day range", () => {
+    expect(istDayRange("2026-12-01", "2026-12-01")).toEqual({
+      gte: new Date("2026-11-30T18:30:00Z"),
+      lt: new Date("2026-12-01T18:30:00Z"),
+    });
+    expect(istDayRange("", "")).toBeUndefined();
+    expect(istToday(new Date("2026-03-31T18:30:00Z"))).toBe("2026-04-01");
+  });
+
+  it("clears one form's filters and keeps the other's", () => {
+    const sp = { q: "acme", status: "failed", etype: "payment.captured", esort: "oldest" };
+    expect(hrefKeeping("/admin/payments", sp, ["eq", "etype", "eout", "esort"])).toBe("/admin/payments?etype=payment.captured&esort=oldest");
+    expect(hrefKeeping("/admin/payments", {}, ["q"])).toBe("/admin/payments");
+  });
+});
+
+describe("firms", () => {
+  const plans = ["plan_a", "plan_b"];
+
+  it("accepts plan ids from the page's list, 'none' and two-digit state codes only", () => {
+    expect(parseFirmFilter({ plan: "plan_b", state: "27" }, plans)).toMatchObject({ plan: "plan_b", state: "27" });
+    expect(parseFirmFilter({ plan: "other", state: "Maharashtra" }, plans)).toMatchObject({ plan: "", state: "" });
+    expect(parseFirmFilter({ plan: "none" }, plans).plan).toBe("none");
+    expect(isFirmFiltered(parseFirmFilter({ sort: "seats" }, plans))).toBe(false);
+    expect(isFirmFiltered(parseFirmFilter({ renewal: "soon" }, plans))).toBe(true);
+  });
+
+  it("needs every word typed, in any of name, email, phone or GSTIN", () => {
+    const w = firmWhere(parseFirmFilter({ q: "acme  pune" }, plans), "2026-12-15");
+    expect(w.AND).toHaveLength(2);
+    expect(JSON.stringify(w)).toContain('"gstin":{"contains":"pune","mode":"insensitive"}');
+    expect(firmWhere(parseFirmFilter({}, plans), "2026-12-15")).toEqual({});
+  });
+
+  it("splits renewals at today and 30 days on (paid until is exclusive)", () => {
+    const today = "2026-12-15";
+    const end = (renewal: string) => firmWhere(parseFirmFilter({ renewal }, plans), today);
+    expect(end("overdue")).toEqual({ AND: [{ subscription: { is: { currentPeriodEnd: { lte: new Date("2026-12-15T00:00:00Z") } } } }] });
+    expect(end("soon")).toEqual({
+      AND: [{ subscription: { is: { currentPeriodEnd: { gt: new Date("2026-12-15T00:00:00Z"), lte: new Date("2027-01-14T00:00:00Z") } } } }],
+    });
+    expect(end("later")).toEqual({ AND: [{ subscription: { is: { currentPeriodEnd: { gt: new Date("2027-01-14T00:00:00Z") } } } }] });
+    expect(end("none")).toEqual({ AND: [{ subscription: { is: null } }] });
+  });
+
+  it("filters by status, state and plan together", () => {
+    expect(firmWhere(parseFirmFilter({ status: "suspended", state: "29", plan: "plan_a" }, plans), "2026-12-15")).toEqual({
+      AND: [{ status: "suspended" }, { stateCode: "29" }, { subscription: { is: { planId: "plan_a" } } }],
+    });
+  });
+
+  it("sorts with a stable tie-break", () => {
+    expect(firmOrderBy(parseFirmFilter({}, plans))).toEqual([{ name: "asc" }, { id: "asc" }]);
+    expect(firmOrderBy(parseFirmFilter({ sort: "paid_until" }, plans))).toEqual([{ subscription: { currentPeriodEnd: "asc" } }, { name: "asc" }]);
+    expect(firmOrderBy(parseFirmFilter({ sort: "seats" }, plans))[0]).toEqual({ subscription: { seats: "desc" } });
+  });
+});
+
+describe("invoices", () => {
+  it("filters by year, IST issue dates and kind of tax", () => {
+    const f = parseInvoiceFilter({ fy: "2026-27", from: "2026-04-01", to: "2026-06-30", tax: "inter" });
+    expect(invoiceWhere(f)).toEqual({
+      AND: [
+        { fy: "2026-27" },
+        { issueDate: { gte: new Date("2026-04-01T00:00:00Z"), lte: new Date("2026-06-30T00:00:00Z") } },
+        { igstPaise: { gt: 0 } },
+      ],
+    });
+    expect(invoiceWhere(parseInvoiceFilter({ tax: "intra" }))).toEqual({ AND: [{ igstPaise: 0 }] });
+    expect(parseInvoiceFilter({ fy: "2026" }).fy).toBe("");
+  });
+
+  it("defaults to the latest number first and breaks ties by number", () => {
+    expect(invoiceOrderBy(parseInvoiceFilter({}))).toEqual([{ fy: "desc" }, { sequence: "desc" }]);
+    expect(invoiceOrderBy(parseInvoiceFilter({ sort: "total_desc" }))).toEqual([{ totalPaise: "desc" }, { fy: "desc" }, { sequence: "desc" }]);
+  });
+});
+
+describe("payments and webhook events", () => {
+  it("searches firm, Razorpay ids, failure code and invoice number", () => {
+    const w = paymentWhere(parsePaymentFilter({ q: "order_1" }));
+    expect(JSON.stringify(w)).toContain('"razorpayOrderId":{"contains":"order_1"');
+    expect(JSON.stringify(w)).toContain('"invoice":{"is":{"number"');
+  });
+
+  it("filters by status, purpose, invoice and IST creation days", () => {
+    const w = paymentWhere(parsePaymentFilter({ status: "captured", purpose: "renewal", invoiced: "no", from: "2026-12-01" }));
+    expect(w).toEqual({
+      AND: [{ status: "captured" }, { purpose: "renewal" }, { invoice: { is: null } }, { createdAt: { gte: new Date("2026-11-30T18:30:00Z") } }],
+    });
+    expect(parsePaymentFilter({ status: "refunded" }).status).toBe("");
+  });
+
+  it("sorts by amount with newest as the tie-break", () => {
+    expect(paymentOrderBy(parsePaymentFilter({ sort: "amount" }))).toEqual([{ amountPaise: "asc" }, { createdAt: "desc" }]);
+  });
+
+  it("keeps webhook filters to the types and outcomes present", () => {
+    const e = parseEventFilter({ etype: "payment.captured", eout: "-", eq: "ABC" }, ["payment.captured"], ["processed"]);
+    expect(eventWhere(e)).toEqual({
+      AND: [
+        { OR: [{ eventId: { contains: "ABC", mode: "insensitive" } }, { payloadSha256: { startsWith: "abc" } }] },
+        { eventType: "payment.captured" },
+        { outcome: null },
+      ],
+    });
+    expect(parseEventFilter({ etype: "x", eout: "y" }, ["payment.captured"], ["processed"])).toMatchObject({ type: "", outcome: "" });
+  });
+});
+
+describe("audit log", () => {
+  it("filters by admin, system records, action and IST days", () => {
+    const f = parseAuditFilter({ admin: "adm_1", action: "firm.create", to: "2026-12-15" }, ["adm_1"], ["firm.create"]);
+    expect(auditWhere(f)).toEqual({
+      AND: [{ adminUserId: "adm_1" }, { action: "firm.create" }, { at: { lt: new Date("2026-12-15T18:30:00Z") } }],
+    });
+    expect(auditWhere(parseAuditFilter({ admin: "system" }, [], []))).toEqual({ AND: [{ adminUserId: null }] });
+    expect(parseAuditFilter({ admin: "someone", action: "drop" }, ["adm_1"], ["firm.create"])).toMatchObject({ admin: "", action: "" });
+    expect(auditOrderBy(parseAuditFilter({ sort: "oldest" }, [], []))[0]).toEqual({ at: "asc" });
+  });
+});
+
+describe("plans", () => {
+  it("filters active plans and sorts by subscriptions", () => {
+    expect(planWhere(parsePlanFilter({ active: "inactive" }))).toEqual({ AND: [{ active: false }] });
+    expect(planOrderBy(parsePlanFilter({ sort: "subs" }))).toEqual([{ subscriptions: { _count: "desc" } }, { code: "asc" }]);
+  });
+});
+
+describe("releases", () => {
+  const rows = [
+    { id: "a", version: "0.1.0", minSupportedVersion: "0.1.0", channel: "stable", notes: "First", releasedAt: new Date("2026-10-01T00:00:00Z") },
+    { id: "b", version: "0.2.0", minSupportedVersion: "0.1.0", channel: "stable", notes: "Phone capture", releasedAt: new Date("2026-11-01T00:00:00Z") },
+    { id: "c", version: "0.3.0-beta.1", minSupportedVersion: "0.2.0", channel: "beta", notes: "Try it", releasedAt: new Date("2026-12-01T00:00:00Z") },
+  ];
+  const status: Record<string, string> = { a: "superseded", b: "live", c: "live" };
+  const run = (sp: Record<string, string>) => filterReleases(rows, (r) => status[r.id], parseReleaseFilter(sp)).map((r) => r.id);
+
+  it("filters by channel, status and text, newest first by default", () => {
+    expect(run({})).toEqual(["c", "b", "a"]);
+    expect(run({ channel: "stable" })).toEqual(["b", "a"]);
+    expect(run({ status: "live", sort: "oldest" })).toEqual(["b", "c"]);
+    expect(run({ q: "PHONE" })).toEqual(["b"]);
+    expect(run({ q: "0.1.0 first" })).toEqual(["a"]);
+  });
+});

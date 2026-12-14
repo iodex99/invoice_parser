@@ -4,31 +4,63 @@ import { requirePageAdmin } from "@/lib/auth/session";
 import { can } from "@/lib/auth/roles";
 import { prisma } from "@/lib/db";
 import { dbDateDisplay } from "@/lib/ist";
+import {
+  FIRM_RENEWALS,
+  FIRM_SORTS,
+  FIRM_STATUSES,
+  firmOrderBy,
+  firmWhere,
+  isFirmFiltered,
+  istToday,
+  parseFirmFilter,
+  type Params,
+} from "@/lib/list-filters";
 import { createFirm } from "../actions";
+import { Apply, Choice, Search, Shown } from "../list-tools";
 
-export default async function FirmsPage({ searchParams }: { searchParams: Promise<{ q?: string }> }) {
+const CAP = 200;
+
+export default async function FirmsPage({ searchParams }: { searchParams: Promise<Params> }) {
   const admin = await requirePageAdmin("firms:read");
-  const { q } = await searchParams;
-  const query = (q ?? "").slice(0, 100);
+  const sp = await searchParams;
+  const [plans, states, total] = await Promise.all([
+    prisma.plan.findMany({ orderBy: { code: "asc" }, select: { id: true, code: true, name: true } }),
+    prisma.firm.groupBy({ by: ["stateCode"], orderBy: { stateCode: "asc" } }),
+    prisma.firm.count(),
+  ]);
+  const f = parseFirmFilter(sp, plans.map((p) => p.id));
+  const filtered = isFirmFiltered(f);
   const firms = await prisma.firm.findMany({
-    where: query ? { OR: [{ name: { contains: query, mode: "insensitive" } }, { contactEmail: { contains: query, mode: "insensitive" } }] } : {},
+    where: firmWhere(f, istToday()),
     include: { subscription: { include: { plan: true } } },
-    orderBy: { name: "asc" },
-    take: 200,
+    orderBy: firmOrderBy(f),
+    take: CAP,
   });
+  const stateName = GST_STATE_CODES as Record<string, string>;
   return (
     <>
       <h1>Firms</h1>
-      <form className="row" method="get">
-        <label>
-          Search
-          <input name="q" defaultValue={query} />
-        </label>
-        <button type="submit" className="secondary">
-          Search
-        </button>
+      <form className="row list-tools" method="get">
+        <Search value={f.q} placeholder="Name, email, phone or GSTIN" />
+        <Choice name="status" label="Status" value={f.status} options={FIRM_STATUSES} />
+        <Choice
+          name="plan"
+          label="Plan"
+          value={f.plan}
+          options={[{ value: "", label: "Any plan" }, ...plans.map((p) => ({ value: p.id, label: `${p.name} (${p.code})` })), { value: "none", label: "No subscription" }]}
+        />
+        <Choice
+          name="state"
+          label="State"
+          value={f.state}
+          options={[{ value: "", label: "Any state" }, ...states.map((s) => ({ value: s.stateCode, label: `${s.stateCode} ${stateName[s.stateCode] ?? ""}`.trim() }))]}
+        />
+        <Choice name="renewal" label="Renewal" value={f.renewal} options={FIRM_RENEWALS} />
+        <Choice name="sort" label="Sort" value={f.sort} options={FIRM_SORTS} />
+        <Apply />
       </form>
-      <div className="table-wrap" style={{ marginTop: 12 }}>
+      <Shown shown={firms.length} total={total} cap={CAP} filtered={filtered} clearHref="/admin/firms" />
+      <div className="table-wrap">
       <table>
         <thead>
           <tr>
@@ -45,23 +77,23 @@ export default async function FirmsPage({ searchParams }: { searchParams: Promis
           {firms.length === 0 ? (
             <tr>
               <td colSpan={7} className="empty">
-                {query ? `No firm matches "${query}".` : "No firms yet."}
+                {filtered ? "No firm matches these filters." : "No firms yet."}
               </td>
             </tr>
           ) : null}
-          {firms.map((f) => (
-            <tr key={f.id}>
+          {firms.map((firm) => (
+            <tr key={firm.id}>
               <td>
-                <Link href={`/admin/firms/${f.id}`}>{f.name}</Link>
+                <Link href={`/admin/firms/${firm.id}`}>{firm.name}</Link>
               </td>
-              <td>{f.contactEmail}</td>
-              <td>{f.stateCode}</td>
+              <td>{firm.contactEmail}</td>
+              <td>{firm.stateCode}</td>
               <td>
-                <span className={`badge ${f.status === "active" ? "ok" : "bad"}`}>{f.status}</span>
+                <span className={`badge ${firm.status === "active" ? "ok" : "bad"}`}>{firm.status}</span>
               </td>
-              <td>{f.subscription ? `${f.subscription.plan.name} (${f.subscription.interval})` : "-"}</td>
-              <td className="num">{f.subscription?.seats ?? "-"}</td>
-              <td className="nowrap">{f.subscription ? dbDateDisplay(f.subscription.currentPeriodEnd) : "-"}</td>
+              <td>{firm.subscription ? `${firm.subscription.plan.name} (${firm.subscription.interval})` : "-"}</td>
+              <td className="num">{firm.subscription?.seats ?? "-"}</td>
+              <td className="nowrap">{firm.subscription ? dbDateDisplay(firm.subscription.currentPeriodEnd) : "-"}</td>
             </tr>
           ))}
         </tbody>
