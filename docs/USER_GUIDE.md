@@ -97,6 +97,11 @@ example “tally masters” or “phone”).
    invoice each. Before the code appears, choose how long it should work; with two-step sign-in on, also enter the
    current code from your authenticator app. The code works for one phone, until its time runs out, and is closed
    when you click *Done*. A Firm Admin must turn phone capture on first; see `docs/PHONE_CAPTURE.md`.
+   **Finding a batch:** below the upload box, search by batch name, filter by status (*Open*, *Paused*, *Done*,
+   *Cancelled*) or when it was made (*Today* in India time, *Last 7 days*, *Last 30 days*), and use the chips for
+   batches with files *Being read*, invoices that *Need review*, files with problems (failed, blocked, password
+   needed, unsupported) or *No files*. Sort from the *Sort* list or by clicking the *Batch*, *Status*, *Documents*
+   or *Created* headings. The 200 most recent batches are listed; older invoices are in the *Document queue*.
 2. **Review.** *Dashboard → Next up → Start reviewing*, or the *Document queue*. Use the search box (press `/`)
    to find a file, invoice number, GSTIN, party or amount.
    - Click a field to see where it was read on the page.

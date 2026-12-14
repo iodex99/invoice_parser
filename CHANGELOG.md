@@ -184,6 +184,11 @@ All notable changes. Versions follow semantic versioning. Dates are IST.
   everyone who sees it; *No companies yet* finds people still to be given one); status chips with counts (Active,
   Switched off, Two-step on, Two-step not set up, Must change password); sort by name, username, last sign-in, role
   or status from a list or by clicking the column headings.
+- **Batch list filters and sorting:** search by name; Status and Created (today in India, last 7 or 30 days)
+  filters; chips with counts for batches being read, with invoices to review, with problem files or with no files;
+  sort by date, name, number of files, invoices to review or status, from a list or the column headings. The list
+  now loads the 200 most recent batches (was 100) and says so when there are more. Batch status reads *Open*,
+  *Paused*, *Done* or *Cancelled*.
 - **Company list filters and sorting:** search by name, other name, GSTIN or PAN; State filter (the state code, or
   the GSTIN's first two digits, now shown with the state's name); *Who works on it* filter for Firm Admins (*Only
   Firm Admins* finds companies no User has yet); Tally setup chips with counts; sort by name, state, Tally setup or

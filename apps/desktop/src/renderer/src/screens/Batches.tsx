@@ -1,5 +1,5 @@
 import type { Batch, DocumentStatus } from '@invoice-parser/shared-types';
-import { useEffect, useState, type DragEvent, type FormEvent, type ReactNode } from 'react';
+import { useEffect, useMemo, useState, type DragEvent, type FormEvent, type ReactNode } from 'react';
 import { del, errorMessage, get, patch, post, unwrap } from '../api';
 import { PhoneCaptureDialog } from '../components/PhoneCapture';
 import {
@@ -12,14 +12,34 @@ import {
   Notice,
   PageHeader,
   PromptDialog,
+  SortHeading,
   TextField,
 } from '../components/ui';
 import { useInterval, useLoad } from '../hooks';
+import {
+  BATCH_SORTS,
+  BATCH_STATUS_LABEL,
+  CONTENT_FILTERS,
+  CREATED_FILTERS,
+  DEFAULT_BATCH_FILTER,
+  batchSortFrom,
+  batchSortValue,
+  contentCounts,
+  filterBatches,
+  isBatchFiltered,
+  toggleBatchSort,
+  type BatchFilter,
+  type BatchSortColumn,
+  type CreatedFilter,
+} from '../lib/batchList';
 import { formatCount, formatDateTime } from '../lib/format';
+import { ariaSort } from '../lib/userList';
 import { useSession } from '../state/session';
 import type { UploadOutcome, UploadProgress } from '../../../shared/ipc';
 
 const IN_FLIGHT: DocumentStatus[] = ['queued', 'processing'];
+/** The most recent batches the list loads; filters and sorting work within these. */
+const LIST_LIMIT = 200;
 const ACCEPTED = /\.(pdf|png|jpe?g|tiff?|bmp|webp)$/i;
 
 function defaultBatchName(): string {
@@ -52,10 +72,113 @@ function Progress({ b }: { b: Batch }): ReactNode {
   );
 }
 
+/** Search, status, when it was made and sort, with content chips that count within the other filters. */
+function BatchFilters({
+  filter,
+  onChange,
+  batches,
+  shown,
+}: {
+  filter: BatchFilter;
+  onChange: (f: BatchFilter) => void;
+  batches: Batch[];
+  shown: number;
+}): ReactNode {
+  const counts = contentCounts(batches, filter);
+  const set = (part: Partial<BatchFilter>): void => onChange({ ...filter, ...part });
+  const current = batchSortValue(filter.sort);
+  return (
+    <>
+      <div className="queue-tools user-tools">
+        <div className="search">
+          <label htmlFor="batch-search" className="sr-only">
+            Search batches
+          </label>
+          <input
+            id="batch-search"
+            className="input"
+            type="search"
+            placeholder="Search batch name"
+            value={filter.q}
+            maxLength={100}
+            onChange={(e) => set({ q: e.target.value })}
+            onKeyDown={(e) => {
+              if (e.key === 'Escape') set({ q: '' });
+            }}
+          />
+        </div>
+        <label className="sort">
+          <span className="muted small">Status</span>
+          <select
+            className="input"
+            value={filter.status}
+            onChange={(e) => set({ status: e.target.value as BatchFilter['status'] })}
+          >
+            <option value="all">All</option>
+            {Object.entries(BATCH_STATUS_LABEL).map(([v, label]) => (
+              <option key={v} value={v}>
+                {label}
+              </option>
+            ))}
+          </select>
+        </label>
+        <label className="sort">
+          <span className="muted small">Created</span>
+          <select className="input" value={filter.created} onChange={(e) => set({ created: e.target.value as CreatedFilter })}>
+            {CREATED_FILTERS.map((o) => (
+              <option key={o.value} value={o.value}>
+                {o.label}
+              </option>
+            ))}
+          </select>
+        </label>
+        <label className="sort">
+          <span className="muted small">Sort</span>
+          <select className="input" value={current} onChange={(e) => set({ sort: batchSortFrom(e.target.value) })}>
+            {BATCH_SORTS.find((o) => o.value === current) ? null : <option value={current}>Column order</option>}
+            {BATCH_SORTS.map((o) => (
+              <option key={o.value} value={o.value}>
+                {o.label}
+              </option>
+            ))}
+          </select>
+        </label>
+      </div>
+      <div className="chips user-chips" role="group" aria-label="Filter by what is in the batch">
+        {CONTENT_FILTERS.map((c) => {
+          const on = filter.content === c.value;
+          return (
+            <button
+              key={c.value}
+              type="button"
+              className={`chip${on ? ' chip-on' : ''}`}
+              aria-pressed={on}
+              title={c.title}
+              onClick={() => set({ content: c.value })}
+            >
+              {c.label}
+              <span className="chip-n">{counts[c.value]}</span>
+            </button>
+          );
+        })}
+        {isBatchFiltered(filter) ? (
+          <span className="user-shown muted small" role="status">
+            Showing {shown} of {batches.length}
+            {' · '}
+            <button type="button" className="link" onClick={() => onChange({ ...DEFAULT_BATCH_FILTER, sort: filter.sort })}>
+              Clear filters
+            </button>
+          </span>
+        ) : null}
+      </div>
+    </>
+  );
+}
+
 export function BatchesScreen(): ReactNode {
   const { companyId, company, can, readOnly, navigate, notify } = useSession();
   const list = useLoad(
-    () => (companyId ? get<Batch[]>(`/api/companies/${companyId}/batches`, { limit: 100 }) : Promise.resolve([])),
+    () => (companyId ? get<Batch[]>(`/api/companies/${companyId}/batches`, { limit: LIST_LIMIT }) : Promise.resolve([])),
     [companyId],
   );
   const [name, setName] = useState('');
@@ -70,6 +193,14 @@ export function BatchesScreen(): ReactNode {
   const [dragging, setDragging] = useState(false);
   const [phone, setPhone] = useState(false);
   const open = (list.data ?? []).filter((b) => b.status === 'open' || b.status === 'paused');
+  const [filter, setFilter] = useState<BatchFilter>(DEFAULT_BATCH_FILTER);
+  const shown = useMemo(() => filterBatches(list.data ?? [], filter), [list.data, filter]);
+  const sortBy = (by: BatchSortColumn): void => setFilter((f) => ({ ...f, sort: toggleBatchSort(f.sort, by) }));
+  const heading = (label: string, by: BatchSortColumn): ReactNode => (
+    <SortHeading label={label} state={ariaSort(filter.sort, by)} onSort={() => sortBy(by)} />
+  );
+  // the company changes the list, so its filters start again
+  useEffect(() => setFilter(DEFAULT_BATCH_FILTER), [companyId]);
   const targetBatch = open.find((b) => b.id === target) ?? open[0];
 
   // poll every 2 s while anything is queued or being read
@@ -346,26 +477,42 @@ export function BatchesScreen(): ReactNode {
         <Empty>No batches yet for this company. Drop invoices above to start one.</Empty>
       ) : null}
       {list.data && list.data.length > 0 ? (
+        <BatchFilters filter={filter} onChange={setFilter} batches={list.data} shown={shown.length} />
+      ) : null}
+      {list.data && list.data.length >= LIST_LIMIT ? (
+        <p className="small muted">
+          The {formatCount(LIST_LIMIT)} most recent batches are listed. Find an older invoice in the Document queue.
+        </p>
+      ) : null}
+      {list.data && list.data.length > 0 && shown.length === 0 ? (
+        <Empty>
+          No batch matches these filters.{' '}
+          <button type="button" className="link" onClick={() => setFilter({ ...DEFAULT_BATCH_FILTER, sort: filter.sort })}>
+            Clear filters
+          </button>
+        </Empty>
+      ) : null}
+      {shown.length > 0 ? (
         <table className="table">
           <thead>
             <tr>
-              <th>Batch</th>
-              <th>Status</th>
+              {heading('Batch', 'name')}
+              {heading('Status', 'status')}
               <th>Progress</th>
-              <th>Documents</th>
-              <th>Created</th>
+              {heading('Documents', 'documents')}
+              {heading('Created', 'created')}
               <th className="right">Actions</th>
             </tr>
           </thead>
           <tbody>
-            {list.data.map((b) => (
+            {shown.map((b) => (
               <tr key={b.id}>
                 <td>
                   <button type="button" className="link" onClick={() => navigate({ name: 'queue', batchId: b.id })}>
                     {b.name}
                   </button>
                 </td>
-                <td className="cap">{b.status}</td>
+                <td>{BATCH_STATUS_LABEL[b.status] ?? b.status}</td>
                 <td>{b.documents ? <Progress b={b} /> : <span className="muted">No files</span>}</td>
                 <td className="small">
                   {Object.entries(b.documents_by_status)
