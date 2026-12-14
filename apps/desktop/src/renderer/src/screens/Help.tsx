@@ -143,12 +143,16 @@ export function HelpScreen({ guide }: { guide?: string }): ReactNode {
   const { navigate, can } = useSession();
   return (
     <div className="help">
-      <PageHeader title="Help" sub="Step-by-step guides, how Invoice Parser works and what its labels mean" />
+      <PageHeader title="Help" sub="Short how-tos, and what the labels mean" />
 
       <HowTo guide={guide} />
+      <section className="card" aria-labelledby="h-more">
+        <h2 id="h-more">Good to know</h2>
 
-      <section className="card" aria-labelledby="h-flow">
-        <h2 id="h-flow">From invoice to Tally</h2>
+      <details className="guide" id="h-flow">
+        <summary>
+          <span className="guide-title">From invoice to Tally</span>
+        </summary>
         <ol className="help-steps">
           {STEPS.map(([t, d]) => (
             <li key={t}>
@@ -168,10 +172,12 @@ export function HelpScreen({ guide }: { guide?: string }): ReactNode {
           ) : null}
           .
         </p>
-      </section>
+      </details>
 
-      <section className="card" aria-labelledby="h-phone">
-        <h2 id="h-phone">Paper invoices: photograph with a phone</h2>
+      <details className="guide" id="h-phone">
+        <summary>
+          <span className="guide-title">Paper invoices: photograph with a phone</span>
+        </summary>
         <ol className="help-steps">
           <li>
             In <strong>Batches & upload</strong>, choose <strong>Photograph with phone…</strong>, choose how long the
@@ -196,11 +202,12 @@ export function HelpScreen({ guide }: { guide?: string }): ReactNode {
           shadows and reflections. Handwritten bill-book entries are not read reliably. A Firm Admin has to turn
           phone capture on first.
         </p>
-      </section>
+      </details>
 
-      <div className="grid-2">
-        <section className="card" aria-labelledby="h-doc">
-          <h2 id="h-doc">Document status</h2>
+        <details className="guide" id="h-doc">
+          <summary>
+            <span className="guide-title">Document status</span>
+          </summary>
           <dl className="gloss">
             {DOC_STATUSES.map(([s, d]) => (
               <div key={s}>
@@ -211,10 +218,11 @@ export function HelpScreen({ guide }: { guide?: string }): ReactNode {
               </div>
             ))}
           </dl>
-        </section>
-        <div>
-          <section className="card" aria-labelledby="h-field">
-            <h2 id="h-field">Field status</h2>
+        </details>
+          <details className="guide" id="h-field">
+            <summary>
+              <span className="guide-title">Field status</span>
+            </summary>
             <dl className="gloss">
               {FIELD_STATUSES.map(([s, d]) => (
                 <div key={s}>
@@ -225,9 +233,11 @@ export function HelpScreen({ guide }: { guide?: string }): ReactNode {
                 </div>
               ))}
             </dl>
-          </section>
-          <section className="card" aria-labelledby="h-src">
-            <h2 id="h-src">Where a value came from</h2>
+          </details>
+          <details className="guide" id="h-src">
+            <summary>
+              <span className="guide-title">Where a value came from</span>
+            </summary>
             <dl className="gloss">
               {METHODS.map(([m, d]) => (
                 <div key={m}>
@@ -238,13 +248,12 @@ export function HelpScreen({ guide }: { guide?: string }): ReactNode {
                 </div>
               ))}
             </dl>
-          </section>
-        </div>
-      </div>
+          </details>
 
-      <div className="grid-2">
-        <section className="card" aria-labelledby="h-terms">
-          <h2 id="h-terms">Terms</h2>
+        <details className="guide" id="h-terms">
+          <summary>
+            <span className="guide-title">Terms</span>
+          </summary>
           <dl className="gloss gloss-text">
             {TERMS.map(([t, d]) => (
               <div key={t}>
@@ -253,10 +262,11 @@ export function HelpScreen({ guide }: { guide?: string }): ReactNode {
               </div>
             ))}
           </dl>
-        </section>
-        <div>
-          <section className="card" aria-labelledby="h-roles">
-            <h2 id="h-roles">Roles</h2>
+        </details>
+          <details className="guide" id="h-roles">
+            <summary>
+              <span className="guide-title">Roles</span>
+            </summary>
             <dl className="gloss gloss-text">
               {ROLES.map(([t, d]) => (
                 <div key={t}>
@@ -265,9 +275,11 @@ export function HelpScreen({ guide }: { guide?: string }): ReactNode {
                 </div>
               ))}
             </dl>
-          </section>
-          <section className="card" aria-labelledby="h-keys">
-            <h2 id="h-keys">Useful keys</h2>
+          </details>
+          <details className="guide" id="h-keys">
+            <summary>
+              <span className="guide-title">Useful keys</span>
+            </summary>
             <dl className="gloss">
               {KEYS.map(([k, d]) => (
                 <div key={k}>
@@ -278,9 +290,11 @@ export function HelpScreen({ guide }: { guide?: string }): ReactNode {
                 </div>
               ))}
             </dl>
-          </section>
-          <section className="card" aria-labelledby="h-trouble">
-            <h2 id="h-trouble">When something looks wrong</h2>
+          </details>
+          <details className="guide" id="h-trouble">
+            <summary>
+              <span className="guide-title">When something looks wrong</span>
+            </summary>
             <ul className="compact-list">
               <li>
                 <strong>Many uncertain fields on a scan:</strong> rescan at 300 dpi, flat and straight, in good light.
@@ -305,9 +319,8 @@ export function HelpScreen({ guide }: { guide?: string }): ReactNode {
                 your Firm Admin to start it.
               </li>
             </ul>
-          </section>
-        </div>
-      </div>
+          </details>
+      </section>
     </div>
   );
 }

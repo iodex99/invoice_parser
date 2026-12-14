@@ -1,13 +1,10 @@
 import { describe, expect, it } from 'vitest';
-import { companySteps, gstinProblem, ledgerCount, progressOf, type CompanyDraftView, type StepKey } from './companySteps';
+import { companySteps, gstinProblem, ledgerCount, optionsSummary, progressOf, type CompanyDraftView, type StepKey } from './companySteps';
 
 const draft = (over: Partial<CompanyDraftView> = {}): CompanyDraftView => ({
   name: 'Maharashtra Demo Traders',
   gstins: ['27AAKFM4521Q1ZR'],
-  pans: [],
-  stateCode: '27',
   tallyRead: false,
-  tallyNotes: 0,
   mapping: {},
   ...over,
 });
@@ -29,42 +26,38 @@ describe('gstinProblem', () => {
 });
 
 describe('companySteps', () => {
-  it('has five steps ending in review', () => {
-    expect(companySteps(draft()).map((s) => s.key)).toEqual(['tally', 'details', 'ledgers', 'options', 'review']);
+  it('starts with the company, then the Tally file, then ledger names', () => {
+    expect(companySteps(draft()).map((s) => s.key)).toEqual(['details', 'tally', 'ledgers']);
   });
-  it('treats reading Tally masters as optional until done', () => {
-    expect(byKey(draft()).tally?.state).toBe('optional');
-    const read = byKey(draft({ tallyRead: true, tallyNotes: 2 })).tally;
-    expect(read?.state).toBe('done');
-    expect(read?.summary).toMatch(/2 note/);
+  it('asks for the name first and flags a bad or missing GSTIN', () => {
+    expect(byKey(draft({ name: ' ' })).details).toMatchObject({ state: 'todo', summary: 'Name and GSTIN' });
+    expect(byKey(draft({ gstins: ['27AAKFM4521Q1ZS'] })).details).toMatchObject({ state: 'check', summary: 'Check the GSTIN' });
+    expect(byKey(draft({ gstins: [] })).details).toMatchObject({ state: 'check', summary: 'No GSTIN yet' });
+    expect(byKey(draft()).details).toMatchObject({ state: 'done', summary: '27AAKFM4521Q1ZR' });
   });
-  it('asks for a name and flags a bad GSTIN', () => {
-    expect(byKey(draft({ name: ' ' })).details?.summary).toBe('Name needed');
-    expect(byKey(draft({ name: ' ' })).review?.state).toBe('todo');
-    expect(byKey(draft({ gstins: ['27AAKFM4521Q1ZS'] })).details?.state).toBe('check');
+  it('keeps the Tally file optional', () => {
+    expect(byKey(draft()).tally).toMatchObject({ state: 'optional', summary: 'Optional' });
+    expect(byKey(draft({ tallyRead: true })).tally).toMatchObject({ state: 'done', summary: 'Read' });
   });
-  it('counts ledger names as set, never as errors', () => {
-    const none = byKey(draft()).ledgers;
-    expect(none?.state).toBe('todo');
-    expect(none?.summary).toMatch(/^0 of \d+ set; the rest use standard names$/);
-    const some = byKey(draft({ mapping: { purchase_ledger: 'Purchase Account', voucher_type_names: { sales: 'Sales' } } }));
-    expect(some.ledgers?.state).toBe('check');
-    expect(ledgerCount({ purchase_ledger: 'Purchase Account', voucher_type_names: { sales: 'Sales' } }).set).toBe(2);
+  it('never blocks on ledger names: empty ones use the standard names', () => {
+    expect(byKey(draft()).ledgers).toMatchObject({ state: 'done', summary: 'Standard names' });
+    const m = { purchase_ledger: 'Purchase Account', voucher_type_names: { sales: 'Sales' } };
+    expect(ledgerCount(m).set).toBe(2);
+    expect(byKey(draft({ mapping: m })).ledgers?.summary).toBe(`2 of ${ledgerCount(m).total} filled in`);
   });
-  it('sums options in one line', () => {
-    expect(byKey(draft({ mapping: { use_inventory: true, bill_by_bill: false } })).options?.summary).toBe(
-      'Inventory on · no bill references · TDS at payment',
-    );
+  it('sums the settings in a few words', () => {
+    expect(optionsSummary({})).toBe('Accounts only · bill-wise');
+    expect(optionsSummary({ use_inventory: true, bill_by_bill: false, deduct_tds: true })).toBe('Stock items · no bills · TDS');
   });
 });
 
 describe('progressOf', () => {
-  it('moves only as steps are visited', () => {
-    const steps = companySteps(draft({ mapping: {} }));
-    expect(progressOf(steps, new Set<StepKey>())).toEqual({ done: 0, total: 4 });
-    expect(progressOf(steps, new Set<StepKey>(['tally', 'details', 'options']))).toEqual({ done: 3, total: 4 });
+  it('moves as steps are seen', () => {
+    const steps = companySteps(draft());
+    expect(progressOf(steps, new Set<StepKey>())).toEqual({ done: 0, total: 3 });
+    expect(progressOf(steps, new Set<StepKey>(['details', 'tally']))).toEqual({ done: 2, total: 3 });
   });
-  it('counts read Tally masters at once', () => {
-    expect(progressOf(companySteps(draft({ tallyRead: true })), new Set<StepKey>()).done).toBe(1);
+  it('does not count the company step until it has a name', () => {
+    expect(progressOf(companySteps(draft({ name: '' })), new Set<StepKey>(['details'])).done).toBe(0);
   });
 });

@@ -21,41 +21,30 @@ read-only, and is asked to tell the Firm Admin.
 
 The **Dashboard** shows a getting-started checklist. Work through it top to bottom:
 
-1. **Add a client company** (Companies → New company): its name, GSTIN(s) and state. The GSTIN decides whether
-   an invoice is a purchase or a sale for this company. The form goes in five short steps with a progress bar
-   (*From TallyPrime*, *Company*, *Tally ledgers*, *Options*, *Review*); click a step to go back to it. Only the
-   name is required: ledger names left empty use the standard names, and ledger groups stay folded with a count
-   (for example *3 of 5 set*) until opened. A GSTIN with a wrong check character is flagged as you type.
-   *Review* lists each step with anything still to look at before *Create company*. The company list shows how
-   far each company's Tally setup is.
-   **Quickest:** in the client's TallyPrime, *Export → Masters*, Type of Master **All Masters**, format **JSON**,
-   then in the new-company form click *Choose masters files…*. All Masters holds everything the other choices
-   (All Accounting, Inventory, Payroll and Statutory Masters) hold, plus the company's GST registration, so it is
-   the one file to export. If you already have the parts, choose them together and they are read as one; the form
-   shows what each file added (for example, Statutory Masters holds income-tax masters that no invoice uses).
-   Without the All Masters file the GSTIN is not filled in; type it yourself.
-   The files are read on this server and fill the GSTIN, state, PAN
-   and the Tally ledger names: sales and purchase (local, interstate, exempt), CGST/SGST/IGST, round-off,
-   voucher types, units, and each party's ledger by its GSTIN. Where the file is ambiguous (two possible sales
-   ledgers, one GSTIN on two ledgers) nothing is chosen and the form says so. Type the company name, check the
-   rest and save. The masters' names are kept with the company, and every export then marks any ledger, stock
-   item or unit it needs that the client's Tally does not have yet. The GST rate of each stock item (set on the
-   item, or on its stock group) is kept too: an invoice line for that item (matched by its exact name, the stock
-   item it is mapped to, or an HSN whose items all share one rate) whose GST rate differs is marked *Needs
-   review*, with both rates shown. Nothing is changed; you decide which is right. Read the file again
-   (Companies → Edit) after masters or rates are changed in Tally.
-   The masters also give: the expense ledger for each SAC set on a ledger in Tally (a courier bill with SAC
-   996812 goes to *Courier & Postage*), the export sales ledger, TDS natures of payment with their rates and
-   thresholds, and party ledgers kept in a foreign currency. If the masters have TDS set up, the form offers
-   *Deduct TDS on purchase bills*: purchase bills for those expenses then post the TDS ledger and the party net of
-   TDS, rounded to the rupee. A bill under the threshold, or one where the rate is unclear, is marked *Needs
-   review* and posted without TDS. Bills from a party kept in dollars or another currency are left out of the
-   export (the template has no exchange-rate column); enter those in Tally. A bill marked *reverse charge* is
-   exported with *Applicable for Reverse Charge* set; an unregistered supplier's GSTIN may then be empty, which
-   needs review instead of blocking.
-2. **Set the Tally ledger names** (Companies → Edit → *Tally ledgers* step), if not filled from Tally above. Use
-   the names exactly as they exist in the client's TallyPrime company. `{rate}` stands for the full GST rate and `{half}` for the CGST/SGST rate;
-   the form shows what each pattern gives at 18%. Leave a field empty to use the standard name.
+1. **Add a client company** (Companies → New company). Three steps, with a progress bar:
+   1. *Company:* the name and GSTIN. The state comes from the GSTIN. A GSTIN with a typing mistake is flagged.
+      PAN, other names and the rest are under *More details*.
+   2. *Tally file* (optional): in the client's TallyPrime, *Export → Masters*, **All Masters**, **JSON**. Click
+      *Choose Tally file…* and pick it. No file? Click *Skip*.
+   3. *Ledger names:* names exactly as in the client's Tally. An empty box uses the standard name. Each group is
+      folded with a count until opened. *Settings* holds stock items (inventory), bill-wise details and TDS.
+   Click *Create company*. Change anything later with *Edit*.
+
+   **What the Tally file does.** It is read on this server only. It fills the PAN, the ledger names (sales and
+   purchase, GST, round-off, voucher types, units, each party by GSTIN) and keeps the client's masters so every
+   export can say which ones are missing in Tally. Where the file is unclear (two possible sales ledgers), nothing
+   is chosen and a note says so. It also gives:
+   * each stock item's GST rate: an invoice line whose rate differs is marked *Needs review*;
+   * the expense ledger for each SAC (a courier bill goes to *Courier & Postage*);
+   * TDS natures of payment: with *Deduct TDS on purchase bills* on, purchase bills post TDS, rounded to the
+     rupee; a bill under the threshold or with an unclear rate is marked *Needs review* instead;
+   * party ledgers kept in a foreign currency: those bills are left out of the export; enter them in Tally;
+   * reverse charge: a bill marked so is exported with *Applicable for Reverse Charge* set.
+
+   Read the file again (Companies → Edit → *Tally file*) after masters or rates change in Tally. If you only have
+   the parts (Accounting, Inventory, Statutory, Payroll Masters), choose them together; they are read as one.
+2. **Ledger names without a Tally file:** in the *Ledger names* step, `{rate}` stands for the full GST rate and
+   `{half}` for the CGST/SGST rate; the form shows what each pattern gives at 18%.
 3. **Add your team** (Users → New user). Give everyone their own sign-in. Tick *Require two-step sign-in* for
    anyone who must use it; they set it up at their first sign-in and cannot turn it off. The *Required* tick in
    the user list's *Two-step* column changes it later for each person. Someone already signed in when it is

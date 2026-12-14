@@ -143,10 +143,12 @@ All notable changes. Versions follow semantic versioning. Dates are IST.
   users and backups.
 
 ### Changed
-- **Company form in steps:** adding or editing a company goes in five steps (From TallyPrime, Company, Tally
-  ledgers, Options, Review) with a progress bar instead of one long form. Ledger groups are folded with a count of
-  names set; options have a line each on what they do; a GSTIN's check character is checked as it is typed; Review
-  lists what is left to look at. The company list shows each company's Tally setup.
+- **Company form in three steps** with a progress bar instead of one long form: *Company* (name and GSTIN first;
+  the rest under *More details*), *Tally file* (optional, *Skip* without one) and *Ledger names* (folded groups
+  with a count; the settings fold the same way). A GSTIN's check character is checked as it is typed. The company
+  list shows each company's Tally setup.
+- **Help:** the how-to guides are short (at most four one-line steps), and the reference sections fold under
+  *Good to know*.
 - **Export details as a checklist:** each export says whether it is ready to import or how many things to look at
   (masters not in Tally, documents left out, warnings). Missing masters come first, grouped in the order Tally
   needs them; the full master list is folded away; the TallyPrime import steps are numbered. Master kinds are now

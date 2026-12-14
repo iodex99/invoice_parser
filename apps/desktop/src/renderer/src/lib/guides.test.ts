@@ -11,6 +11,14 @@ describe('how-to guides', () => {
     for (const g of GUIDES) expect(g.steps.length).toBeGreaterThan(1);
   });
 
+  it('stay short', () => {
+    for (const g of GUIDES) {
+      expect(g.steps.length).toBeLessThanOrEqual(4);
+      for (const step of g.steps) expect(step.length).toBeLessThanOrEqual(130);
+      expect((g.tip ?? '').length).toBeLessThanOrEqual(90);
+    }
+  });
+
   it('show only what the person may do', () => {
     const ids = findGuides('', staff).map((g) => g.id);
     expect(ids).toContain('upload');

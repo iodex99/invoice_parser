@@ -58,7 +58,7 @@ function toDraft(c: Company | null): Draft {
   };
 }
 
-const STEP_ORDER: StepKey[] = ['tally', 'details', 'ledgers', 'options', 'review'];
+const STEP_ORDER: StepKey[] = ['details', 'tally', 'ledgers'];
 
 function CompanyEditor({
   company,
@@ -76,38 +76,39 @@ function CompanyEditor({
   const [stale, setStale] = useState(false);
   const [busy, setBusy] = useState(false);
   const ledger = useMemo(() => parseLedgerJson(d.ledger), [d.ledger]);
-  // each part of the ledger form reports whether it can be saved (a name list with a typing error cannot)
-  const [partOk, setPartOk] = useState<Record<string, boolean>>({});
-  const ledgerFormOk = Object.values(partOk).every(Boolean);
+  // the ledger form reports whether it can be saved (a name list with a typing error cannot)
+  const [ledgerFormOk, setLedgerFormOk] = useState(true);
   const [tally, setTally] = useState<TallyMastersSuggestion | null>(null);
+  const [added, setAdded] = useState<string[]>([]); // GSTINs the Tally file added to those typed
   const [reading, setReading] = useState(false);
   const [fills, setFills] = useState(0); // remounts the ledger form so it shows names filled from Tally
   const editable = can('manage_companies') && !readOnly;
   const set = <K extends keyof Draft>(k: K, v: Draft[K]): void => setD((x) => ({ ...x, [k]: v }));
-  // a new company starts at the first step; an existing one opens on its details, every step already seen
-  const [step, setStep] = useState<StepKey>(company ? 'details' : 'tally');
-  const [visited, setVisited] = useState<Set<StepKey>>(() => new Set(company ? STEP_ORDER : []));
+  // every company opens on its name and GSTIN; an existing one has every step already seen
+  const [step, setStep] = useState<StepKey>('details');
+  const [seen, setSeen] = useState<Set<StepKey>>(() => new Set(company ? STEP_ORDER : []));
+  const gstins = lines(d.gstins);
   const steps = companySteps({
     name: d.name,
-    gstins: lines(d.gstins),
-    pans: lines(d.pans),
-    stateCode: d.state_code,
+    gstins,
     tallyRead: !!tally || !!company?.tally_masters,
-    tallyNotes: tally?.notes.length ?? 0,
     mapping: ledger.ok ? ledger.value : {},
   });
-  const progress = progressOf(steps, visited);
-  const locked = !ledger.ok || !ledgerFormOk ? 'Fix the highlighted entry first.' : null;
+  const progress = progressOf(steps, new Set([...seen, step]));
+  const locked = !d.name.trim()
+    ? 'Enter the company name first.'
+    : !ledger.ok || !ledgerFormOk
+      ? 'Fix the highlighted entry first.'
+      : null;
   const go = (k: StepKey): void => {
     if (locked && k !== step) return;
-    setVisited((v) => new Set(v).add(step));
+    setSeen((v) => new Set(v).add(step));
     setStep(k);
   };
   const at = STEP_ORDER.indexOf(step);
-  const gstinIssues = lines(d.gstins)
-    .map(gstinProblem)
-    .filter((x): x is string => !!x);
-  const partValidity = (part: string) => (ok: boolean) => setPartOk((x) => (x[part] === ok ? x : { ...x, [part]: ok }));
+  const last = at === STEP_ORDER.length - 1;
+  const gstinIssues = gstins.map(gstinProblem).filter((x): x is string => !!x);
+  const canSave = !!d.name.trim() && ledger.ok && ledgerFormOk;
 
   const save = async (): Promise<void> => {
     if (!ledger.ok || !ledgerFormOk) {
@@ -122,7 +123,7 @@ function CompanyEditor({
     setError(null);
     const body = {
       name: d.name.trim(),
-      gstins: lines(d.gstins),
+      gstins,
       aliases: lines(d.aliases),
       pans: lines(d.pans),
       state_code: d.state_code || null,
@@ -154,6 +155,7 @@ function CompanyEditor({
       const r = unwrap(await window.ip.chooseTallyMasters());
       if (r.cancelled) return;
       const s = r.suggestion;
+      setAdded(s.gstins.filter((g) => !gstins.includes(g)));
       setD((x) => ({
         ...x,
         gstins: mergeLines(x.gstins, s.gstins),
@@ -183,79 +185,20 @@ function CompanyEditor({
     }
   };
 
-  const tallyStep = (
-    <div className="stack">
-      {editable ? (
-        <div className="tally-fill">
-          <div>
-            <strong>{company ? 'Read the TallyPrime masters again' : 'Fill this company from TallyPrime'}</strong>
-            <p className="small muted">
-              In the client’s TallyPrime: <strong>Export → Masters</strong>, Type of Master <strong>All Masters</strong>,
-              format <strong>JSON</strong>. The file is read on this server and fills the GSTIN, state, PAN and every
-              Tally name in the next steps; you can change anything before saving.
-            </p>
-          </div>
-          <Button variant={tally ? 'secondary' : 'primary'} busy={reading} onClick={() => void readTally()}>
-            Choose masters files…
-          </Button>
-        </div>
-      ) : null}
-      {tally ? (
-        <Notice kind="success">
-          Read from Tally: {tallySummary(tally.counts)}.
-          {tally.sources.length > 1 ? (
-            <ul className="compact-list small">
-              {tally.sources.map((src, i) => (
-                <li key={i}>
-                  File {i + 1}: {sourceLine(src)}
-                </li>
-              ))}
-            </ul>
-          ) : null}
-        </Notice>
-      ) : company?.tally_masters ? (
-        <p className="small muted">
-          TallyPrime masters read on {formatDateTime(company.tally_masters.imported_at)} (
-          {formatCount(company.tally_masters.counts.ledgers ?? 0)} ledgers). Exports are checked against them. Read them
-          again after ledgers, items, godowns or voucher types change in Tally.
-        </p>
-      ) : (
-        <p className="small muted">
-          No TallyPrime file? Go on to the next step and type the details yourself; ledger names left empty use the
-          standard names.
-        </p>
-      )}
-      {tally?.notes.length ? (
-        <div className="note-list">
-          <div className="label">Worth knowing ({tally.notes.length})</div>
-          <ul className="compact-list small">
-            {tally.notes.map((n) => (
-              <li key={n}>{n}</li>
-            ))}
-          </ul>
-        </div>
-      ) : null}
-    </div>
-  );
-
   const detailsStep = (
     <div className="stack">
       <TextField label="Company name" value={d.name} onChange={(v) => set('name', v)} required maxLength={256} />
-      <div className="grid-2">
-        <TextAreaField
-          label="GSTINs (one per line)"
-          value={d.gstins}
-          onChange={(v) => set('gstins', v.toUpperCase())}
-          rows={2}
-          hint="Decides whether an invoice is a sale or a purchase for this company."
-        />
-        <TextField
-          label="State code"
-          value={d.state_code}
-          onChange={(v) => set('state_code', v.replace(/\D/g, '').slice(0, 2))}
-          hint="Two digits, e.g. 27 for Maharashtra. Taken from the first GSTIN if left empty."
-        />
-      </div>
+      <TextAreaField
+        label="GSTIN"
+        value={d.gstins}
+        onChange={(v) => set('gstins', v.toUpperCase())}
+        rows={2}
+        hint={
+          gstins.length && !gstinIssues.length
+            ? `State ${gstins[0]!.slice(0, 2)}, from the GSTIN. More than one GSTIN? One per line.`
+            : 'Tells sales from purchases for this company. More than one? One per line.'
+        }
+      />
       {gstinIssues.length ? (
         <Notice kind="warning">
           {gstinIssues.map((g) => (
@@ -265,70 +208,112 @@ function CompanyEditor({
       ) : null}
       <details className="lm-fold">
         <summary>
-          <span className="lm-fold-title">More: PANs, other names, credit notes{company ? ', archive' : ''}</span>
+          <span className="lm-fold-title">More details</span>
           <span className="lm-chip">Optional</span>
         </summary>
         <div className="lm-fold-body stack">
           <div className="grid-2">
-            <TextAreaField label="PANs (one per line)" value={d.pans} onChange={(v) => set('pans', v.toUpperCase())} rows={2} />
+            <TextAreaField label="PAN" value={d.pans} onChange={(v) => set('pans', v.toUpperCase())} rows={2} />
             <TextAreaField
-              label="Other names (one per line)"
+              label="Other names"
               value={d.aliases}
               onChange={(v) => set('aliases', v)}
               rows={2}
-              hint="Trade names on invoices, so they are matched to this company."
+              hint="Trade names printed on invoices. One per line."
             />
           </div>
           <div className="grid-2">
+            <TextField
+              label="State code"
+              value={d.state_code}
+              onChange={(v) => set('state_code', v.replace(/\D/g, '').slice(0, 2))}
+              hint="Only needed without a GSTIN, e.g. 27 for Maharashtra."
+            />
             <SelectField<VoucherCategory>
-              label="A credit note received from a supplier is booked as"
+              label="A supplier’s credit note is booked as"
               value={d.received}
               onChange={(v) => set('received', v)}
               options={[
-                { value: 'debit_note', label: 'Debit note (default)' },
+                { value: 'debit_note', label: 'Debit note (usual)' },
                 { value: 'credit_note', label: 'Credit note' },
                 { value: 'purchase', label: 'Purchase' },
                 { value: 'sales', label: 'Sales' },
               ]}
             />
-            {company ? (
-              <div className="form-row">
-                <span className="label">Status</span>
-                <label className="check">
-                  <input type="checkbox" checked={d.archived} onChange={(e) => set('archived', e.target.checked)} /> Archived
-                </label>
-              </div>
-            ) : null}
           </div>
+          {company ? (
+            <label className="check">
+              <input type="checkbox" checked={d.archived} onChange={(e) => set('archived', e.target.checked)} /> Archived
+              (hidden from the company list)
+            </label>
+          ) : null}
         </div>
       </details>
     </div>
   );
 
-  const reviewStep = (
+  const tallyStep = (
     <div className="stack">
-      <p className="small muted">
-        {company ? 'Check each step, then save.' : 'Check each step, then create the company.'} Anything can be changed
-        later under Companies → Edit.
-      </p>
-      <ul className="review-steps">
-        {steps
-          .filter((s) => s.key !== 'review')
-          .map((s) => (
-            <li key={s.key} className={`st-${s.state}`}>
-              <span className="review-mark" aria-hidden>
-                {s.state === 'done' ? '✓' : s.state === 'optional' ? '–' : '!'}
-              </span>
-              <div>
-                <strong>{s.label}</strong>
-                <div className="small muted">{s.summary}</div>
-              </div>
-              <Button small variant="ghost" onClick={() => go(s.key)} disabled={!!locked}>
-                {editable ? 'Change' : 'View'}
-              </Button>
-            </li>
-          ))}
-      </ul>
+      {editable ? (
+        <div className="tally-fill">
+          <div>
+            <strong>{company?.tally_masters || tally ? 'Read the client’s Tally file again' : 'Fill the ledger names from the client’s Tally'}</strong>
+            <p className="small muted">
+              In TallyPrime: <strong>Export → Masters</strong>, choose <strong>All Masters</strong> and{' '}
+              <strong>JSON</strong>. Then choose that file here.
+            </p>
+          </div>
+          <Button variant={tally ? 'secondary' : 'primary'} busy={reading} onClick={() => void readTally()}>
+            Choose Tally file…
+          </Button>
+        </div>
+      ) : null}
+      {tally ? (
+        <>
+          <Notice kind="success">
+            Read {formatCount(tally.counts.ledgers ?? 0)} ledgers and {formatCount(tally.counts.stock_items ?? 0)} stock
+            items. The ledger names are filled in on the next step.
+            {added.length ? ` GSTIN ${added.join(', ')} added from the file.` : ''}
+          </Notice>
+          {tally.notes.length ? (
+            <details className="lm-fold">
+              <summary>
+                <span className="lm-fold-title">Worth a look</span>
+                <span className="lm-chip">{tally.notes.length}</span>
+              </summary>
+              <ul className="lm-fold-body compact-list small">
+                {tally.notes.map((n) => (
+                  <li key={n}>{n}</li>
+                ))}
+              </ul>
+            </details>
+          ) : null}
+          <details className="lm-fold">
+            <summary>
+              <span className="lm-fold-title">What was read</span>
+            </summary>
+            <div className="lm-fold-body small">
+              {tallySummary(tally.counts)}.
+              {tally.sources.length > 1 ? (
+                <ul className="compact-list">
+                  {tally.sources.map((src, i) => (
+                    <li key={i}>
+                      File {i + 1}: {sourceLine(src)}
+                    </li>
+                  ))}
+                </ul>
+              ) : null}
+            </div>
+          </details>
+        </>
+      ) : company?.tally_masters ? (
+        <p className="small muted">
+          Read on {formatDateTime(company.tally_masters.imported_at)}. Read it again after new ledgers or items are
+          added in Tally.
+        </p>
+      ) : (
+        <p className="small muted">No file? Click Skip. Standard names are used, and you can change them any time.</p>
+      )}
     </div>
   );
 
@@ -346,29 +331,18 @@ function CompanyEditor({
           unsaved changes here will be replaced).
         </Notice>
       ) : null}
-      <Stepper steps={steps} current={step} done={progress.done} onSelect={go} locked={locked} seen={visited} />
+      <Stepper steps={steps} current={step} done={progress.done} onSelect={go} locked={locked} seen={seen} />
       <fieldset disabled={!editable} className="wizard-body">
-        <div hidden={step !== 'tally'}>{tallyStep}</div>
         <div hidden={step !== 'details'}>{detailsStep}</div>
+        <div hidden={step !== 'tally'}>{tallyStep}</div>
         <div hidden={step !== 'ledgers'}>
           <LedgerMappingEditor
             key={`l-${version}-${fills}`}
-            part="ledgers"
             text={d.ledger}
             onText={(t) => set('ledger', t)}
-            onValidity={partValidity('ledgers')}
+            onValidity={setLedgerFormOk}
           />
         </div>
-        <div hidden={step !== 'options'}>
-          <LedgerMappingEditor
-            key={`o-${version}-${fills}`}
-            part="options"
-            text={d.ledger}
-            onText={(t) => set('ledger', t)}
-            onValidity={partValidity('options')}
-          />
-        </div>
-        <div hidden={step !== 'review'}>{reviewStep}</div>
       </fieldset>
       <ErrorBox message={error} />
       <div className="row between wizard-foot">
@@ -378,19 +352,20 @@ function CompanyEditor({
               Back
             </Button>
           ) : null}
+          {locked && editable ? <span className="small muted">{locked}</span> : null}
         </div>
         <div className="row gap">
-          {editable && company && step !== 'review' ? (
-            <Button busy={busy} disabled={!d.name.trim() || !ledger.ok || !ledgerFormOk} onClick={() => void save()}>
+          {editable && company && !last ? (
+            <Button busy={busy} disabled={!canSave} onClick={() => void save()}>
               Save changes
             </Button>
           ) : null}
-          {step !== 'review' ? (
+          {!last ? (
             <Button variant="primary" onClick={() => go(STEP_ORDER[at + 1]!)} disabled={!!locked}>
-              {step === 'tally' && !tally && !company ? 'Skip, enter by hand' : `Next: ${steps[at + 1]?.label}`}
+              {step === 'tally' && !tally && !company?.tally_masters ? 'Skip' : 'Next'}
             </Button>
           ) : editable ? (
-            <Button variant="primary" busy={busy} disabled={!d.name.trim() || !ledger.ok || !ledgerFormOk} onClick={() => void save()}>
+            <Button variant="primary" busy={busy} disabled={!canSave} onClick={() => void save()}>
               {company ? 'Save changes' : 'Create company'}
             </Button>
           ) : null}
@@ -518,8 +493,8 @@ function SetupChip({ c }: { c: Company }): ReactNode {
   const all = n.set === n.total;
   return (
     <span className={`lm-chip${read || all ? ' lm-chip-ok' : ''}`}
-      title={read ? `Tally masters read ${formatDateTime(c.tally_masters?.imported_at ?? null)}` : undefined}>
-      {read ? 'From Tally masters' : all ? 'All names set' : `${n.set} of ${n.total} names set`}
+      title={read ? `Tally file read ${formatDateTime(c.tally_masters?.imported_at ?? null)}` : undefined}>
+      {read ? 'From Tally file' : all ? 'All names filled in' : n.set ? `${n.set} of ${n.total} names filled in` : 'Standard names'}
     </span>
   );
 }
@@ -534,7 +509,7 @@ export function CompaniesScreen(): ReactNode {
     <div>
       <PageHeader
         title="Companies"
-        sub="Client companies whose invoices are processed. Each has its own GSTINs and Tally ledger names."
+        sub="The client companies whose invoices you process."
         actions={
           <>
             <label className="check">

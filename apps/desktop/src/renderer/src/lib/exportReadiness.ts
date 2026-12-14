@@ -45,7 +45,7 @@ export function readiness(s: ExportSummary): ReadinessCheck[] {
           key: 'masters',
           label: 'Masters in Tally',
           state: 'info',
-          detail: `Not checked: the file uses ${plural(total, 'master')}. Read the company's Tally masters (Companies → Edit) to have them checked, or make sure they exist in Tally.`,
+          detail: `Not checked. Make sure the ${plural(total, 'master')} the file uses exist in Tally, or add the client's Tally file to the company (Companies → Edit) to have them checked.`,
         }
       : missing
         ? {
@@ -54,7 +54,7 @@ export function readiness(s: ExportSummary): ReadinessCheck[] {
             state: 'act',
             detail: `${plural(missing, 'master')} of ${total} not in Tally. Create them in the client's company first, or correct the company's ledger settings and export again.`,
           }
-        : { key: 'masters', label: 'Masters in Tally', state: 'ok', detail: `All ${total} found in the Tally masters.` };
+        : { key: 'masters', label: 'Masters in Tally', state: 'ok', detail: `All ${total} are in the client's Tally.` };
   const excluded: ReadinessCheck = s.excluded.length
     ? {
         key: 'excluded',

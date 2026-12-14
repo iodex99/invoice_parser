@@ -9,7 +9,7 @@ export interface StepperStep<K extends string> {
   summary: string;
 }
 
-const STATE_TEXT = { done: 'done', todo: 'not started', check: 'to look at', optional: 'optional' } as const;
+const STATE_TEXT = { done: 'done', todo: 'not done yet', check: 'worth a look', optional: 'optional' } as const;
 
 export function Stepper<K extends string>({
   steps,
@@ -30,15 +30,13 @@ export function Stepper<K extends string>({
   seen?: ReadonlySet<K>;
 }): ReactNode {
   const index = steps.findIndex((s) => s.key === current);
-  const counted = steps.length - 1; // the last step (review) is where the bar ends, not a step to complete
-  const pct = Math.round((Math.min(done, counted) / counted) * 100);
+  const pct = Math.round((Math.min(done, steps.length) / steps.length) * 100);
   return (
     <nav className="stepper" aria-label="Steps">
-      <div className="stepper-head">
-        <span className="small">
+      <div className="stepper-head small">
+        <span>
           Step {index + 1} of {steps.length}: <strong>{steps[index]?.label}</strong>
         </span>
-        <span className="small muted">{pct}% complete</span>
       </div>
       <div
         className="stepper-bar"

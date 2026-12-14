@@ -6,7 +6,7 @@
  */
 import { LEDGER_SECTIONS, VOUCHER_TYPES, type LedgerSection } from './ledger';
 
-export type StepKey = 'tally' | 'details' | 'ledgers' | 'options' | 'review';
+export type StepKey = 'details' | 'tally' | 'ledgers';
 /** done: nothing to look at; todo: not started; check: something to look at; optional: may be skipped. */
 export type StepState = 'done' | 'todo' | 'check' | 'optional';
 
@@ -14,18 +14,15 @@ export interface StepInfo {
   key: StepKey;
   label: string;
   state: StepState;
-  /** One line on the step, e.g. "18 of 22 names set". */
+  /** A few words on the step, e.g. "12 of 26 filled in". */
   summary: string;
 }
 
 export interface CompanyDraftView {
   name: string;
   gstins: string[];
-  pans: string[];
-  stateCode: string;
   /** Masters were read now, or before (saved with the company). */
   tallyRead: boolean;
-  tallyNotes: number;
   mapping: Record<string, unknown>;
 }
 
@@ -70,61 +67,54 @@ export function ledgerCount(m: Record<string, unknown>): SectionCount {
 
 export function optionsSummary(m: Record<string, unknown>): string {
   return [
-    m.use_inventory === true ? 'Inventory on' : 'Accounts only',
-    m.bill_by_bill === false ? 'no bill references' : 'bill-by-bill',
-    m.deduct_tds === true ? 'TDS deducted' : 'TDS at payment',
+    m.use_inventory === true ? 'Stock items' : 'Accounts only',
+    m.bill_by_bill === false ? 'no bills' : 'bill-wise',
+    ...(m.deduct_tds === true ? ['TDS'] : []),
   ].join(' · ');
 }
 
+/**
+ * The three steps: the company itself first (only its name is required), then the client's Tally file (optional;
+ * it fills the ledger names), then the ledger names (empty ones use the standard names, so nothing there blocks).
+ */
 export function companySteps(d: CompanyDraftView): StepInfo[] {
-  const badGstins = d.gstins.filter((g) => gstinProblem(g)).length;
-  const ledgers = ledgerCount(d.mapping);
-  const detailsState: StepState = !d.name.trim() || badGstins ? 'check' : d.gstins.length ? 'done' : 'check';
-  const detailsSummary = !d.name.trim()
-    ? 'Name needed'
-    : badGstins
-      ? `${badGstins} GSTIN(s) to check`
-      : d.gstins.length
-        ? `${d.gstins.length} GSTIN(s)${d.stateCode ? `, state ${d.stateCode}` : ''}`
-        : 'No GSTIN: invoices cannot be told apart as sales or purchases';
-  const steps: StepInfo[] = [
+  const bad = d.gstins.filter((g) => gstinProblem(g)).length;
+  const named = ledgerCount(d.mapping);
+  return [
+    {
+      key: 'details',
+      label: 'Company',
+      state: !d.name.trim() ? 'todo' : bad || !d.gstins.length ? 'check' : 'done',
+      summary: !d.name.trim()
+        ? 'Name and GSTIN'
+        : bad
+          ? 'Check the GSTIN'
+          : d.gstins.length
+            ? d.gstins.length === 1
+              ? d.gstins[0]!
+              : `${d.gstins.length} GSTINs`
+            : 'No GSTIN yet',
+    },
     {
       key: 'tally',
-      label: 'From TallyPrime',
+      label: 'Tally file',
       state: d.tallyRead ? 'done' : 'optional',
-      summary: d.tallyRead ? (d.tallyNotes ? `Read; ${d.tallyNotes} note(s) to read` : 'Read') : 'Optional, fills the rest for you',
+      summary: d.tallyRead ? 'Read' : 'Optional',
     },
-    { key: 'details', label: 'Company', state: detailsState, summary: detailsSummary },
     {
       key: 'ledgers',
-      label: 'Tally ledgers',
-      state: ledgers.set === ledgers.total ? 'done' : ledgers.set ? 'check' : 'todo',
-      summary:
-        ledgers.set === ledgers.total
-          ? 'All names set'
-          : `${ledgers.set} of ${ledgers.total} set; the rest use standard names`,
+      label: 'Ledger names',
+      state: 'done',
+      summary: named.set ? `${named.set} of ${named.total} filled in` : 'Standard names',
     },
-    { key: 'options', label: 'Options', state: 'done', summary: optionsSummary(d.mapping) },
   ];
-  const open = steps.filter((s) => s.state === 'check' || s.state === 'todo').length;
-  steps.push({
-    key: 'review',
-    label: 'Review',
-    state: !d.name.trim() ? 'todo' : open ? 'check' : 'done',
-    summary: open ? `${open} step(s) to look at` : 'Ready to save',
-  });
-  return steps;
 }
 
 /**
- * Progress for the bar: steps the user has been through with nothing left to look at. A step counts once it was
- * visited, so the bar moves as the user goes; reading the Tally masters counts at once, and skipping that optional
- * step counts once the user has moved past it.
+ * Progress for the bar: steps seen (or open now) with nothing left to do. Skipping the optional Tally file counts
+ * once the user has moved past it.
  */
-export function progressOf(steps: StepInfo[], visited: ReadonlySet<StepKey>): { done: number; total: number } {
-  const counted = steps.filter((s) => s.key !== 'review');
-  const done = counted.filter((s) =>
-    s.state === 'done' ? visited.has(s.key) || s.key === 'tally' : s.state === 'optional' && visited.has(s.key),
-  );
-  return { done: done.length, total: counted.length };
+export function progressOf(steps: StepInfo[], seen: ReadonlySet<StepKey>): { done: number; total: number } {
+  const done = steps.filter((s) => seen.has(s.key) && (s.state === 'done' || s.state === 'optional'));
+  return { done: done.length, total: steps.length };
 }
