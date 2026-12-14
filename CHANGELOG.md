@@ -180,6 +180,11 @@ All notable changes. Versions follow semantic versioning. Dates are IST.
   app and shown once with *Copy all*. Each person created is audited.
 - **Companies are chosen from a dropdown** with a find box, *Choose all* and removable chips, in New user and Edit
   user.
+- **Learned corrections filters and sorting:** the list on a company's page now also shows corrections that were
+  switched off (greyed, with a *Switched off* badge) and when each was learned; chips with counts (In use,
+  Switched off, All; In use by default); search by GSTIN, field, or what was read or corrected; Supplier, Field and
+  Learned (today in India, last 7 or 30 days) filters; sort by date, times confirmed, supplier or field, from a
+  list or the column headings.
 - **User list filters and sorting:** search by name or username; Role and Company filters (a company shows
   everyone who sees it; *No companies yet* finds people still to be given one); status chips with counts (Active,
   Switched off, Two-step on, Two-step not set up, Must change password); sort by name, username, last sign-in, role

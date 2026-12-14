@@ -57,6 +57,13 @@ The **Dashboard** shows a getting-started checklist. Work through it top to bott
    The chips show how far each company's Tally setup is: *From Tally file*, *All names filled in*, *Some names
    filled in* or *Standard names*. Sort from the *Sort* list or by clicking the *Name*, *State*, *Tally setup* or
    *Who works on it* headings (click again to reverse).
+
+   **Learned corrections** (Companies → pencil, at the bottom): when a reviewer corrects a supplier or buyer
+   detail, or an item's HSN/SAC or unit, and approves the invoice, the correction is used again on that
+   supplier's later invoices that read exactly the same. The list shows the ones in use; the chips also show
+   those switched off, or all. Search by GSTIN, field, or what was read or corrected; filter by supplier, field
+   or when it was learned; sort by date, times confirmed, supplier or field from the *Sort* list or the column
+   headings. *Switch off* stops a correction from being used again.
 2. **Ledger names without a Tally file:** in the *Ledger names* step, `{rate}` stands for the full GST rate and
    `{half}` for the CGST/SGST rate; the form shows what each pattern gives at 18%.
 3. **Add your team** (Users → New user). Give everyone their own sign-in and choose the companies they work on

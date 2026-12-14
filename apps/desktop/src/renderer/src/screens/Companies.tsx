@@ -40,6 +40,23 @@ import {
 } from '../lib/companyList';
 import { companySteps, gstinProblem, ledgerCount, progressOf, type StepKey } from '../lib/companySteps';
 import { formatCount, formatDateTime } from '../lib/format';
+import {
+  CREATED_FILTERS,
+  DEFAULT_RULE_FILTER,
+  RULE_SORTS,
+  RULE_STATES,
+  choices,
+  fieldLabel,
+  filterRules,
+  isRuleFiltered,
+  ruleSortFrom,
+  ruleSortValue,
+  stateCounts,
+  toggleRuleSort,
+  type CreatedFilter,
+  type RuleFilter,
+  type RuleSortColumn,
+} from '../lib/ruleList';
 import { mergeMapping, sourceLine } from '../lib/tally';
 import { ariaSort } from '../lib/userList';
 import { useSession } from '../state/session';
@@ -493,24 +510,142 @@ function TextAreaField({
   );
 }
 
-const RULE_FIELD: Record<string, string> = {
-  'supplier.legal_name': 'Supplier name',
-  'supplier.trade_name': 'Supplier trade name',
-  'supplier.state': 'Supplier state',
-  'supplier.pincode': 'Supplier PIN',
-  'buyer.legal_name': 'Buyer name',
-  'buyer.trade_name': 'Buyer trade name',
-  'buyer.state': 'Buyer state',
-  'buyer.pincode': 'Buyer PIN',
-  'items.hsn_sac': 'Item HSN/SAC',
-  'items.uom': 'Item unit',
-};
+/** Search, supplier, field and when it was learned, with chips for in use and switched off. */
+function RuleFilters({
+  filter,
+  onChange,
+  rules,
+  shown,
+}: {
+  filter: RuleFilter;
+  onChange: (f: RuleFilter) => void;
+  rules: LearnedRule[];
+  shown: number;
+}): ReactNode {
+  const counts = stateCounts(rules, filter);
+  const set = (part: Partial<RuleFilter>): void => onChange({ ...filter, ...part });
+  const suppliers = choices(rules, 'supplier_gstin');
+  const fields = choices(rules, 'field');
+  const current = ruleSortValue(filter.sort);
+  return (
+    <>
+      <div className="queue-tools user-tools">
+        <div className="search">
+          <label htmlFor="rule-search" className="sr-only">
+            Search learned corrections
+          </label>
+          <input
+            id="rule-search"
+            className="input"
+            type="search"
+            placeholder="Search GSTIN, field, or what was read or corrected"
+            value={filter.q}
+            maxLength={100}
+            onChange={(e) => set({ q: e.target.value })}
+            onKeyDown={(e) => {
+              if (e.key === 'Escape') set({ q: '' });
+            }}
+          />
+        </div>
+        {suppliers.length > 1 || filter.supplier ? (
+          <label className="sort">
+            <span className="muted small">Supplier</span>
+            <select className="input" value={filter.supplier} onChange={(e) => set({ supplier: e.target.value })}>
+              <option value="">All suppliers</option>
+              {suppliers.map(([g, n]) => (
+                <option key={g} value={g}>
+                  {g} ({n})
+                </option>
+              ))}
+            </select>
+          </label>
+        ) : null}
+        {fields.length > 1 || filter.field ? (
+          <label className="sort">
+            <span className="muted small">Field</span>
+            <select className="input" value={filter.field} onChange={(e) => set({ field: e.target.value })}>
+              <option value="">All fields</option>
+              {fields.map(([k, n]) => (
+                <option key={k} value={k}>
+                  {fieldLabel(k)} ({n})
+                </option>
+              ))}
+            </select>
+          </label>
+        ) : null}
+        <label className="sort">
+          <span className="muted small">Learned</span>
+          <select className="input" value={filter.created} onChange={(e) => set({ created: e.target.value as CreatedFilter })}>
+            {CREATED_FILTERS.map((o) => (
+              <option key={o.value} value={o.value}>
+                {o.label}
+              </option>
+            ))}
+          </select>
+        </label>
+        <label className="sort">
+          <span className="muted small">Sort</span>
+          <select className="input" value={current} onChange={(e) => set({ sort: ruleSortFrom(e.target.value) })}>
+            {RULE_SORTS.find((o) => o.value === current) ? null : <option value={current}>Column order</option>}
+            {RULE_SORTS.map((o) => (
+              <option key={o.value} value={o.value}>
+                {o.label}
+              </option>
+            ))}
+          </select>
+        </label>
+      </div>
+      <div className="chips user-chips" role="group" aria-label="In use or switched off">
+        {RULE_STATES.map((st) => {
+          const on = filter.state === st.value;
+          return (
+            <button
+              key={st.value}
+              type="button"
+              className={`chip${on ? ' chip-on' : ''}`}
+              aria-pressed={on}
+              title={st.title}
+              onClick={() => set({ state: st.value })}
+            >
+              {st.label}
+              <span className="chip-n">{counts[st.value]}</span>
+            </button>
+          );
+        })}
+        {isRuleFiltered(filter) ? (
+          <span className="user-shown muted small" role="status">
+            Showing {shown} of {rules.length}
+            {' · '}
+            <button type="button" className="link" onClick={() => onChange({ ...DEFAULT_RULE_FILTER, sort: filter.sort })}>
+              Clear filters
+            </button>
+          </span>
+        ) : null}
+      </div>
+    </>
+  );
+}
 
 /** Corrections remembered per supplier GSTIN; applied only when a new invoice has the same original reading. */
 function LearnedRules({ company }: { company: Company }): ReactNode {
   const { can, readOnly, notify } = useSession();
-  const rules = useLoad(() => get<LearnedRule[]>(`/api/companies/${company.id}/rules`), [company.id]);
+  // switched-off rules too, so the list can show them on request
+  const rules = useLoad(
+    () => get<LearnedRule[]>(`/api/companies/${company.id}/rules`, { include_inactive: true }),
+    [company.id],
+  );
   const [error, setError] = useState<string | null>(null);
+  const [filter, setFilter] = useState<RuleFilter>(DEFAULT_RULE_FILTER);
+  const all = rules.data ?? [];
+  const shown = useMemo(() => filterRules(all, filter), [all, filter]);
+  const heading = (label: string, by: RuleSortColumn, className?: string): ReactNode => (
+    <SortHeading
+      label={label}
+      className={className}
+      state={ariaSort(filter.sort, by)}
+      onSort={() => setFilter((f) => ({ ...f, sort: toggleRuleSort(f.sort, by) }))}
+    />
+  );
   const switchOff = async (r: LearnedRule): Promise<void> => {
     setError(null);
     try {
@@ -530,29 +665,42 @@ function LearnedRules({ company }: { company: Company }): ReactNode {
         the same as before, and those values are marked “learned” in review.
       </p>
       <ErrorBox message={rules.error ?? error} onRetry={() => void rules.reload()} />
-      {rules.data && rules.data.length === 0 ? <Empty>No learned corrections yet.</Empty> : null}
-      {rules.data && rules.data.length > 0 ? (
+      {rules.data && all.length === 0 ? <Empty>No learned corrections yet.</Empty> : null}
+      {all.length > 0 ? <RuleFilters filter={filter} onChange={setFilter} rules={all} shown={shown.length} /> : null}
+      {all.length > 0 && shown.length === 0 ? (
+        <Empty>
+          {isRuleFiltered(filter) ? 'No learned correction matches these filters. ' : 'None in use. '}
+          <button type="button" className="link" onClick={() => setFilter({ ...DEFAULT_RULE_FILTER, state: 'all', sort: filter.sort })}>
+            Show all
+          </button>
+        </Empty>
+      ) : null}
+      {shown.length > 0 ? (
         <table className="table">
           <thead>
             <tr>
-              <th>Supplier GSTIN</th>
-              <th>Field</th>
+              {heading('Supplier GSTIN', 'supplier')}
+              {heading('Field', 'field')}
               <th>Document reads</th>
               <th>Corrected to</th>
-              <th className="right">Confirmed</th>
+              {heading('Confirmed', 'confirmations', 'right')}
+              {heading('Learned', 'created')}
               <th />
             </tr>
           </thead>
           <tbody>
-            {rules.data.map((r) => (
-              <tr key={r.id}>
+            {shown.map((r) => (
+              <tr key={r.id} className={r.active ? undefined : 'row-muted'}>
                 <td className="mono">{r.supplier_gstin}</td>
-                <td>{RULE_FIELD[r.field] ?? r.field}</td>
+                <td>{fieldLabel(r.field)}</td>
                 <td>{r.original || '—'}</td>
                 <td>{r.value}</td>
                 <td className="right num">{r.confirmations}</td>
+                <td className="nowrap">{formatDateTime(r.created_at)}</td>
                 <td className="right">
-                  {can('approve') && !readOnly ? (
+                  {!r.active ? (
+                    <span className="badge">Switched off</span>
+                  ) : can('approve') && !readOnly ? (
                     <Button small onClick={() => void switchOff(r)}>
                       Switch off
                     </Button>
