@@ -3094,6 +3094,32 @@ fieldset:disabled .input {
   flex-wrap: wrap;
   color: var(--muted);
 }
+/* review: issue, field and line filters (compact, inside the panels) */
+.review-filters {
+  align-items: center;
+  gap: 8px 12px;
+  margin: 2px 0 10px;
+}
+.review-filters .chips {
+  margin: 0;
+}
+.review-filters .sort,
+.form-tools .sort {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+.review-filters .sort .input,
+.form-tools .sort .input,
+.field-find {
+  height: 30px;
+  width: auto;
+  font-size: 12.5px;
+}
+.field-find {
+  width: 260px;
+  max-width: 100%;
+}
 .frow {
   display: grid;
   grid-template-columns: 150px minmax(0, 1fr) auto;

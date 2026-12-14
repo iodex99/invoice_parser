@@ -38,7 +38,6 @@ import {
   getAtPath,
   getField,
   GROUPS,
-  isVisible,
   issuesByPath,
   issuesFor,
   issueTarget,
@@ -51,6 +50,23 @@ import {
   DOCUMENT_TYPES,
 } from '../lib/fields';
 import { formatConfidence, formatDate, formatDateTime, formatINR } from '../lib/format';
+import {
+  DEFAULT_LINE_FILTER,
+  FIELD_SHOWS,
+  ISSUE_FILTERS,
+  ISSUE_ORDERS,
+  LINE_SORTS,
+  fieldShown,
+  filterIssues,
+  filterLines,
+  isLineFiltered,
+  issueCounts,
+  type FieldShow,
+  type IssueOrder,
+  type IssueSeverityFilter,
+  type LineFilter,
+  type LineSort,
+} from '../lib/reviewFilter';
 import { routeLabel } from '../lib/history';
 import { useSession } from '../state/session';
 
@@ -236,7 +252,11 @@ export function ReviewScreen({ docId, queue }: { docId: string; queue: string[] 
   const [saveState, setSaveState] = useState<SaveState>('idle');
   const [saveError, setSaveError] = useState<string | null>(null);
   const [conflict, setConflict] = useState<string | null>(null);
-  const [showAll, setShowAll] = useState(false);
+  const [fieldShow, setFieldShow] = useState<FieldShow>('usual');
+  const [fieldQ, setFieldQ] = useState('');
+  const [issueSev, setIssueSev] = useState<IssueSeverityFilter>('all');
+  const [issueOrder, setIssueOrder] = useState<IssueOrder>('serious');
+  const [lineFilter, setLineFilter] = useState<LineFilter>(DEFAULT_LINE_FILTER);
   const [showBoxes, setShowBoxes] = useState(false);
   const [dialog, setDialog] = useState<Dialog>(null);
   const [actionError, setActionError] = useState<string | null>(null);
@@ -267,6 +287,15 @@ export function ReviewScreen({ docId, queue }: { docId: string; queue: string[] 
   // list positions are kept (edit paths use them), removed lines are listed apart
   const lines = useMemo(() => (inv?.items ?? []).map((item, i) => ({ item, i })), [inv]);
   const activeLines = useMemo(() => lines.filter((l) => !l.item.removed), [lines]);
+  const attentionSet = useMemo(() => new Set(attention), [attention]);
+  // the line being edited stays shown whatever the filters
+  const editingLine = focused && /^items\.(\d+)\./.test(focused) ? Number(/^items\.(\d+)\./.exec(focused)![1]) : null;
+  const shownLines = useMemo(
+    () => filterLines(activeLines, issueMap, attentionSet, lineFilter, editingLine),
+    [activeLines, issueMap, attentionSet, lineFilter, editingLine],
+  );
+  const issueN = useMemo(() => issueCounts(issues), [issues]);
+  const shownIssues = useMemo(() => filterIssues(inv?.issues ?? [], issueSev, issueOrder), [inv, issueSev, issueOrder]);
   const removedLines = useMemo(() => lines.filter((l) => l.item.removed), [lines]);
   const editable =
     !!doc && EDITABLE.has(doc.status) && lock.k === 'mine' && can('review') && !readOnly && !conflict && !!inv;
@@ -638,7 +667,10 @@ export function ReviewScreen({ docId, queue }: { docId: string; queue: string[] 
       };
       setFocused(path);
       if (!doFocus()) {
-        setShowAll(true);
+        // hidden by a filter: show every field and line, keeping the chosen order
+        setFieldShow('all');
+        setFieldQ('');
+        setLineFilter((f) => ({ ...DEFAULT_LINE_FILTER, sort: f.sort }));
         window.setTimeout(doFocus, 30);
       }
     },
@@ -991,8 +1023,35 @@ export function ReviewScreen({ docId, queue }: { docId: string; queue: string[] 
                 {issues.length === 0 ? (
                   <div className="small muted">No issues found.</div>
                 ) : (
+                  <>
+                  {issues.length > 1 ? (
+                    <div className="row gap wrap review-filters">
+                      <div className="chips" role="group" aria-label="Issues to show">
+                        {ISSUE_FILTERS.filter((o) => o.value === 'all' || issueN[o.value] > 0 || issueSev === o.value).map((o) => {
+                          const on = issueSev === o.value;
+                          return (
+                            <button key={o.value} type="button" className={`chip${on ? ' chip-on' : ''}`} aria-pressed={on}
+                              onClick={() => setIssueSev(o.value)}>
+                              {o.label}
+                              <span className="chip-n">{issueN[o.value]}</span>
+                            </button>
+                          );
+                        })}
+                      </div>
+                      <label className="sort small">
+                        <span className="muted">Order</span>
+                        <select className="input" value={issueOrder} onChange={(e) => setIssueOrder(e.target.value as IssueOrder)}>
+                          {ISSUE_ORDERS.map((o) => (
+                            <option key={o.value} value={o.value}>
+                              {o.label}
+                            </option>
+                          ))}
+                        </select>
+                      </label>
+                    </div>
+                  ) : null}
                   <ul className="issues">
-                    {issues.map((i, n) => {
+                    {shownIssues.map((i, n) => {
                       const target = issueTarget(i, inv);
                       return (
                         <li key={n} className={`issue issue-${i.severity}`}>
@@ -1009,6 +1068,7 @@ export function ReviewScreen({ docId, queue }: { docId: string; queue: string[] 
                       );
                     })}
                   </ul>
+                  </>
                 )}
               </section>
 
@@ -1056,9 +1116,31 @@ export function ReviewScreen({ docId, queue }: { docId: string; queue: string[] 
                 </section>
               ) : null}
 
-              <div className="row gap form-tools">
-                <label className="check small">
-                  <input type="checkbox" checked={showAll} onChange={(e) => setShowAll(e.target.checked)} /> Show all fields
+              <div className="row gap wrap form-tools">
+                <input
+                  className="input field-find"
+                  type="search"
+                  placeholder="Find a field, e.g. GSTIN"
+                  aria-label="Find a field"
+                  value={fieldQ}
+                  maxLength={60}
+                  onChange={(e) => setFieldQ(e.target.value)}
+                  onKeyDown={(e) => {
+                    if (e.key === 'Escape') {
+                      e.stopPropagation();
+                      setFieldQ('');
+                    }
+                  }}
+                />
+                <label className="sort small">
+                  <span className="muted">Show</span>
+                  <select className="input" value={fieldShow} onChange={(e) => setFieldShow(e.target.value as FieldShow)}>
+                    {FIELD_SHOWS.map((o) => (
+                      <option key={o.value} value={o.value}>
+                        {o.label}
+                      </option>
+                    ))}
+                  </select>
                 </label>
                 <span className="small muted">
                   <Kbd>Tab</Kbd> next field · <Kbd>Enter</Kbd> accept · <Kbd>Esc</Kbd> leave field · <Kbd>?</Kbd> shortcuts
@@ -1070,7 +1152,9 @@ export function ReviewScreen({ docId, queue }: { docId: string; queue: string[] 
                   .map((def) => ({ def, path: `${g.root}.${def.key}` }))
                   .filter(({ def, path }) => {
                     const f = getField(inv, path);
-                    return isVisible(def, f ? effectiveValue(f) : getAtPath(inv, path), issuesFor(issueMap, path), showAll);
+                    const value = f ? effectiveValue(f) : getAtPath(inv, path);
+                    const look = attentionSet.has(path) || focused === path;
+                    return fieldShown(def, g.title, value, issuesFor(issueMap, path), look, fieldShow, fieldQ);
                   });
                 if (!rows.length) return null;
                 return (
@@ -1097,12 +1181,65 @@ export function ReviewScreen({ docId, queue }: { docId: string; queue: string[] 
                     </Button>
                   ) : null}
                 </div>
+                {activeLines.length > 1 ? (
+                  <div className="row gap wrap review-filters">
+                    <input
+                      className="input field-find"
+                      type="search"
+                      placeholder="Find a line, e.g. box or 4819"
+                      aria-label="Find a line"
+                      value={lineFilter.q}
+                      maxLength={60}
+                      onChange={(e) => setLineFilter((f) => ({ ...f, q: e.target.value }))}
+                      onKeyDown={(e) => {
+                        if (e.key === 'Escape') {
+                          e.stopPropagation();
+                          setLineFilter((f) => ({ ...f, q: '' }));
+                        }
+                      }}
+                    />
+                    <label className="check small">
+                      <input
+                        type="checkbox"
+                        checked={lineFilter.problems}
+                        onChange={(e) => setLineFilter((f) => ({ ...f, problems: e.target.checked }))}
+                      />{' '}
+                      Only lines that need a look
+                    </label>
+                    <label className="sort small">
+                      <span className="muted">Sort</span>
+                      <select
+                        className="input"
+                        value={lineFilter.sort}
+                        onChange={(e) => setLineFilter((f) => ({ ...f, sort: e.target.value as LineSort }))}
+                      >
+                        {LINE_SORTS.map((o) => (
+                          <option key={o.value} value={o.value}>
+                            {o.label}
+                          </option>
+                        ))}
+                      </select>
+                    </label>
+                    {isLineFiltered(lineFilter) ? (
+                      <span className="small muted" role="status">
+                        Showing {shownLines.length} of {activeLines.length}
+                        {' · '}
+                        <button type="button" className="link" onClick={() => setLineFilter((f) => ({ ...DEFAULT_LINE_FILTER, sort: f.sort }))}>
+                          Clear filters
+                        </button>
+                      </span>
+                    ) : null}
+                  </div>
+                ) : null}
+                {activeLines.length > 0 && shownLines.length === 0 ? (
+                  <div className="small muted">No line matches these filters.</div>
+                ) : null}
                 {activeLines.length === 0 ? (
                   <div className="small muted">
                     {inv.items.length ? 'Every line was removed.' : 'No line items were read.'}
                     {editable ? ' Use "Add line" to type one in.' : ''}
                   </div>
-                ) : (
+                ) : shownLines.length === 0 ? null : (
                   <div className="items-scroll">
                     <table className="table items">
                       <thead>
@@ -1115,7 +1252,7 @@ export function ReviewScreen({ docId, queue }: { docId: string; queue: string[] 
                         </tr>
                       </thead>
                       <tbody>
-                        {activeLines.map(({ item, i }) => {
+                        {shownLines.map(({ item, i }) => {
                           const rowIssues = issueMap.get(`items.${i}`) ?? [];
                           return (
                             <tr key={i} className={rowIssues.length ? `sev-${worstSeverity(rowIssues)}` : undefined}>

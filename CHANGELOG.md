@@ -180,6 +180,12 @@ All notable changes. Versions follow semantic versioning. Dates are IST.
   app and shown once with *Copy all*. Each person created is audited.
 - **Companies are chosen from a dropdown** with a find box, *Choose all* and removable chips, in New user and Edit
   user.
+- **Review screen filters and sorting:** issue chips by severity with counts and a *Most serious first* / *As
+  found* order; *Find a field* and a *Show* choice (*Filled in or flagged*, *Needs a look* — the same fields the N
+  key visits — or *Every field*) replace the *Show all fields* tick; line items get a search (description,
+  HSN/SAC, unit), *Only lines that need a look* and sorting by invoice order, taxable value (compared in whole
+  paise) or description. The field or line being edited always stays shown; focusing a hidden field clears the
+  filters.
 - **Who is using the seats** (Licence screen, Firm Admin): everyone with their seat (*Holding a seat*, *Signed in,
   idle* or *Signed out*), last activity, earliest live sign-in and the programs signed in from; "N of M seats in
   use"; search by name, username or device, a Role filter, chips with counts, and sorting by seat, last active,

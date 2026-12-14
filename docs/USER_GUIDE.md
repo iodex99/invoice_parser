@@ -124,6 +124,12 @@ chips, or sort each topic A to Z (steps stay in order). Topics with a match open
    - Click a field to see where it was read on the page.
    - Press **N** to jump to the next field that still needs a look (uncertain, missing, invalid or flagged).
      The button *Next to check* shows how many are left.
+   - **Narrowing the review:** *Find a field* (for example “GSTIN”) and *Show* (*Filled in or flagged*, *Needs a
+     look*: the fields **N** visits, or *Every field*) choose which fields are listed. The issues have chips by
+     severity and a *Most serious first* / *As found* order. Line items can be searched by description, HSN/SAC or
+     unit, cut down to *Only lines that need a look*, and sorted by invoice order, taxable value or description;
+     edits always go to the right line, and the line or field you are typing in never disappears. These only
+     change what is shown.
    - Type a correction, or press **Enter** to confirm an uncertain value that is right.
    - A line that is not an item (a sub-total, a note) can be removed with **×**; it stays under *Removed lines*
      and can be restored. **Add line** types in a line the reader missed (marked **+**).
