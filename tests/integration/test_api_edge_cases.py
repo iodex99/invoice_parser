@@ -11,6 +11,7 @@ import struct
 import zipfile
 import zlib
 from collections.abc import Iterator
+from datetime import date
 from pathlib import Path
 from types import ModuleType, SimpleNamespace
 from typing import Any
@@ -803,3 +804,42 @@ def test_api_edge_admin_requires_two_step_sign_in_per_user(client: TestClient) -
     trail = client.get("/api/audit", headers=auth(admin), params={"action": "user."}).json()
     assert any(e["action"] == "user.updated" and e["details"] == {"totp_required": True} for e in trail)
     assert any(e["action"] == "user.created" and e["details"].get("totp_required") is True for e in trail)
+
+
+def test_api_edge_document_filters(client: TestClient, reviewed: dict[str, Any]) -> None:
+    admin, batch, pdf = reviewed["admin"], reviewed["batch"], reviewed["pdf"]
+
+    def listed(**params: Any) -> dict[str, Any]:
+        r = client.get("/api/documents", headers=auth(admin), params=params)
+        assert r.status_code == 200, r.text
+        return dict(r.json())
+
+    doc = listed()["items"][0]
+    day, kind = doc["invoice_date"], doc["category"]
+    assert day and kind, doc
+    d = date.fromisoformat(day)
+    after, before = date.fromordinal(d.toordinal() + 1).isoformat(), date.fromordinal(d.toordinal() - 1).isoformat()
+    # invoice date range, both ends included; counts follow the same filters
+    assert listed(date_from=day, date_to=day)["total"] == 1
+    assert listed(date_from=before)["total"] == 1 and listed(date_to=after)["total"] == 1
+    none = listed(date_from=after)
+    assert none["total"] == 0 and none["counts"] == {}
+    assert listed(date_to=before)["total"] == 0
+    r = client.get("/api/documents", headers=auth(admin), params={"date_from": after, "date_to": before})
+    assert_error(r, 422, "invalid_request")
+    # voucher type
+    other = "sales" if kind != "sales" else "purchase"
+    assert listed(category=kind)["total"] == 1
+    assert listed(category=other)["total"] == 0
+    assert listed(category=[other, kind])["total"] == 1
+    assert_error(
+        client.get("/api/documents", headers=auth(admin), params={"category": "receipt"}), 422, "invalid_request"
+    )
+    # possible duplicates only: none until the same file comes again
+    assert listed(duplicates=True)["total"] == 0
+    r = upload(client, admin, batch["id"], ("again.pdf", pdf.read_bytes()))
+    assert r.status_code == 201, r.text
+    drain(client)
+    dups = listed(duplicates=True)["items"]
+    assert [x["original_name"] for x in dups] == ["again.pdf"] and dups[0]["duplicates"] >= 1
+    assert listed(duplicates=False)["total"] == 2

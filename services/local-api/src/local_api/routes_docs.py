@@ -6,7 +6,7 @@ import hashlib
 import io
 from datetime import date, timedelta
 from pathlib import Path
-from typing import Annotated, Any
+from typing import Annotated, Any, Literal
 from zoneinfo import ZoneInfo
 
 from fastapi import APIRouter, File, Query, UploadFile, status
@@ -375,15 +375,32 @@ def list_documents(
     order: Annotated[str, Query(pattern="^(asc|desc)$")] = "asc",
     limit: int = Query(100, ge=1, le=1000),
     offset: int = Query(0, ge=0, le=MAX_OFFSET),
+    date_from: date | None = None,
+    date_to: date | None = None,
+    category: Annotated[list[Literal["sales", "purchase", "credit_note", "debit_note"]] | None, Query()] = None,
+    duplicates: bool = False,
 ) -> dict[str, Any]:
     """List documents. ``q`` searches file name, invoice number, supplier GSTIN and the extracted text of the
-    invoice (names, amounts). ``counts`` gives the number per status for the same company/batch/search, so
-    filter tabs can show totals without another request."""
+    invoice (names, amounts). ``date_from``/``date_to`` keep invoices dated in that range (as read or corrected;
+    undated ones are left out), ``category`` the voucher types, ``duplicates`` only possible duplicates.
+    ``counts`` gives the number per status for the same filters except status, so filter tabs can show totals
+    without another request."""
+    if date_from and date_to and date_from > date_to:
+        raise api_error(422, "invalid_request", "The from date is after the to date.")
     base = select(Document).where(visible(Document.company_id, p.user))
     if company_id:
         base = base.where(Document.company_id == company_id)
     if batch_id:
         base = base.where(Document.batch_id == batch_id)
+    if date_from:
+        base = base.where(Document.invoice_date >= date_from.isoformat())
+    if date_to:
+        base = base.where(Document.invoice_date <= date_to.isoformat())
+    if category:
+        base = base.where(Document.classification["category"].as_string().in_(category))
+    if duplicates:
+        listed = func.coalesce(cast(Document.duplicate_candidates, String), "[]")
+        base = base.where(listed.not_in(["[]", "null", ""]))
     term = (q or "").strip()
     if term:
         esc = term.replace("\\", "\\\\").replace("%", r"\%").replace("_", r"\_")

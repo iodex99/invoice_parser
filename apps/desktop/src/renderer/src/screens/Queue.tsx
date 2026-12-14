@@ -18,10 +18,23 @@ import {
   Loading,
   PageHeader,
   PromptDialog,
+  SortHeading,
 } from '../components/ui';
+import { DateField } from '../components/DateField';
 import { useInterval, useLoad } from '../hooks';
 import { formatCount, formatDate, formatINR } from '../lib/format';
 import { routeLabel } from '../lib/history';
+import {
+  INVOICE_PERIODS,
+  VOUCHER_TYPES,
+  ariaQueueSort,
+  invoiceRange,
+  parseQueueSort,
+  queueFiltersOn,
+  queueSortValue,
+  toggleQueueSort,
+  type InvoicePeriod,
+} from '../lib/queueFilter';
 import { useSession, type Route } from '../state/session';
 
 const FILTERS: { label: string; statuses: DocumentStatus[] }[] = [
@@ -84,7 +97,13 @@ export function QueueScreen({ route }: { route: Extract<Route, { name: 'queue' }
     [route.status, route.batchId],
   );
   const batchId = route.batchId;
-  const sortKey = SORTS.some((x) => x.value === route.sort) ? route.sort! : SORTS[0]!.value;
+  const sort = parseQueueSort(route.sort);
+  const sortKey = queueSortValue(sort);
+  const period = (INVOICE_PERIODS.some((p) => p.value === route.period) ? route.period : 'any') as InvoicePeriod;
+  const dates = invoiceRange(period, route.from ?? '', route.to ?? '');
+  const range = 'range' in dates ? dates.range : null;
+  const types = route.type ?? [];
+  const dupOnly = !!route.dup;
   const update = (change: Partial<Extract<Route, { name: 'queue' }>>): void =>
     navigate({ ...route, ...change }, { replace: true });
   const [offset, setOffset] = useState(0);
@@ -94,7 +113,6 @@ export function QueueScreen({ route }: { route: Extract<Route, { name: 'queue' }
   const [deleting, setDeleting] = useState<DocumentSummary | null>(null);
   const [search, setSearch] = useState(route.q ?? '');
   const term = useDebounced(search.trim(), 300);
-  const sort = SORTS.find((x) => x.value === sortKey) ?? SORTS[0]!;
   const searchRef = useRef<HTMLInputElement>(null);
   const batches = useLoad(
     () => (companyId ? get<Batch[]>(`/api/companies/${companyId}/batches`, { limit: 200 }) : Promise.resolve([] as Batch[])),
@@ -127,7 +145,21 @@ export function QueueScreen({ route }: { route: Extract<Route, { name: 'queue' }
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
   }, []);
-  const filterKey = `${statuses.join(',')}|${batchId ?? ''}|${term}|${sortKey}`;
+  const filterKey = `${statuses.join(',')}|${batchId ?? ''}|${term}|${sortKey}|${JSON.stringify(range)}|${types.join(',')}|${dupOnly}`;
+  const clearFilters = (): void => {
+    setSearch('');
+    update({ q: undefined, batchId: undefined, period: undefined, from: undefined, to: undefined, type: undefined, dup: undefined });
+  };
+  const filtersOn = queueFiltersOn({ ...route, q: term });
+  const filtered = filtersOn.length > 0;
+  const heading = (label: string, by: Parameters<typeof toggleQueueSort>[1], className?: string): ReactNode => (
+    <SortHeading
+      label={label}
+      className={className}
+      state={ariaQueueSort(sort, by)}
+      onSort={() => update({ sort: queueSortValue(toggleQueueSort(sort, by)) })}
+    />
+  );
   useEffect(() => {
     setOffset(0);
     setSelected(new Set());
@@ -144,8 +176,12 @@ export function QueueScreen({ route }: { route: Extract<Route, { name: 'queue' }
         order: sort.order,
         limit: PAGE,
         offset,
+        ...(range ?? {}),
+        category: types,
+        ...(dupOnly ? { duplicates: true } : {}),
       }),
     [companyId, filterKey, offset],
+    !!range,
   );
   const items = useMemo(() => list.data?.items ?? [], [list.data]);
   const processing = items.some((d) => d.status === 'queued' || d.status === 'processing');
@@ -261,8 +297,43 @@ export function QueueScreen({ route }: { route: Extract<Route, { name: 'queue' }
           </select>
         </label>
         <label className="sort">
+          <span className="muted small">Invoice date</span>
+          <select
+            className="input"
+            value={period}
+            onChange={(e) => update({ period: e.target.value === 'any' ? undefined : e.target.value })}
+            title="Financial years and quarters run April to March"
+          >
+            {INVOICE_PERIODS.map((p) => (
+              <option key={p.value} value={p.value}>
+                {p.label}
+              </option>
+            ))}
+          </select>
+        </label>
+        <label className="sort">
+          <span className="muted small">Type</span>
+          <select
+            className="input"
+            value={types[0] ?? ''}
+            onChange={(e) => update({ type: e.target.value ? [e.target.value] : undefined })}
+          >
+            <option value="">All types</option>
+            {VOUCHER_TYPES.map((t) => (
+              <option key={t.value} value={t.value}>
+                {t.label}
+              </option>
+            ))}
+          </select>
+        </label>
+        <label className="check queue-dup">
+          <input type="checkbox" checked={dupOnly} onChange={(e) => update({ dup: e.target.checked || undefined })} /> Possible
+          duplicates only
+        </label>
+        <label className="sort">
           <span className="muted small">Sort</span>
           <select className="input" value={sortKey} onChange={(e) => update({ sort: e.target.value })}>
+            {SORTS.some((o) => o.value === sortKey) ? null : <option value={sortKey}>Column order</option>}
             {SORTS.map((o) => (
               <option key={o.value} value={o.value}>
                 {o.label}
@@ -271,6 +342,13 @@ export function QueueScreen({ route }: { route: Extract<Route, { name: 'queue' }
           </select>
         </label>
       </div>
+      {period === 'dates' ? (
+        <div className="row gap end wrap queue-dates">
+          <DateField label="Invoice date from" value={route.from ?? ''} onChange={(v) => update({ from: v || undefined })} />
+          <DateField label="to" value={route.to ?? ''} onChange={(v) => update({ to: v || undefined })} />
+        </div>
+      ) : null}
+      {'error' in dates ? <ErrorBox message={dates.error} /> : null}
       <div className="chips" role="group" aria-label="Filter by status">
         {FILTERS.map((f) => {
           const on = f.statuses.join(',') === statuses.join(',');
@@ -288,6 +366,14 @@ export function QueueScreen({ route }: { route: Extract<Route, { name: 'queue' }
             </button>
           );
         })}
+        {filtered ? (
+          <span className="user-shown muted small" role="status">
+            Filtered by {filtersOn.join(', ')} ·{' '}
+            <button type="button" className="link" onClick={clearFilters}>
+              Clear filters
+            </button>
+          </span>
+        ) : null}
       </div>
       {canBulk && autoReady.length > 0 ? (
         <div className="toolbar">
@@ -319,7 +405,14 @@ export function QueueScreen({ route }: { route: Extract<Route, { name: 'queue' }
       {list.loading && !list.data ? <Loading /> : null}
       {list.data && items.length === 0 ? (
         <Empty>
-          {term ? (
+          {filtered && !term ? (
+            <>
+              No documents match these filters.{' '}
+              <button type="button" className="link" onClick={clearFilters}>
+                Clear filters
+              </button>
+            </>
+          ) : term ? (
             <>
               Nothing matches “{term}” here.{' '}
               {statuses.length ? (
@@ -347,14 +440,14 @@ export function QueueScreen({ route }: { route: Extract<Route, { name: 'queue' }
             <thead>
               <tr>
                 <th aria-label="Select" />
-                <th>File</th>
+                {heading('File', 'name')}
                 <th>Invoice no.</th>
-                <th>Date</th>
+                {heading('Date', 'invoice_date')}
                 <th>Supplier</th>
                 <th>Buyer</th>
-                <th className="right">Total</th>
+                {heading('Total', 'total', 'right')}
                 <th>Type</th>
-                <th>Status</th>
+                {heading('Status', 'status')}
                 <th>Reason</th>
                 <th className="sticky-end">
                   <span className="sr-only">Actions</span>

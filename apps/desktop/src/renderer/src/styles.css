@@ -4321,6 +4321,14 @@ fieldset.wizard-body {
 .queue-tools .sort select {
   max-width: 260px;
 }
+/* the search box keeps a usable width: the other controls wrap below it instead of squeezing it */
+.queue-tools .search {
+  flex: 1 1 320px;
+  min-width: 280px;
+}
+.queue-tools .queue-dup {
+  white-space: nowrap;
+}
 
 /* ============================================================================================ export flow */
 .xf {

@@ -106,7 +106,11 @@ example “tally masters” or “phone”).
    needed, unsupported) or *No files*. Sort from the *Sort* list or by clicking the *Batch*, *Status*, *Documents*
    or *Created* headings. The 200 most recent batches are listed; older invoices are in the *Document queue*.
 2. **Review.** *Dashboard → Next up → Start reviewing*, or the *Document queue*. Use the search box (press `/`)
-   to find a file, invoice number, GSTIN, party or amount.
+   to find a file, invoice number, GSTIN, party or amount. Narrow the list by *Batch*, *Invoice date* (this or
+   last month, quarter or financial year, April to March, or chosen dates; undated invoices are left out), *Type*
+   (purchase, sales, credit or debit note) or *Possible duplicates only*; the status chips count within those
+   filters, and *Clear filters* undoes them all. Sort from the *Sort* list or click the *File*, *Date*, *Total* or
+   *Status* headings (click again to reverse).
    - Click a field to see where it was read on the page.
    - Press **N** to jump to the next field that still needs a look (uncertain, missing, invalid or flagged).
      The button *Next to check* shows how many are left.
