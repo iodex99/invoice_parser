@@ -1,17 +1,125 @@
 import type { DocumentList, ExportRecord } from '@invoice-parser/shared-types';
-import { Fragment, useState, type FormEvent, type ReactNode } from 'react';
+import { Fragment, useEffect, useMemo, useState, type FormEvent, type ReactNode } from 'react';
 import { del, errorMessage, get, post, unwrap } from '../api';
 import { DateField } from '../components/DateField';
 import { Icon } from '../components/Icon';
 import { downloadedExports, ImportGuide, markDownloaded } from '../components/ImportGuide';
-import { Button, Empty, ErrorBox, IconButton, Loading, PageHeader, PromptDialog } from '../components/ui';
+import { Button, Empty, ErrorBox, IconButton, Loading, PageHeader, PromptDialog, SortHeading } from '../components/ui';
 import { useLoad } from '../hooks';
 import { formatCount, formatDateTime, parseUserDate } from '../lib/format';
+import {
+  CREATED_FILTERS,
+  DEFAULT_EXPORT_FILTER,
+  EXPORT_CHIPS,
+  EXPORT_SORTS,
+  exportCounts,
+  exportSortFrom,
+  exportSortValue,
+  filterExports,
+  isExportFiltered,
+  toggleExportSort,
+  type CreatedFilter,
+  type ExportFilter,
+  type ExportSortColumn,
+} from '../lib/exportList';
 import { masterLabel, orderedKinds, readiness, readinessHeadline, type CheckState } from '../lib/exportReadiness';
 import { expectedVouchers, exportStage, type ExportStage } from '../lib/importGuide';
+import { ariaSort } from '../lib/userList';
 import { useSession } from '../state/session';
 
 const MARK: Record<CheckState, string> = { ok: '\u2713', act: '!', info: 'i' };
+/** The service lists a company's most recent exports, at most this many. */
+const LIST_LIMIT = 200;
+
+/** Search, when it was made and sort, with chips that count within the other filters. */
+function ExportFilters({
+  filter,
+  onChange,
+  exports,
+  downloaded,
+  shown,
+}: {
+  filter: ExportFilter;
+  onChange: (f: ExportFilter) => void;
+  exports: ExportRecord[];
+  downloaded: ReadonlySet<string>;
+  shown: number;
+}): ReactNode {
+  const counts = exportCounts(exports, filter, downloaded);
+  const set = (part: Partial<ExportFilter>): void => onChange({ ...filter, ...part });
+  const current = exportSortValue(filter.sort);
+  return (
+    <>
+      <div className="queue-tools user-tools">
+        <div className="search">
+          <label htmlFor="export-search" className="sr-only">
+            Search exports
+          </label>
+          <input
+            id="export-search"
+            className="input"
+            type="search"
+            placeholder="Search a file left out, or a ledger or party in the export"
+            value={filter.q}
+            maxLength={100}
+            onChange={(e) => set({ q: e.target.value })}
+            onKeyDown={(e) => {
+              if (e.key === 'Escape') set({ q: '' });
+            }}
+          />
+        </div>
+        <label className="sort">
+          <span className="muted small">Created</span>
+          <select className="input" value={filter.created} onChange={(e) => set({ created: e.target.value as CreatedFilter })}>
+            {CREATED_FILTERS.map((o) => (
+              <option key={o.value} value={o.value}>
+                {o.label}
+              </option>
+            ))}
+          </select>
+        </label>
+        <label className="sort">
+          <span className="muted small">Sort</span>
+          <select className="input" value={current} onChange={(e) => set({ sort: exportSortFrom(e.target.value) })}>
+            {EXPORT_SORTS.find((o) => o.value === current) ? null : <option value={current}>Column order</option>}
+            {EXPORT_SORTS.map((o) => (
+              <option key={o.value} value={o.value}>
+                {o.label}
+              </option>
+            ))}
+          </select>
+        </label>
+      </div>
+      <div className="chips user-chips" role="group" aria-label="Filter exports">
+        {EXPORT_CHIPS.map((c) => {
+          const on = filter.chip === c.value;
+          return (
+            <button
+              key={c.value}
+              type="button"
+              className={`chip${on ? ' chip-on' : ''}`}
+              aria-pressed={on}
+              title={c.title}
+              onClick={() => set({ chip: c.value })}
+            >
+              {c.label}
+              <span className="chip-n">{counts[c.value]}</span>
+            </button>
+          );
+        })}
+        {isExportFiltered(filter) ? (
+          <span className="user-shown muted small" role="status">
+            Showing {shown} of {exports.length}
+            {' · '}
+            <button type="button" className="link" onClick={() => onChange({ ...DEFAULT_EXPORT_FILTER, sort: filter.sort })}>
+              Clear filters
+            </button>
+          </span>
+        ) : null}
+      </div>
+    </>
+  );
+}
 
 function MasterLists({ s }: { s: ExportRecord['summary'] }): ReactNode {
   const masters = s.masters ?? {};
@@ -173,6 +281,14 @@ export function ExportsScreen(): ReactNode {
   const [downloaded, setDownloaded] = useState(downloadedExports);
   const [guide, setGuide] = useState<{ e: ExportRecord; path?: string } | null>(null);
   const canExport = can('export') && !readOnly;
+  const [filter, setFilter] = useState<ExportFilter>(DEFAULT_EXPORT_FILTER);
+  const shown = useMemo(() => filterExports(list.data ?? [], filter, downloaded), [list.data, filter, downloaded]);
+  const sortBy = (by: ExportSortColumn): void => setFilter((f) => ({ ...f, sort: toggleExportSort(f.sort, by) }));
+  const heading = (label: string, by: ExportSortColumn, className?: string): ReactNode => (
+    <SortHeading label={label} className={className} state={ariaSort(filter.sort, by)} onSort={() => sortBy(by)} />
+  );
+  // another company has other exports, so its filters start again
+  useEffect(() => setFilter(DEFAULT_EXPORT_FILTER), [companyId]);
   const waiting = approved.data?.total ?? 0;
   const latest = list.data?.[0] ?? null;
   const stage = exportStage(waiting, latest, downloaded);
@@ -378,19 +494,39 @@ export function ExportsScreen(): ReactNode {
       <p className="small muted">Every export stays here and can be downloaded again at any time.</p>
       {list.data && list.data.length === 0 ? <Empty>No exports yet.</Empty> : null}
       {list.data && list.data.length > 0 ? (
+        <ExportFilters
+          filter={filter}
+          onChange={setFilter}
+          exports={list.data}
+          downloaded={downloaded}
+          shown={shown.length}
+        />
+      ) : null}
+      {list.data && list.data.length >= LIST_LIMIT ? (
+        <p className="small muted">The {formatCount(LIST_LIMIT)} most recent exports are listed.</p>
+      ) : null}
+      {list.data && list.data.length > 0 && shown.length === 0 ? (
+        <Empty>
+          No export matches these filters.{' '}
+          <button type="button" className="link" onClick={() => setFilter({ ...DEFAULT_EXPORT_FILTER, sort: filter.sort })}>
+            Clear filters
+          </button>
+        </Empty>
+      ) : null}
+      {shown.length > 0 ? (
         <table className="table">
           <thead>
             <tr>
-              <th>Created</th>
-              <th className="right">Exported</th>
-              <th className="right">Not exported</th>
+              {heading('Created', 'created')}
+              {heading('Exported', 'exported', 'right')}
+              {heading('Not exported', 'excluded', 'right')}
               <th>File</th>
               <th>Before importing</th>
               <th className="right">Actions</th>
             </tr>
           </thead>
           <tbody>
-            {list.data.map((e) => (
+            {shown.map((e) => (
               <Fragment key={e.id}>
                 <tr>
                   <td>

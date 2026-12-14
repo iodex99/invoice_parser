@@ -127,6 +127,10 @@ example “tally masters” or “phone”).
    to look at first. *Details* opens with that checklist (masters in Tally, documents left out, warnings), then
    the masters to create in TallyPrime first, in the order Tally needs them; the full list of masters the file
    uses is folded below. The documents left out are listed with the reason, and the import steps follow.
+   **Finding an export:** search for a file that was left out, or a ledger or party the export uses; filter by
+   when it was made (*Today* in India time, *Last 7 days*, *Last 30 days*); and use the chips for *Ready to import*,
+   *Something to look at*, *Invoices left out* or *Not downloaded here* (on this computer). Sort from the *Sort*
+   list or by clicking the *Created*, *Exported* or *Not exported* headings.
 5. **Import into TallyPrime yourself.** As soon as the file is saved, the import steps open: where the file is
    (*Show in folder*, *Copy path*), the client company to open, the missing masters to create first (*Copy the
    list*), *Gateway of Tally → Import → Transactions* with the mapping template *Default*, and the number of

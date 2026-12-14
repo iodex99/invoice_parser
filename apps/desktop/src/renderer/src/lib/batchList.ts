@@ -1,11 +1,12 @@
 /** Finding batches in the batch list: search, filters, content counts and sorting (pure, unit-tested). */
 import type { Batch, BatchStatus, DocumentStatus } from '@invoice-parser/shared-types';
 import { matches } from './access';
-import { todayIso } from './calendar';
+import { createdWithin, type CreatedFilter } from './period';
+
+export { CREATED_FILTERS, type CreatedFilter } from './period';
 
 /** What is in a batch, for the chips. */
 export type ContentFilter = 'all' | 'reading' | 'review' | 'problems' | 'empty';
-export type CreatedFilter = 'any' | 'today' | '7' | '30';
 export type BatchSortColumn = 'name' | 'status' | 'documents' | 'created' | 'review';
 export interface BatchSort {
   by: BatchSortColumn;
@@ -34,13 +35,6 @@ export const BATCH_STATUS_LABEL: Record<BatchStatus, string> = {
   done: 'Done',
   cancelled: 'Cancelled',
 };
-
-export const CREATED_FILTERS: { value: CreatedFilter; label: string }[] = [
-  { value: 'any', label: 'Any time' },
-  { value: 'today', label: 'Today' },
-  { value: '7', label: 'Last 7 days' },
-  { value: '30', label: 'Last 30 days' },
-];
 
 const READING: DocumentStatus[] = ['queued', 'processing'];
 const PROBLEMS: DocumentStatus[] = ['failed', 'blocked', 'password_required', 'unsupported'];
@@ -88,21 +82,11 @@ export function hasContent(b: Batch, c: ContentFilter): boolean {
   }
 }
 
-const DAY = 86_400_000;
-
-/** Whether the batch was made in the period: "Today" is today in India; the others count back from now. */
-export function createdWithin(b: Batch, f: CreatedFilter, now: Date): boolean {
-  if (f === 'any') return true;
-  const at = new Date(b.created_at);
-  if (f === 'today') return todayIso(at) === todayIso(now);
-  return now.getTime() - at.getTime() <= Number(f) * DAY;
-}
-
 /** Search, status and created (not content: the content chips count within these). */
 function matchesRest(b: Batch, f: BatchFilter, now: Date): boolean {
   if (f.q.trim() && !matches(b.name, f.q)) return false;
   if (f.status !== 'all' && b.status !== f.status) return false;
-  return createdWithin(b, f.created, now);
+  return createdWithin(b.created_at, f.created, now);
 }
 
 /** How many batches each content chip would show, with the other filters applied. */

@@ -184,6 +184,10 @@ All notable changes. Versions follow semantic versioning. Dates are IST.
   everyone who sees it; *No companies yet* finds people still to be given one); status chips with counts (Active,
   Switched off, Two-step on, Two-step not set up, Must change password); sort by name, username, last sign-in, role
   or status from a list or by clicking the column headings.
+- **Export list filters and sorting:** search for a file left out or a ledger or party the export uses; Created
+  filter (today in India, last 7 or 30 days); chips with counts for exports ready to import, with something to
+  look at, with invoices left out, or not downloaded on this computer; sort by date, invoices exported or invoices
+  left out, from a list or the column headings. The "Created" periods are shared with the batch list.
 - **Batch list filters and sorting:** search by name; Status and Created (today in India, last 7 or 30 days)
   filters; chips with counts for batches being read, with invoices to review, with problem files or with no files;
   sort by date, name, number of files, invoices to review or status, from a list or the column headings. The list

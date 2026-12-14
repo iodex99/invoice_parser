@@ -6,12 +6,12 @@ import {
   batchSortFrom,
   batchSortValue,
   contentCounts,
-  createdWithin,
   filterBatches,
   isBatchFiltered,
   toggleBatchSort,
   type BatchFilter,
 } from './batchList';
+import { createdWithin } from './period';
 
 const batch = (over: Partial<Batch>): Batch => ({
   id: over.name ?? 'x',
@@ -52,8 +52,8 @@ describe('batch list', () => {
 
   it('counts "today" in India time', () => {
     // 13 Dec 19:00 UTC is 14 Dec 00:30 in India
-    expect(createdWithin(list[3]!, 'today', now)).toBe(true);
-    expect(createdWithin(list[3]!, 'today', new Date('2026-12-13T18:00:00Z'))).toBe(false);
+    expect(createdWithin(list[3]!.created_at, 'today', now)).toBe(true);
+    expect(createdWithin(list[3]!.created_at, 'today', new Date('2026-12-13T18:00:00Z'))).toBe(false);
     expect(names(filterBatches(list, f({ created: '7' }), now))).toHaveLength(3);
     expect(names(filterBatches(list, f({ created: '30' }), now))).toHaveLength(3);
     expect(names(filterBatches(list, f({ created: 'any' }), now))).toHaveLength(4);

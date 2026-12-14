@@ -404,13 +404,15 @@ export function SortHeading({
   label,
   state,
   onSort,
+  className,
 }: {
   label: string;
   state: 'ascending' | 'descending' | 'none';
   onSort: () => void;
+  className?: string;
 }): ReactNode {
   return (
-    <th aria-sort={state}>
+    <th aria-sort={state} className={className}>
       <button type="button" className="th-sort" onClick={onSort} title={`Sort by ${label.toLowerCase()}`}>
         {label}
         <span className="th-sort-arrow" aria-hidden>
