@@ -1,8 +1,10 @@
 import type { DocumentStatus, FieldStatus, Method } from '@invoice-parser/shared-types';
 import { useEffect, useId, useRef, useState, type ButtonHTMLAttributes, type ReactNode } from 'react';
-import { METHOD_LABEL, STATUS_LABEL } from '../lib/fields';
+import { DOC_STATUS_LABEL, METHOD_LABEL, STATUS_LABEL } from '../lib/fields';
 import { createGate } from '../lib/gate';
 import { Icon, type IconName } from './Icon';
+
+export { DOC_STATUS_LABEL } from '../lib/fields';
 
 type Variant = 'primary' | 'secondary' | 'danger' | 'ghost';
 
@@ -103,21 +105,6 @@ export function Empty({ children }: { children: ReactNode }): ReactNode {
   return <div className="empty">{children}</div>;
 }
 
-export const DOC_STATUS_LABEL: Record<DocumentStatus, string> = {
-  queued: 'Queued',
-  processing: 'Processing',
-  needs_review: 'Needs review',
-  auto_ready: 'Auto-ready',
-  blocked: 'Blocked',
-  approved: 'Approved',
-  rejected: 'Rejected',
-  duplicate: 'Duplicate',
-  excluded: 'Excluded',
-  exported: 'Exported',
-  failed: 'Failed',
-  password_required: 'Password needed',
-  unsupported: 'Unsupported',
-};
 
 export function DocStatusBadge({ status }: { status: DocumentStatus }): ReactNode {
   return <span className={`badge doc-${status}`}>{DOC_STATUS_LABEL[status] ?? status}</span>;

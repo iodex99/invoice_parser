@@ -2,7 +2,16 @@
  * Field paths ("document.invoice_number", "items.0.quantity"), effective values, edit conversions and issue
  * mapping for the review screen. Paths are exactly what PATCH /api/documents/{id} accepts in `changes`.
  */
-import type { BBox, ExtractedInvoice, Field, FieldStatus, Issue, Method, Severity } from '@invoice-parser/shared-types';
+import type {
+  BBox,
+  DocumentStatus,
+  ExtractedInvoice,
+  Field,
+  FieldStatus,
+  Issue,
+  Method,
+  Severity,
+} from '@invoice-parser/shared-types';
 import { formatDate, formatIndian, parseIndianNumber, parseUserDate } from './format';
 
 export type FieldKind = 'text' | 'amount' | 'rate' | 'number' | 'date' | 'bool' | 'doctype' | 'lines' | 'gstin';
@@ -234,6 +243,22 @@ export function issueTarget(issue: Issue, inv: ExtractedInvoice | null): string 
   }
   return null;
 }
+
+export const DOC_STATUS_LABEL: Record<DocumentStatus, string> = {
+  queued: 'Queued',
+  processing: 'Processing',
+  needs_review: 'Needs review',
+  auto_ready: 'Auto-ready',
+  blocked: 'Blocked',
+  approved: 'Approved',
+  rejected: 'Rejected',
+  duplicate: 'Duplicate',
+  excluded: 'Excluded',
+  exported: 'Exported',
+  failed: 'Failed',
+  password_required: 'Password needed',
+  unsupported: 'Unsupported',
+};
 
 export const STATUS_LABEL: Record<FieldStatus, string> = {
   ok: 'OK',

@@ -220,3 +220,45 @@ export function findGuides(query: string, can: (p: Permission) => boolean): Guid
     return words.every((w) => text.includes(w));
   });
 }
+
+export const GUIDE_SCREEN_LABEL: Record<GuideScreen, string> = {
+  batches: 'Batches & upload',
+  queue: 'Document queue',
+  exports: 'Tally exports',
+  companies: 'Companies',
+  users: 'Users',
+  backups: 'Backups',
+  account: 'My account',
+};
+
+export type GuideSort = 'usual' | 'az';
+export interface GuideFilter {
+  q: string;
+  /** '' every screen. */
+  screen: GuideScreen | '';
+  sort: GuideSort;
+}
+
+export const DEFAULT_GUIDE_FILTER: GuideFilter = { q: '', screen: '', sort: 'usual' };
+
+export const GUIDE_SORTS: { value: GuideSort; label: string }[] = [
+  { value: 'usual', label: 'Usual order' },
+  { value: 'az', label: 'A to Z' },
+];
+
+/** The screens the guides start on, in the order of the menu, with how many guides match the search. */
+export function guideScreens(guides: readonly Guide[]): [GuideScreen, number][] {
+  const n = new Map<GuideScreen, number>();
+  for (const g of guides) if (g.go) n.set(g.go.screen, (n.get(g.go.screen) ?? 0) + 1);
+  return (Object.keys(GUIDE_SCREEN_LABEL) as GuideScreen[]).filter((s) => n.has(s)).map((s) => [s, n.get(s)!]);
+}
+
+const collator = new Intl.Collator('en-IN', { sensitivity: 'base', numeric: true });
+
+/** The guides this person can use that match the search and screen, in the chosen order. */
+export function filterGuides(f: GuideFilter, can: (p: Permission) => boolean): Guide[] {
+  const shown = findGuides(f.q, can).filter((g) => !f.screen || g.go?.screen === f.screen);
+  return f.sort === 'az' ? shown.sort((a, b) => collator.compare(a.title, b.title)) : shown;
+}
+
+export const isGuideFiltered = (f: GuideFilter): boolean => !!f.q.trim() || !!f.screen;

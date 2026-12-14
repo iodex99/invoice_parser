@@ -96,6 +96,9 @@ The **Dashboard** shows a getting-started checklist. Work through it top to bott
 
 **Help → How to…** has step-by-step guides for each of these tasks, and Ctrl + K finds them by any word (for
 example “tally masters” or “phone”).
+Search them there too, show only the guides for one screen, or list them A to Z. Below them, *Good to know*
+explains every status, label, term and key: search it (for example “blocked” or “learned”), pick a topic from the
+chips, or sort each topic A to Z (steps stay in order). Topics with a match open by themselves.
 
 ## Every day
 

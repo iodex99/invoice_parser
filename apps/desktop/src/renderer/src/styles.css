@@ -3406,10 +3406,6 @@ tr.sev-warning > td:first-child {
   color: var(--accent-text);
   font-weight: 700;
 }
-.guide-search {
-  width: 300px;
-  max-width: 100%;
-}
 .guide {
   border-top: 1px solid var(--line);
   padding: 10px 0;

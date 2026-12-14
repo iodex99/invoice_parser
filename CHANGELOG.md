@@ -180,6 +180,10 @@ All notable changes. Versions follow semantic versioning. Dates are IST.
   app and shown once with *Copy all*. Each person created is audited.
 - **Companies are chosen from a dropdown** with a find box, *Choose all* and removable chips, in New user and Edit
   user.
+- **Help filters and sorting:** the how-to guides have a Screen filter (with counts) and an A to Z order beside
+  their search; *Good to know* has its own search over every status, label, term and key, topic chips with counts,
+  and an A to Z order within each topic (steps stay in order). Topics with a match open by themselves, and *Clear
+  filters* closes them again.
 - **Learned corrections filters and sorting:** the list on a company's page now also shows corrections that were
   switched off (greyed, with a *Switched off* badge) and when each was learned; chips with counts (In use,
   Switched off, All; In use by default); search by GSTIN, field, or what was read or corrected; Supplier, Field and
