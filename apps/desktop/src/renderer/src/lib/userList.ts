@@ -118,7 +118,7 @@ export function toggleSort(current: UserSort, by: SortColumn): UserSort {
   return { by, desc: by === 'last' || by === 'role' };
 }
 
-export function ariaSort(current: UserSort, by: SortColumn): 'ascending' | 'descending' | 'none' {
+export function ariaSort<C extends string>(current: { by: C; desc: boolean }, by: C): 'ascending' | 'descending' | 'none' {
   if (current.by !== by) return 'none';
   return current.desc ? 'descending' : 'ascending';
 }

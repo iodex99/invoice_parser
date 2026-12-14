@@ -398,3 +398,25 @@ export function PageHeader({
     </div>
   );
 }
+
+/** A table heading that sorts by its column; clicking again turns the order round. */
+export function SortHeading({
+  label,
+  state,
+  onSort,
+}: {
+  label: string;
+  state: 'ascending' | 'descending' | 'none';
+  onSort: () => void;
+}): ReactNode {
+  return (
+    <th aria-sort={state}>
+      <button type="button" className="th-sort" onClick={onSort} title={`Sort by ${label.toLowerCase()}`}>
+        {label}
+        <span className="th-sort-arrow" aria-hidden>
+          {state === 'ascending' ? '↑' : state === 'descending' ? '↓' : '↕'}
+        </span>
+      </button>
+    </th>
+  );
+}

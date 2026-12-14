@@ -51,6 +51,12 @@ The **Dashboard** shows a getting-started checklist. Work through it top to bott
 
    Read the file again (Companies → pencil → *Tally file*) after masters or rates change in Tally. If you only have
    the parts (Accounting, Inventory, Statutory, Payroll Masters), choose them together; they are read as one.
+
+   **Finding a company:** search by name, other name, GSTIN or PAN; filter by state (shown when the companies are in
+   more than one) and, for Firm Admins, by who works on it (*Only Firm Admins* finds companies nobody else has yet).
+   The chips show how far each company's Tally setup is: *From Tally file*, *All names filled in*, *Some names
+   filled in* or *Standard names*. Sort from the *Sort* list or by clicking the *Name*, *State*, *Tally setup* or
+   *Who works on it* headings (click again to reverse).
 2. **Ledger names without a Tally file:** in the *Ledger names* step, `{rate}` stands for the full GST rate and
    `{half}` for the CGST/SGST rate; the form shows what each pattern gives at 18%.
 3. **Add your team** (Users → New user). Give everyone their own sign-in and choose the companies they work on

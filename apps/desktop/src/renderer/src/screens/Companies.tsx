@@ -14,13 +14,34 @@ import {
   Notice,
   PageHeader,
   SelectField,
+  SortHeading,
   TextField,
 } from '../components/ui';
 import { useLoad } from '../hooks';
 import { peopleSummary, type Named } from '../lib/access';
+import {
+  COMPANY_SORTS,
+  DEFAULT_COMPANY_FILTER,
+  NO_STATE,
+  ONLY_ADMINS,
+  SETUP_FILTERS,
+  companySortFrom,
+  companySortValue,
+  filterCompanies,
+  isCompanyFiltered,
+  setupCounts,
+  setupOf,
+  stateLabel,
+  stateOf,
+  statesIn,
+  toggleCompanySort,
+  type CompanyFilter,
+  type CompanySortColumn,
+} from '../lib/companyList';
 import { companySteps, gstinProblem, ledgerCount, progressOf, type StepKey } from '../lib/companySteps';
 import { formatCount, formatDateTime } from '../lib/format';
 import { mergeMapping, sourceLine } from '../lib/tally';
+import { ariaSort } from '../lib/userList';
 import { useSession } from '../state/session';
 
 function lines(s: string): string[] {
@@ -549,13 +570,133 @@ function LearnedRules({ company }: { company: Company }): ReactNode {
 /** One line on how far a company's Tally setup is, so the list shows which companies still need a look. */
 function SetupChip({ c }: { c: Company }): ReactNode {
   const n = ledgerCount(c.ledger_mapping);
-  const read = !!c.tally_masters;
-  const all = n.set === n.total;
+  const setup = setupOf(c);
+  const text = {
+    tally: 'From Tally file',
+    filled: 'All names filled in',
+    partial: `${n.set} of ${n.total} names filled in`,
+    standard: 'Standard names',
+  }[setup];
   return (
-    <span className={`lm-chip${read || all ? ' lm-chip-ok' : ''}`}
-      title={read ? `Tally file read ${formatDateTime(c.tally_masters?.imported_at ?? null)}` : undefined}>
-      {read ? 'From Tally file' : all ? 'All names filled in' : n.set ? `${n.set} of ${n.total} names filled in` : 'Standard names'}
+    <span className={`lm-chip${setup === 'tally' || setup === 'filled' ? ' lm-chip-ok' : ''}`}
+      title={setup === 'tally' ? `Tally file read ${formatDateTime(c.tally_masters?.imported_at ?? null)}` : undefined}>
+      {text}
     </span>
+  );
+}
+
+/** Search, state, who works on it (Firm Admins) and sort, with setup chips that count within the other filters. */
+function CompanyFilters({
+  filter,
+  onChange,
+  companies,
+  staff,
+  shown,
+}: {
+  filter: CompanyFilter;
+  onChange: (f: CompanyFilter) => void;
+  companies: Company[];
+  /** Users a Firm Admin can filter by; empty for everyone else, who do not see who works on what. */
+  staff: Named[] | null;
+  shown: number;
+}): ReactNode {
+  const counts = setupCounts(companies, filter);
+  const set = (part: Partial<CompanyFilter>): void => onChange({ ...filter, ...part });
+  const states = statesIn(companies);
+  const sorts = COMPANY_SORTS.filter((o) => staff || !o.adminOnly);
+  const current = companySortValue(filter.sort);
+  return (
+    <>
+      <div className="queue-tools user-tools">
+        <div className="search">
+          <label htmlFor="company-search" className="sr-only">
+            Search companies
+          </label>
+          <input
+            id="company-search"
+            className="input"
+            type="search"
+            placeholder="Search name, other name, GSTIN or PAN"
+            value={filter.q}
+            maxLength={100}
+            onChange={(e) => set({ q: e.target.value })}
+            onKeyDown={(e) => {
+              if (e.key === 'Escape') set({ q: '' });
+            }}
+          />
+        </div>
+        {states.length > 1 || filter.state ? (
+          <label className="sort">
+            <span className="muted small">State</span>
+            <select className="input" value={filter.state} onChange={(e) => set({ state: e.target.value })}>
+              <option value="">All states</option>
+              {states.map((code) => (
+                <option key={code} value={code}>
+                  {code === NO_STATE ? 'No state yet' : stateLabel(code)}
+                </option>
+              ))}
+            </select>
+          </label>
+        ) : null}
+        {staff ? (
+          <label className="sort">
+            <span className="muted small">Who works on it</span>
+            <select
+              className="input"
+              value={filter.person}
+              onChange={(e) => set({ person: e.target.value })}
+              title="Firm Admins see every company; this picks the Users ticked for it"
+            >
+              <option value="">Anyone</option>
+              {staff.map((p) => (
+                <option key={p.id} value={p.id}>
+                  {p.name}
+                </option>
+              ))}
+              <option value={ONLY_ADMINS}>Only Firm Admins</option>
+            </select>
+          </label>
+        ) : null}
+        <label className="sort">
+          <span className="muted small">Sort</span>
+          <select className="input" value={current} onChange={(e) => set({ sort: companySortFrom(e.target.value) })}>
+            {sorts.find((o) => o.value === current) ? null : <option value={current}>Column order</option>}
+            {sorts.map((o) => (
+              <option key={o.value} value={o.value}>
+                {o.label}
+              </option>
+            ))}
+          </select>
+        </label>
+      </div>
+      <div className="chips user-chips" role="group" aria-label="Filter by Tally setup">
+        {SETUP_FILTERS.map((s) => {
+          const on = filter.setup === s.value;
+          return (
+            <button
+              key={s.value}
+              type="button"
+              className={`chip${on ? ' chip-on' : ''}`}
+              aria-pressed={on}
+              title={s.title}
+              onClick={() => set({ setup: s.value })}
+            >
+              {s.label}
+              <span className="chip-n">{counts[s.value]}</span>
+            </button>
+          );
+        })}
+        {isCompanyFiltered(filter) ? (
+          <span className="user-shown muted small" role="status">
+            Showing {shown} of {companies.length}
+            {' · '}
+            <button type="button" className="link" onClick={() => onChange({ ...DEFAULT_COMPANY_FILTER, sort: filter.sort })}>
+              Clear filters
+            </button>
+          </span>
+        ) : null}
+      </div>
+    </>
   );
 }
 
@@ -644,6 +785,12 @@ export function CompaniesScreen(): ReactNode {
   const [busy, setBusy] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [deleting, setDeleting] = useState<Company | null>(null);
+  const [filter, setFilter] = useState<CompanyFilter>(DEFAULT_COMPANY_FILTER);
+  const shown = useMemo(() => filterCompanies(list.data ?? [], filter), [list.data, filter]);
+  const sortBy = (by: CompanySortColumn): void => setFilter((f) => ({ ...f, sort: toggleCompanySort(f.sort, by) }));
+  const heading = (label: string, by: CompanySortColumn): ReactNode => (
+    <SortHeading label={label} state={ariaSort(filter.sort, by)} onSort={() => sortBy(by)} />
+  );
   const close = (): void => leave({ name: 'companies' });
 
   const setArchived = async (c: Company, archived: boolean): Promise<void> => {
@@ -727,21 +874,38 @@ export function CompaniesScreen(): ReactNode {
         </Empty>
       ) : null}
       {list.data && list.data.length > 0 ? (
+        <CompanyFilters
+          filter={filter}
+          onChange={setFilter}
+          companies={list.data}
+          staff={isAdmin ? staff : null}
+          shown={shown.length}
+        />
+      ) : null}
+      {list.data && list.data.length > 0 && shown.length === 0 ? (
+        <Empty>
+          No company matches these filters.{' '}
+          <button type="button" className="link" onClick={() => setFilter({ ...DEFAULT_COMPANY_FILTER, sort: filter.sort })}>
+            Clear filters
+          </button>
+        </Empty>
+      ) : null}
+      {shown.length > 0 ? (
         <table className="table">
           <thead>
             <tr>
-              <th>Name</th>
+              {heading('Name', 'name')}
               <th>GSTINs</th>
-              <th>State</th>
-              <th>Tally setup</th>
-              {isAdmin ? <th>Who works on it</th> : null}
+              {heading('State', 'state')}
+              {heading('Tally setup', 'setup')}
+              {isAdmin ? heading('Who works on it', 'people') : null}
               <th>
                 <span className="sr-only">Actions</span>
               </th>
             </tr>
           </thead>
           <tbody>
-            {list.data.map((c) => (
+            {shown.map((c) => (
               <tr key={c.id} className={c.archived ? 'row-muted' : undefined}>
                 <td>
                   {c.name}
@@ -749,7 +913,9 @@ export function CompaniesScreen(): ReactNode {
                   {c.aliases.length ? <div className="muted small">{c.aliases.join(', ')}</div> : null}
                 </td>
                 <td className="mono">{c.gstins.join(', ') || '—'}</td>
-                <td>{c.state_code ?? '—'}</td>
+                <td title={!c.state_code && stateOf(c) ? 'From the GSTIN' : undefined}>
+                  {stateOf(c) ? stateLabel(stateOf(c) ?? '') : '—'}
+                </td>
                 <td>
                   <SetupChip c={c} />
                 </td>

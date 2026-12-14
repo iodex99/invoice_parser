@@ -12,6 +12,7 @@ import {
   PageHeader,
   PromptDialog,
   SelectField,
+  SortHeading,
   TextField,
 } from '../components/ui';
 import { MultiSelect } from '../components/MultiSelect';
@@ -34,7 +35,6 @@ import {
   type RoleFilter,
   type SortColumn,
   type UserFilter,
-  type UserSort,
 } from '../lib/userList';
 import { useSession } from '../state/session';
 import { AuthLayout, ChangePasswordForm } from './Auth';
@@ -217,30 +217,6 @@ function NewUserForm({ companies, onCreated }: { companies: Named[]; onCreated: 
         </Button>
       </div>
     </form>
-  );
-}
-
-function SortHeading({
-  label,
-  by,
-  sort,
-  onSort,
-}: {
-  label: string;
-  by: SortColumn;
-  sort: UserSort;
-  onSort: (by: SortColumn) => void;
-}): ReactNode {
-  const state = ariaSort(sort, by);
-  return (
-    <th aria-sort={state}>
-      <button type="button" className="th-sort" onClick={() => onSort(by)} title={`Sort by ${label.toLowerCase()}`}>
-        {label}
-        <span className="th-sort-arrow" aria-hidden>
-          {state === 'ascending' ? '↑' : state === 'descending' ? '↓' : '↕'}
-        </span>
-      </button>
-    </th>
   );
 }
 
@@ -521,12 +497,12 @@ export function UsersScreen(): ReactNode {
         <table className="table">
           <thead>
             <tr>
-              <SortHeading label="User" by="name" sort={filter.sort} onSort={sortBy} />
-              <SortHeading label="Role" by="role" sort={filter.sort} onSort={sortBy} />
+              <SortHeading label="User" state={ariaSort(filter.sort, 'name')} onSort={() => sortBy('name')} />
+              <SortHeading label="Role" state={ariaSort(filter.sort, 'role')} onSort={() => sortBy('role')} />
               <th>Companies</th>
-              <SortHeading label="Status" by="status" sort={filter.sort} onSort={sortBy} />
+              <SortHeading label="Status" state={ariaSort(filter.sort, 'status')} onSort={() => sortBy('status')} />
               <th>Two-step</th>
-              <SortHeading label="Last sign-in" by="last" sort={filter.sort} onSort={sortBy} />
+              <SortHeading label="Last sign-in" state={ariaSort(filter.sort, 'last')} onSort={() => sortBy('last')} />
               <th className="right">Actions</th>
             </tr>
           </thead>
