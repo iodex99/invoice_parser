@@ -1,10 +1,11 @@
 import type { Company, LearnedRule, TallyMastersSuggestion, User, VoucherCategory } from '@invoice-parser/shared-types';
-import { useId, useMemo, useState, type ReactNode } from 'react';
-import { ApiError, errorMessage, get, patch, post, unwrap } from '../api';
+import { useEffect, useId, useMemo, useState, type ReactNode } from 'react';
+import { ApiError, del, errorMessage, get, patch, post, unwrap } from '../api';
 import { LedgerMappingEditor, parseLedgerJson } from '../components/LedgerMappingEditor';
 import { PickList } from '../components/PickList';
 import { Stepper } from '../components/Stepper';
-import { Button, Empty, ErrorBox, Loading, Notice, PageHeader, SelectField, TextField } from '../components/ui';
+import { Icon } from '../components/Icon';
+import { Button, Empty, ErrorBox, Loading, Modal, Notice, PageHeader, SelectField, TextField } from '../components/ui';
 import { useLoad } from '../hooks';
 import { peopleSummary, type Named } from '../lib/access';
 import { companySteps, gstinProblem, ledgerCount, progressOf, type StepKey } from '../lib/companySteps';
@@ -62,6 +63,12 @@ function toDraft(c: Company | null): Draft {
   };
 }
 
+/** The draft as it would be saved: the ledger names compared as values, not as the text that holds them. */
+function snapshot(d: Draft): string {
+  const ledger = parseLedgerJson(d.ledger);
+  return JSON.stringify({ ...d, ledger: ledger.ok ? ledger.value : d.ledger, people: [...d.people].sort() });
+}
+
 /** People a Firm Admin can put on a company: Users (Firm Admins see every company anyway). */
 function useStaff(isAdmin: boolean): User[] {
   const users = useLoad(() => (isAdmin ? get<User[]>('/api/users') : Promise.resolve([] as User[])), [isAdmin]);
@@ -81,10 +88,11 @@ function CompanyEditor({
   onSaved: (c: Company) => void;
   onCancel: () => void;
 }): ReactNode {
-  const { can, readOnly } = useSession();
+  const { can, readOnly, setLeaveGuard } = useSession();
   const isAdmin = can('manage_users');
   const staff = useStaff(isAdmin);
   const [d, setD] = useState<Draft>(() => toDraft(company));
+  const [opened] = useState(() => snapshot(toDraft(company)));
   const [version, setVersion] = useState(company?.version ?? 0);
   const [error, setError] = useState<string | null>(null);
   const [stale, setStale] = useState(false);
@@ -97,6 +105,12 @@ function CompanyEditor({
   const [reading, setReading] = useState(false);
   const [fills, setFills] = useState(0); // remounts the ledger form so it shows names filled from Tally
   const editable = can('manage_companies') && !readOnly;
+  // leaving with unsaved changes (Back, the sidebar, Cancel) asks first
+  const dirty = editable && (snapshot(d) !== opened || !!tally);
+  useEffect(() => {
+    setLeaveGuard(dirty ? () => 'Leave without saving? The changes to this company will be lost.' : null);
+    return () => setLeaveGuard(null);
+  }, [dirty, setLeaveGuard]);
   const set = <K extends keyof Draft>(k: K, v: Draft[K]): void => setD((x) => ({ ...x, [k]: v }));
   // every company opens on its name and GSTIN; an existing one has every step already seen
   const [step, setStep] = useState<StepKey>('details');
@@ -150,6 +164,7 @@ function CompanyEditor({
       const saved = company
         ? await patch<Company>(`/api/companies/${company.id}`, { ...body, version, archived: d.archived })
         : await post<Company>('/api/companies', body);
+      setLeaveGuard(null);
       onSaved(saved);
     } catch (e) {
       if (e instanceof ApiError && e.code === 'stale') setStale(true);
@@ -534,13 +549,133 @@ function SetupChip({ c }: { c: Company }): ReactNode {
   );
 }
 
+/** Firm Admin only: delete a company and everything kept for it, after typing its name. */
+function DeleteCompanyDialog({
+  company,
+  onClose,
+  onDeleted,
+}: {
+  company: Company;
+  onClose: () => void;
+  onDeleted: () => void;
+}): ReactNode {
+  const [name, setName] = useState('');
+  const [reason, setReason] = useState('');
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const same = (a: string, b: string): boolean =>
+    a.split(/\s+/).filter(Boolean).join(' ').toLowerCase() === b.split(/\s+/).filter(Boolean).join(' ').toLowerCase();
+  const ok = same(name, company.name) && reason.trim().length >= 3;
+  const submit = async (): Promise<void> => {
+    if (!ok) return;
+    setBusy(true);
+    setError(null);
+    try {
+      await del(`/api/companies/${company.id}`, {
+        version: company.version,
+        reason: reason.trim(),
+        confirm_name: name.trim(),
+      });
+      onDeleted();
+    } catch (e) {
+      setError(errorMessage(e));
+      setBusy(false);
+    }
+  };
+  return (
+    <Modal
+      title={`Delete ${company.name}`}
+      onClose={onClose}
+      footer={
+        <>
+          <Button onClick={onClose}>Cancel</Button>
+          <Button variant="danger" busy={busy} disabled={!ok} onClick={() => void submit()}>
+            Delete company and its data
+          </Button>
+        </>
+      }
+    >
+      <form
+        onSubmit={(e) => {
+          e.preventDefault();
+          void submit();
+        }}
+      >
+        <Notice kind="error">
+          This removes the company and <strong>everything kept for it on this server</strong>: its invoices and their
+          files, export files, batches, phone codes and learned corrections. It cannot be undone. Backups made earlier
+          still hold it until they are pruned, and what was already imported into Tally is not affected.
+        </Notice>
+        <p className="small">
+          To keep it but hide it, use <strong>Archive</strong> instead.
+        </p>
+        <TextField label={`Type the company name to confirm: ${company.name}`} value={name} onChange={setName} />
+        <TextField label="Reason (kept in the audit log)" value={reason} onChange={setReason} maxLength={500} />
+        <ErrorBox message={error} />
+      </form>
+    </Modal>
+  );
+}
+
 export function CompaniesScreen(): ReactNode {
-  const { can, readOnly, reloadCompanies, setCompanyId, notify } = useSession();
+  const { can, readOnly, reloadCompanies, setCompanyId, notify, route, navigate, leave } = useSession();
   const isAdmin = can('manage_users');
+  const canEdit = can('manage_companies') && !readOnly;
   const staff = named(useStaff(isAdmin));
   const [showArchived, setShowArchived] = useState(false);
   const list = useLoad(() => get<Company[]>('/api/companies', { include_archived: showArchived }), [showArchived]);
-  const [editing, setEditing] = useState<Company | 'new' | null>(null);
+  // the form is part of the route, so Back closes it
+  const edit = route.name === 'companies' ? route.edit : undefined;
+  const one = useLoad(
+    () => (edit && edit !== 'new' ? get<Company>(`/api/companies/${edit}`) : Promise.resolve(null)),
+    [edit],
+  );
+  const editing: Company | 'new' | null = edit === 'new' ? 'new' : (one.data ?? null);
+  const [busy, setBusy] = useState<string | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  const [deleting, setDeleting] = useState<Company | null>(null);
+  const close = (): void => leave({ name: 'companies' });
+
+  const setArchived = async (c: Company, archived: boolean): Promise<void> => {
+    setBusy(c.id);
+    setError(null);
+    try {
+      await patch<Company>(`/api/companies/${c.id}`, { version: c.version, archived });
+      notify(archived ? `Archived ${c.name}. Tick Show archived to see it.` : `Restored ${c.name}.`, 'success');
+      await list.reload();
+      await reloadCompanies();
+    } catch (e) {
+      setError(errorMessage(e));
+    } finally {
+      setBusy(null);
+    }
+  };
+
+  if (edit) {
+    const title = edit === 'new' ? 'New company' : (one.data?.name ?? 'Company');
+    return (
+      <div>
+        <PageHeader title={title} back={{ label: 'Companies', onClick: close }} />
+        <ErrorBox message={one.error} onRetry={() => void one.reload()} />
+        {one.loading && !one.data && edit !== 'new' ? <Loading /> : null}
+        {editing ? (
+          <CompanyEditor
+            key={editing === 'new' ? 'new' : `${editing.id}:${editing.version}`}
+            company={editing === 'new' ? null : editing}
+            onCancel={close}
+            onSaved={(c) => {
+              notify(`Saved ${c.name}.`, 'success');
+              void list.reload();
+              void reloadCompanies();
+              if (editing === 'new') setCompanyId(c.id);
+              close();
+            }}
+          />
+        ) : null}
+        {editing && editing !== 'new' ? <LearnedRules company={editing} /> : null}
+      </div>
+    );
+  }
 
   return (
     <div>
@@ -552,30 +687,27 @@ export function CompaniesScreen(): ReactNode {
             <label className="check">
               <input type="checkbox" checked={showArchived} onChange={(e) => setShowArchived(e.target.checked)} /> Show archived
             </label>
-            {can('manage_companies') && !readOnly ? (
-              <Button variant="primary" onClick={() => setEditing('new')}>
+            {canEdit ? (
+              <Button variant="primary" onClick={() => navigate({ name: 'companies', edit: 'new' })}>
                 New company
               </Button>
             ) : null}
           </>
         }
       />
-      {editing ? (
-        <CompanyEditor
-          key={editing === 'new' ? 'new' : `${editing.id}:${editing.version}`}
-          company={editing === 'new' ? null : editing}
-          onCancel={() => setEditing(null)}
-          onSaved={(c) => {
-            notify(`Saved ${c.name}.`, 'success');
-            setEditing(null);
+      {deleting ? (
+        <DeleteCompanyDialog
+          company={deleting}
+          onClose={() => setDeleting(null)}
+          onDeleted={() => {
+            notify(`Deleted ${deleting.name} and its data from this server.`, 'success');
+            setDeleting(null);
             void list.reload();
             void reloadCompanies();
-            if (editing === 'new') setCompanyId(c.id);
           }}
         />
       ) : null}
-      {editing && editing !== 'new' ? <LearnedRules company={editing} /> : null}
-      <ErrorBox message={list.error} onRetry={() => void list.reload()} />
+      <ErrorBox message={error ?? list.error} onRetry={list.error ? () => void list.reload() : undefined} />
       {list.loading && !list.data ? <Loading /> : null}
       {list.data && list.data.length === 0 ? (
         <Empty>
@@ -593,7 +725,9 @@ export function CompaniesScreen(): ReactNode {
               <th>State</th>
               <th>Tally setup</th>
               {isAdmin ? <th>Who works on it</th> : null}
-              <th />
+              <th>
+                <span className="sr-only">Actions</span>
+              </th>
             </tr>
           </thead>
           <tbody>
@@ -610,10 +744,34 @@ export function CompaniesScreen(): ReactNode {
                   <SetupChip c={c} />
                 </td>
                 {isAdmin ? <td className="access-cell">{peopleSummary(c.people, staff)}</td> : null}
-                <td className="right">
-                  <Button small onClick={() => setEditing(c)}>
-                    {can('manage_companies') && !readOnly ? 'Edit' : 'View'}
-                  </Button>
+                <td className="right nowrap">
+                  <span className="row-actions">
+                    <Button small onClick={() => navigate({ name: 'companies', edit: c.id })}>
+                      {canEdit ? (
+                        <>
+                          <Icon name="edit" size={14} /> Edit
+                        </>
+                      ) : (
+                        'View'
+                      )}
+                    </Button>
+                    {canEdit ? (
+                      <Button
+                        small
+                        variant="ghost"
+                        busy={busy === c.id}
+                        onClick={() => void setArchived(c, !c.archived)}
+                        title={c.archived ? 'Show it again in the company list' : 'Hide it from the company list; nothing is deleted'}
+                      >
+                        {c.archived ? 'Restore' : 'Archive'}
+                      </Button>
+                    ) : null}
+                    {can('manage_settings') ? (
+                      <Button small variant="ghost" className="btn-danger-text" onClick={() => setDeleting(c)}>
+                        Delete…
+                      </Button>
+                    ) : null}
+                  </span>
                 </td>
               </tr>
             ))}

@@ -2,21 +2,10 @@ import type { Company, License, Permission, User } from '@invoice-parser/shared-
 import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { get, onApiError } from '../api';
 import { useInterval } from '../hooks';
+import { leave as leaveNav, pop, push, type Nav } from '../lib/history';
+import type { Route } from '../lib/routes';
 
-export type Route =
-  | { name: 'dashboard' }
-  | { name: 'companies' }
-  | { name: 'batches' }
-  | { name: 'queue'; status?: string[]; batchId?: string }
-  | { name: 'review'; docId: string; queue: string[] }
-  | { name: 'exports' }
-  | { name: 'users' }
-  | { name: 'account' }
-  | { name: 'audit' }
-  | { name: 'backups' }
-  | { name: 'license' }
-  | { name: 'privacy' }
-  | { name: 'help'; guide?: string };
+export type { Route } from '../lib/routes';
 
 export interface Toast {
   id: number;
@@ -37,7 +26,15 @@ interface SessionValue {
   company: Company | null;
   setCompanyId: (id: string | null) => void;
   route: Route;
-  navigate: (r: Route) => void;
+  /** Open a screen; Back returns from it. ``replace`` swaps the current screen instead. */
+  navigate: (r: Route, opts?: { replace?: boolean }) => void;
+  /** The screen Back returns to, if any. */
+  previous: Route | null;
+  back: () => void;
+  /** Close a sub-view (a form, a filtered list) for ``to`` without leaving it behind in the history. */
+  leave: (to: Route) => void;
+  /** While set and returning a message, leaving the screen asks first (unsaved changes). */
+  setLeaveGuard: (guard: (() => string | null) | null) => void;
   notify: (text: string, kind?: Toast['kind']) => void;
   signOut: () => Promise<void>;
 }
@@ -65,7 +62,24 @@ export function SessionProvider({
   const [license, setLicense] = useState<License | null>(null);
   const [companies, setCompanies] = useState<Company[]>([]);
   const [companyId, setCompanyIdState] = useState<string | null>(() => localStorage.getItem(COMPANY_KEY));
-  const [route, setRoute] = useState<Route>({ name: 'dashboard' });
+  const [nav, setNav] = useState<Nav>({ route: { name: 'dashboard' }, past: [] });
+  const route = nav.route;
+  const guard = useRef<(() => string | null) | null>(null);
+  const move = useCallback((step: (n: Nav) => Nav) => {
+    const msg = guard.current?.();
+    if (msg && !window.confirm(msg)) return;
+    guard.current = null;
+    setNav(step);
+  }, []);
+  const navigate = useCallback(
+    (r: Route, opts?: { replace?: boolean }) => move((n) => push(n, r, opts?.replace)),
+    [move],
+  );
+  const back = useCallback(() => move(pop), [move]);
+  const leave = useCallback((to: Route) => move((n) => leaveNav(n, to)), [move]);
+  const setLeaveGuard = useCallback((g: (() => string | null) | null) => {
+    guard.current = g;
+  }, []);
   const [toasts, setToasts] = useState<Toast[]>([]);
   const toastSeq = useRef(0);
 
@@ -138,11 +152,15 @@ export function SessionProvider({
       company: companies.find((c) => c.id === companyId) ?? null,
       setCompanyId,
       route,
-      navigate: setRoute,
+      navigate,
+      previous: nav.past[nav.past.length - 1] ?? null,
+      back,
+      leave,
+      setLeaveGuard,
       notify,
       signOut: onSignOut,
     }),
-    [user, license, reloadLicense, companies, reloadCompanies, companyId, setCompanyId, route, notify, onSignOut],
+    [user, license, reloadLicense, companies, reloadCompanies, companyId, setCompanyId, route, nav.past, navigate, back, leave, setLeaveGuard, notify, onSignOut],
   );
 
   return (

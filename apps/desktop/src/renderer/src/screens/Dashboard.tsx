@@ -27,8 +27,8 @@ function steps(o: Onboarding): Step[] {
       hint: 'Its GSTIN and state decide whether an invoice is a purchase or a sale, and which GST applies.',
       done: o.companies > 0,
       perm: 'manage_companies',
-      route: { name: 'companies' },
-      action: 'Companies',
+      route: { name: 'companies', edit: 'new' },
+      action: 'New company',
       icon: 'building',
     },
     {

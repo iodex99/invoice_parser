@@ -3,7 +3,7 @@ import { createHash } from 'node:crypto';
 import { openAsBlob } from 'node:fs';
 import { stat, writeFile } from 'node:fs/promises';
 import { basename, extname, join } from 'node:path';
-import { app, BrowserWindow, dialog, ipcMain, type IpcMainInvokeEvent } from 'electron';
+import { app, BrowserWindow, clipboard, dialog, ipcMain, shell, type IpcMainInvokeEvent } from 'electron';
 import type { TallyMastersSuggestion, UploadResult } from '@invoice-parser/shared-types';
 import {
   IpcValidationError,
@@ -136,6 +136,9 @@ async function sendFiles(
   return { ok: true, status: 200, data: outcome };
 }
 
+/** Files this app saved in this run; only these may be shown in Explorer (the renderer cannot name others). */
+const savedFiles = new Set<string>();
+
 async function saveExport(ctx: IpcContext, exportId: string, sha256: string | null): Promise<Result<SaveOutcome>> {
   const win = ctx.getWindow();
   if (!win) return failure(0, 'no_window', 'No window.');
@@ -160,6 +163,7 @@ async function saveExport(ctx: IpcContext, exportId: string, sha256: string | nu
   });
   if (choice.canceled || !choice.filePath) return { ok: true, status: 200, data: { cancelled: true } };
   await writeFile(choice.filePath, buf);
+  savedFiles.add(choice.filePath);
   return { ok: true, status: 200, data: { cancelled: false, path: choice.filePath } };
 }
 
@@ -245,6 +249,18 @@ export function registerIpc(ctx: IpcContext): void {
   handle(ctx, CH.saveExport, async (_e, exportId, sha256) =>
     saveExport(ctx, validateId(exportId), validateSha256(sha256)),
   );
+
+  handle(ctx, CH.showSavedFile, async (_e, path) => {
+    const p = validateString(path, 4096, 1);
+    if (!savedFiles.has(p)) return failure(0, 'not_saved_here', 'That file was not saved by this window.');
+    shell.showItemInFolder(p);
+    return { ok: true, status: 200, data: null };
+  });
+
+  handle(ctx, CH.copyText, async (_e, text) => {
+    clipboard.writeText(validateString(text, 20_000, 1));
+    return { ok: true, status: 200, data: null };
+  });
 
   handle(ctx, CH.readTallyMasters, async () => readTallyMasters(ctx));
 

@@ -153,6 +153,22 @@ All notable changes. Versions follow semantic versioning. Dates are IST.
   ten minutes without typing or clicking, the review screen lets the invoice go for colleagues (changes are
   already saved); *Continue reviewing* picks it up again. A decided invoice shows who decided it.
 
+### Added (navigation and Tally import help)
+
+- Back navigation: a back arrow in the top bar, Alt + Left and the mouse's back button. From an invoice it returns
+  to the list it was opened from, with the same filter, search, batch and sort; stepping through invoices does not
+  fill the history. Closing a company form returns to the list; leaving it with unsaved changes asks first.
+- Document queue: a Batch filter, and Edit / Delete… on each row.
+- Batches can be renamed (anyone who uploads) and deleted with their invoices (Firm Admin, with a reason; refused
+  while any is being read). Companies can be archived or restored from their row, and deleted with all their data
+  by a Firm Admin after typing the company's name. Deleting stays possible when the licence is read-only.
+- Tally exports: three steps (make the file, download it, import it) with the next one highlighted. After a
+  download the import steps open by themselves: where the file was saved (Show in folder, Copy path), the company to
+  open, the missing masters to create first (Copy the list), the menu to use, the voucher count Tally should show,
+  ticks kept on this computer, and what to do when Tally reports a problem. The import is still not verified
+  automatically, and the steps say so.
+- How-tos: "Tally did not import everything" and "Delete a batch, a company or an invoice".
+
 ### Changed
 - **Company form in three steps** with a progress bar instead of one long form: *Company* (name and GSTIN first;
   the rest under *More details*), *Tally file* (optional, *Skip* without one) and *Ledger names* (folded groups

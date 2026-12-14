@@ -339,10 +339,26 @@ export function SelectField<T extends string>({
   );
 }
 
-export function PageHeader({ title, actions, sub }: { title: string; actions?: ReactNode; sub?: ReactNode }): ReactNode {
+export function PageHeader({
+  title,
+  actions,
+  sub,
+  back,
+}: {
+  title: string;
+  actions?: ReactNode;
+  sub?: ReactNode;
+  /** A link to the screen this one belongs to, shown above the title. */
+  back?: { label: string; onClick: () => void };
+}): ReactNode {
   return (
     <div className="page-head">
       <div>
+        {back ? (
+          <button type="button" className="link crumb" onClick={back.onClick}>
+            <span aria-hidden>{'\u2190'}</span> {back.label}
+          </button>
+        ) : null}
         <h1>{title}</h1>
         {sub ? <div className="sub">{sub}</div> : null}
       </div>

@@ -15,14 +15,16 @@ import logging
 import threading
 from datetime import timedelta
 from pathlib import Path
+from typing import Any
 
 from sqlalchemy import func, select, update
 from sqlalchemy.orm import Session as DbSession
 from sqlalchemy.orm import sessionmaker
 
 from . import audit
+from .capture import close_session
 from .config import Settings
-from .db import Document, Export, LearningRule, User, utcnow
+from .db import Batch, CaptureSession, Company, Document, Export, Job, LearningRule, User, utcnow
 
 log = logging.getLogger(__name__)
 
@@ -105,6 +107,79 @@ def delete_export(db: DbSession, settings: Settings, e: Export, *, user: User | 
         entity="export",
         entity_id=export_id,
         details={"reason": reason, "file": int(removed)},
+    )
+    return removed
+
+
+def _end_capture_sessions(db: DbSession, settings: Settings, where: Any, user: User | None) -> int:
+    """Close the phone QR codes of a batch or company being deleted and remove their records. Returns how many."""
+    sessions = list(db.execute(select(CaptureSession).where(where)).scalars())
+    for s in sessions:
+        if s.status == "open":
+            close_session(db, settings, s, user, "deleted")
+        db.delete(s)
+    db.flush()
+    return len(sessions)
+
+
+def _delete_documents_of(
+    db: DbSession, settings: Settings, where: Any, *, user: User | None, reason: str
+) -> dict[str, int]:
+    docs = list(db.execute(select(Document).where(where).order_by(Document.created_at)).scalars())
+    if any(d.status in NOT_DELETABLE for d in docs):
+        raise DeletionError("Some invoices are being read right now. Try again when processing finishes.")
+    removed = {"documents": 0, "files": 0}
+    for d in docs:
+        r = delete_document(db, settings, d, user=user, reason=reason, action="document.deleted")
+        removed["documents"] += 1
+        removed["files"] += r["file"]
+    return removed
+
+
+def delete_batch(db: DbSession, settings: Settings, b: Batch, *, user: User | None, reason: str) -> dict[str, int]:
+    """Delete a batch with every document in it (each audited on its own). Refused while any is being read.
+    The caller commits."""
+    batch_id = b.id
+    removed = _delete_documents_of(db, settings, Document.batch_id == batch_id, user=user, reason=reason)
+    removed["phone_codes"] = _end_capture_sessions(db, settings, CaptureSession.batch_id == batch_id, user)
+    db.execute(update(Job).where(Job.batch_id == batch_id, Job.state == "queued").values(state="cancelled"))
+    db.delete(b)
+    db.flush()
+    audit.record(
+        db, "batch.deleted", user=user, entity="batch", entity_id=batch_id, details={"reason": reason, **removed}
+    )
+    return removed
+
+
+def delete_company(db: DbSession, settings: Settings, c: Company, *, user: User | None, reason: str) -> dict[str, int]:
+    """Delete a client company and everything kept for it: its documents and stored files, export packages,
+    batches, phone codes, learned corrections and who works on it. Backups taken earlier still hold it until they
+    are pruned. The audit log keeps that it happened (and the name), not the contents. The caller commits."""
+    company_id, name = c.id, c.name
+    removed = _delete_documents_of(db, settings, Document.company_id == company_id, user=user, reason=reason)
+    removed["exports"] = 0
+    for e in list(db.execute(select(Export).where(Export.company_id == company_id)).scalars()):
+        delete_export(db, settings, e, user=user, reason=reason, action="export.deleted")
+        removed["exports"] += 1
+    removed["phone_codes"] = _end_capture_sessions(db, settings, CaptureSession.company_id == company_id, user)
+    batches = list(db.execute(select(Batch).where(Batch.company_id == company_id)).scalars())
+    for b in batches:
+        db.execute(update(Job).where(Job.batch_id == b.id, Job.state == "queued").values(state="cancelled"))
+        db.delete(b)
+    removed["batches"] = len(batches)
+    rules = list(db.execute(select(LearningRule).where(LearningRule.company_id == company_id)).scalars())
+    for r in rules:
+        db.delete(r)
+    removed["learned_corrections"] = len(rules)
+    db.delete(c)  # who works on it goes with it (ON DELETE CASCADE)
+    db.flush()
+    audit.record(
+        db,
+        "company.deleted",
+        user=user,
+        entity="company",
+        entity_id=company_id,
+        details={"name": name, "reason": reason, **removed},
     )
     return removed
 

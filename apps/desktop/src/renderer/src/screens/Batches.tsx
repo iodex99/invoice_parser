@@ -1,8 +1,9 @@
 import type { Batch, DocumentStatus } from '@invoice-parser/shared-types';
 import { useEffect, useState, type DragEvent, type FormEvent, type ReactNode } from 'react';
-import { errorMessage, get, post, unwrap } from '../api';
+import { del, errorMessage, get, patch, post, unwrap } from '../api';
 import { PhoneCaptureDialog } from '../components/PhoneCapture';
-import { Button, DOC_STATUS_LABEL, Empty, ErrorBox, Loading, Notice, PageHeader, TextField } from '../components/ui';
+import { Icon } from '../components/Icon';
+import { Button, DOC_STATUS_LABEL, Empty, ErrorBox, Loading, Notice, PageHeader, PromptDialog, TextField } from '../components/ui';
 import { useInterval, useLoad } from '../hooks';
 import { formatCount, formatDateTime } from '../lib/format';
 import { useSession } from '../state/session';
@@ -50,6 +51,8 @@ export function BatchesScreen(): ReactNode {
   const [name, setName] = useState('');
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState<string | null>(null);
+  const [renaming, setRenaming] = useState<Batch | null>(null);
+  const [deleting, setDeleting] = useState<Batch | null>(null);
   const [upload, setUpload] = useState<UploadProgress | null>(null);
   const [lastUpload, setLastUpload] = useState<(UploadOutcome & { batch: string }) | null>(null);
   const canUpload = can('upload') && !readOnly;
@@ -166,6 +169,34 @@ export function BatchesScreen(): ReactNode {
       setError(errorMessage(err));
     } finally {
       setBusy(null);
+    }
+  };
+
+  const rename = async (name: string): Promise<void> => {
+    if (!renaming || !name) return;
+    setError(null);
+    try {
+      await patch<Batch>(`/api/batches/${renaming.id}`, { name });
+      notify('Batch renamed.', 'success');
+      await list.reload();
+    } catch (err) {
+      setError(errorMessage(err));
+    } finally {
+      setRenaming(null);
+    }
+  };
+
+  const remove = async (reason: string): Promise<void> => {
+    if (!deleting) return;
+    setError(null);
+    try {
+      const r = await del<{ documents: number }>(`/api/batches/${deleting.id}`, { reason });
+      notify(`Deleted the batch and ${formatCount(r.documents)} invoice(s) in it.`, 'success');
+      await list.reload();
+    } catch (err) {
+      setError(errorMessage(err));
+    } finally {
+      setDeleting(null);
     }
   };
 
@@ -286,6 +317,21 @@ export function BatchesScreen(): ReactNode {
       ) : null}
       {list.loading && !list.data ? <Loading /> : null}
       <ErrorBox message={list.error} onRetry={() => void list.reload()} />
+      {renaming ? (
+        <PromptDialog title="Rename batch" label="Name" initial={renaming.name} confirmLabel="Rename" requireText
+          onClose={() => setRenaming(null)} onSubmit={rename} />
+      ) : null}
+      {deleting ? (
+        <PromptDialog title={`Delete batch "${deleting.name}"`} label="Reason (kept in the audit log)"
+          confirmLabel={`Delete batch and ${formatCount(deleting.documents)} invoice(s)`} danger requireText
+          onClose={() => setDeleting(null)} onSubmit={remove}>
+          <p className="small">
+            This removes the batch and <strong>every invoice in it</strong> ({formatCount(deleting.documents)}), with
+            what was read from them and their files, from this server. Export files already made are kept. Backups
+            made earlier still contain them until they are pruned. This cannot be undone.
+          </p>
+        </PromptDialog>
+      ) : null}
       {list.data && list.data.length === 0 ? (
         <Empty>No batches yet for this company. Drop invoices above to start one.</Empty>
       ) : null}
@@ -344,6 +390,18 @@ export function BatchesScreen(): ReactNode {
                   <Button small variant="ghost" onClick={() => navigate({ name: 'queue', batchId: b.id })}>
                     Documents
                   </Button>
+                  {canUpload ? (
+                    <Button small variant="ghost" disabled={!!busy} onClick={() => setRenaming(b)} aria-label={`Rename ${b.name}`}>
+                      <Icon name="edit" size={14} /> Rename
+                    </Button>
+                  ) : null}
+                  {can('manage_settings') ? (
+                    <Button small variant="ghost" className="btn-danger-text" disabled={!!busy || isBatchBusy(b)}
+                      title={isBatchBusy(b) ? 'Wait until its invoices have been read' : 'Delete the batch and its invoices'}
+                      onClick={() => setDeleting(b)}>
+                      Delete…
+                    </Button>
+                  ) : null}
                 </td>
               </tr>
             ))}

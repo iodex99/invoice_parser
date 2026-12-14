@@ -1,9 +1,18 @@
-import type { BulkApproveResult, DocumentList, DocumentSort, DocumentStatus } from '@invoice-parser/shared-types';
+import type {
+  Batch,
+  BulkApproveResult,
+  DocumentList,
+  DocumentSort,
+  DocumentStatus,
+  DocumentSummary,
+} from '@invoice-parser/shared-types';
 import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
-import { errorMessage, get, post } from '../api';
-import { Button, DOC_STATUS_LABEL, DocStatusBadge, Empty, ErrorBox, Loading, PageHeader } from '../components/ui';
+import { del, errorMessage, get, post } from '../api';
+import { Icon } from '../components/Icon';
+import { Button, DOC_STATUS_LABEL, DocStatusBadge, Empty, ErrorBox, Loading, PageHeader, PromptDialog } from '../components/ui';
 import { useInterval, useLoad } from '../hooks';
 import { formatCount, formatDate, formatINR } from '../lib/format';
+import { routeLabel } from '../lib/history';
 import { useSession, type Route } from '../state/session';
 
 const FILTERS: { label: string; statuses: DocumentStatus[] }[] = [
@@ -20,6 +29,9 @@ const FILTERS: { label: string; statuses: DocumentStatus[] }[] = [
 ];
 
 const PAGE = 100;
+
+/** Statuses whose invoice can still be corrected (Edit); the rest open to look at. */
+const EDITABLE = new Set<DocumentStatus>(['needs_review', 'auto_ready', 'blocked']);
 
 const SORTS: { value: string; label: string; sort: DocumentSort; order: 'asc' | 'desc' }[] = [
   { value: 'created-asc', label: 'Oldest upload first', sort: 'created', order: 'asc' },
@@ -55,21 +67,44 @@ function useDebounced<T>(value: T, ms: number): T {
   return v;
 }
 
-export function QueueScreen({ initial }: { initial: Extract<Route, { name: 'queue' }> }): ReactNode {
-  const { companyId, company, can, readOnly, navigate, notify, user } = useSession();
-  const [statuses, setStatuses] = useState<DocumentStatus[]>(
-    (initial.status as DocumentStatus[] | undefined) ?? (initial.batchId ? [] : ['needs_review', 'blocked']),
+export function QueueScreen({ route }: { route: Extract<Route, { name: 'queue' }> }): ReactNode {
+  const { companyId, company, can, readOnly, navigate, notify, user, previous, back } = useSession();
+  // the filter, search and sort live in the route, so Back from an invoice returns to the same list
+  const statuses = useMemo(
+    () => (route.status as DocumentStatus[] | undefined) ?? (route.batchId ? [] : (['needs_review', 'blocked'] as DocumentStatus[])),
+    [route.status, route.batchId],
   );
-  const [batchId, setBatchId] = useState<string | undefined>(initial.batchId);
+  const batchId = route.batchId;
+  const sortKey = SORTS.some((x) => x.value === route.sort) ? route.sort! : SORTS[0]!.value;
+  const update = (change: Partial<Extract<Route, { name: 'queue' }>>): void =>
+    navigate({ ...route, ...change }, { replace: true });
   const [offset, setOffset] = useState(0);
   const [selected, setSelected] = useState<Set<string>>(new Set());
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const [search, setSearch] = useState('');
-  const [sortKey, setSortKey] = useState(SORTS[0]!.value);
+  const [deleting, setDeleting] = useState<DocumentSummary | null>(null);
+  const [search, setSearch] = useState(route.q ?? '');
   const term = useDebounced(search.trim(), 300);
   const sort = SORTS.find((x) => x.value === sortKey) ?? SORTS[0]!;
   const searchRef = useRef<HTMLInputElement>(null);
+  const batches = useLoad(
+    () => (companyId ? get<Batch[]>(`/api/companies/${companyId}/batches`, { limit: 200 }) : Promise.resolve([] as Batch[])),
+    [companyId],
+  );
+  // a batch filter left over from another company no longer applies
+  const batchList = batches.data ?? [];
+  const batchName = batchList.find((b) => b.id === batchId)?.name;
+  const strayBatch = !!batchId && !!batches.data && !batchName && batchList.length < 200;
+  useEffect(() => {
+    if (strayBatch) update({ batchId: undefined });
+  }, [strayBatch]);
+  // typed search goes into the route once it settles; a route opened elsewhere (the sidebar) brings its own
+  useEffect(() => {
+    if ((route.q ?? '') !== term) update({ q: term || undefined });
+  }, [term]);
+  useEffect(() => {
+    if ((route.q ?? '') !== term) setSearch(route.q ?? '');
+  }, [route.q]);
 
   // "/" jumps to the search box, as in most list screens
   useEffect(() => {
@@ -83,7 +118,11 @@ export function QueueScreen({ initial }: { initial: Extract<Route, { name: 'queu
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
   }, []);
-  useEffect(() => setOffset(0), [term, sortKey]);
+  const filterKey = `${statuses.join(',')}|${batchId ?? ''}|${term}|${sortKey}`;
+  useEffect(() => {
+    setOffset(0);
+    setSelected(new Set());
+  }, [filterKey]);
 
   const list = useLoad(
     () =>
@@ -97,7 +136,7 @@ export function QueueScreen({ initial }: { initial: Extract<Route, { name: 'queu
         limit: PAGE,
         offset,
       }),
-    [companyId, batchId, statuses.join(','), offset, term, sortKey],
+    [companyId, filterKey, offset],
   );
   const items = useMemo(() => list.data?.items ?? [], [list.data]);
   const processing = items.some((d) => d.status === 'queued' || d.status === 'processing');
@@ -135,16 +174,38 @@ export function QueueScreen({ initial }: { initial: Extract<Route, { name: 'queu
 
   const open = (id: string): void => navigate({ name: 'review', docId: id, queue: items.map((d) => d.id) });
   const total = list.data?.total ?? 0;
+  const canDelete = can('manage_settings');
+
+  const remove = async (reason: string): Promise<void> => {
+    if (!deleting) return;
+    setError(null);
+    try {
+      await del(`/api/documents/${deleting.id}`, { version: deleting.version, reason });
+      notify(`Deleted ${deleting.original_name}.`, 'success');
+      await list.reload();
+    } catch (e) {
+      setError(errorMessage(e));
+    } finally {
+      setDeleting(null);
+    }
+  };
 
   return (
     <div>
       <PageHeader
         title="Document queue"
-        sub={batchId ? 'Filtered to one batch' : company?.name}
+        sub={batchId ? `Batch: ${batchName ?? '…'}` : company?.name}
+        back={
+          batchId
+            ? previous?.name === 'batches' || previous?.name === 'dashboard'
+              ? { label: routeLabel(previous), onClick: back }
+              : { label: 'Batches & upload', onClick: () => navigate({ name: 'batches' }) }
+            : undefined
+        }
         actions={
           <>
             {batchId ? (
-              <Button small onClick={() => setBatchId(undefined)}>
+              <Button small onClick={() => update({ batchId: undefined, status: undefined })}>
                 Show all batches
               </Button>
             ) : null}
@@ -174,8 +235,25 @@ export function QueueScreen({ initial }: { initial: Extract<Route, { name: 'queu
           />
         </div>
         <label className="sort">
+          <span className="muted small">Batch</span>
+          <select
+            className="input"
+            value={batchId ?? ''}
+            onChange={(e) => update({ batchId: e.target.value || undefined })}
+            aria-label="Show the invoices of one batch"
+          >
+            <option value="">All batches</option>
+            {batchId && !batchName ? <option value={batchId}>This batch</option> : null}
+            {batchList.map((b) => (
+              <option key={b.id} value={b.id}>
+                {b.name} ({formatCount(b.documents)})
+              </option>
+            ))}
+          </select>
+        </label>
+        <label className="sort">
           <span className="muted small">Sort</span>
-          <select className="input" value={sortKey} onChange={(e) => setSortKey(e.target.value)}>
+          <select className="input" value={sortKey} onChange={(e) => update({ sort: e.target.value })}>
             {SORTS.map((o) => (
               <option key={o.value} value={o.value}>
                 {o.label}
@@ -194,11 +272,7 @@ export function QueueScreen({ initial }: { initial: Extract<Route, { name: 'queu
               type="button"
               className={`chip${on ? ' chip-on' : ''}`}
               aria-pressed={on}
-              onClick={() => {
-                setStatuses(f.statuses);
-                setOffset(0);
-                setSelected(new Set());
-              }}
+              onClick={() => update({ status: f.statuses })}
             >
               {f.label}
               {n !== null ? <span className="chip-n">{formatCount(n)}</span> : null}
@@ -223,6 +297,16 @@ export function QueueScreen({ initial }: { initial: Extract<Route, { name: 'queu
         </div>
       ) : null}
       <ErrorBox message={error ?? list.error} onRetry={list.error ? () => void list.reload() : undefined} />
+      {deleting ? (
+        <PromptDialog title={`Delete ${deleting.original_name}`} label="Reason (kept in the audit log)"
+          confirmLabel="Delete permanently" danger requireText onClose={() => setDeleting(null)} onSubmit={remove}>
+          <p className="small">
+            This removes the document, everything read from it and its page images from this server. Backups made
+            earlier still contain it until they are pruned, and files already imported into Tally are not affected.
+            This cannot be undone.
+          </p>
+        </PromptDialog>
+      ) : null}
       {list.loading && !list.data ? <Loading /> : null}
       {list.data && items.length === 0 ? (
         <Empty>
@@ -230,7 +314,7 @@ export function QueueScreen({ initial }: { initial: Extract<Route, { name: 'queu
             <>
               Nothing matches “{term}” here.{' '}
               {statuses.length ? (
-                <button type="button" className="link" onClick={() => setStatuses([])}>
+                <button type="button" className="link" onClick={() => update({ status: [] })}>
                   Search all statuses
                 </button>
               ) : null}
@@ -263,6 +347,9 @@ export function QueueScreen({ initial }: { initial: Extract<Route, { name: 'queu
                 <th>Type</th>
                 <th>Status</th>
                 <th>Reason</th>
+                <th className="sticky-end">
+                  <span className="sr-only">Actions</span>
+                </th>
               </tr>
             </thead>
             <tbody>
@@ -308,6 +395,25 @@ export function QueueScreen({ initial }: { initial: Extract<Route, { name: 'queu
                   </td>
                   <td className="small ellipsis" title={d.status_reason ?? ''}>
                     {d.status_reason ?? ''}
+                  </td>
+                  <td className="right nowrap sticky-end">
+                    <span className="row-icons">
+                      {(() => {
+                        const verb = can('review') && !readOnly && EDITABLE.has(d.status) ? 'Edit' : 'Open';
+                        return (
+                          <button type="button" className="icon-btn" onClick={() => open(d.id)}
+                            aria-label={`${verb} ${d.original_name}`} title={verb}>
+                            <Icon name={verb === 'Edit' ? 'edit' : 'eye'} size={16} />
+                          </button>
+                        );
+                      })()}
+                      {canDelete && d.status !== 'processing' ? (
+                        <button type="button" className="icon-btn icon-btn-danger" onClick={() => setDeleting(d)}
+                          aria-label={`Delete ${d.original_name}`} title="Delete…">
+                          <Icon name="trash" size={16} />
+                        </button>
+                      ) : null}
+                    </span>
                   </td>
                 </tr>
               ))}

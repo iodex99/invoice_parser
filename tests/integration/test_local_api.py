@@ -1265,3 +1265,93 @@ def test_migrations_keep_existing_users(tmp_path: Path) -> None:
         assert conn.execute(text("SELECT company_id, user_id FROM company_members")).all() == [("c1", "u1")]
     assert current(eng) == "0007"
     eng.dispose()
+
+
+def test_rename_and_delete_batches_and_companies(client: TestClient, synth: ModuleType, tmp_path: Path) -> None:
+    from local_api.db import Document, Export
+
+    admin = setup_admin(client)
+    company = _company(client, admin, synth)
+    _, staff = _staff(client, admin, "ravi", [company["id"]])
+    pdfs = _invoices(synth, tmp_path, 3)
+
+    def batch_with(name: str, paths: list[Path]) -> dict[str, Any]:
+        b = client.post(f"/api/companies/{company['id']}/batches", headers=auth(admin), json={"name": name}).json()
+        files = [("files", (p.name, p.read_bytes(), "application/pdf")) for p in paths]
+        assert client.post(f"/api/batches/{b['id']}/files", headers=auth(admin), files=files).status_code == 201
+        return dict(b)
+
+    first = batch_with("Nov", pdfs[:2])
+    second = batch_with("Dec", pdfs[2:])
+    drain(client)
+    st = client.app_state  # type: ignore[attr-defined]
+    with st.sessionmaker() as db:
+        stored = [Path(d.stored_path) for d in db.query(Document).filter(Document.batch_id == first["id"])]
+    assert len(stored) == 2 and all(p.exists() for p in stored)
+
+    # anyone who uploads may rename a batch; the new name is trimmed, an empty one refused, and it is audited
+    r = client.patch(f"/api/batches/{first['id']}", headers=auth(staff), json={"name": "  November purchases "})
+    assert r.status_code == 200 and r.json()["name"] == "November purchases", r.text
+    assert client.patch(f"/api/batches/{first['id']}", headers=auth(staff), json={"name": "   "}).status_code == 422
+    assert (
+        client.patch(f"/api/batches/{first['id']}", headers=auth(staff), json={"name": "x", "extra": 1}).status_code
+        == 422
+    )
+
+    # only a Firm Admin deletes, with a reason; the batch, its invoices and their files go
+    url = f"/api/batches/{first['id']}"
+    assert client.delete(url, headers=auth(staff), params={"reason": "wrong client"}).status_code == 403
+    assert client.delete(url, headers=auth(admin)).status_code == 422
+    r = client.delete(url, headers=auth(admin), params={"reason": "wrong client"})
+    assert r.status_code == 200, r.text
+    assert r.json()["documents"] == 2 and r.json()["files"] == 2
+    assert not any(p.exists() for p in stored)
+    assert client.get(url, headers=auth(admin)).status_code == 404
+    left = client.get("/api/documents", headers=auth(admin), params={"company_id": company["id"]}).json()
+    assert left["total"] == 1
+    actions = [a["action"] for a in client.get("/api/audit", headers=auth(admin)).json()]
+    assert "batch.renamed" in actions and "batch.deleted" in actions and actions.count("document.deleted") == 2
+
+    # a batch with an invoice still being read is refused, and nothing is removed
+    with st.sessionmaker() as db:
+        d = db.query(Document).filter(Document.batch_id == second["id"]).one()
+        d.status = "processing"
+        db.commit()
+    r = client.delete(f"/api/batches/{second['id']}", headers=auth(admin), params={"reason": "tidy"})
+    assert r.status_code == 409 and r.json()["detail"]["code"] == "invalid_state"
+    with st.sessionmaker() as db:
+        d = db.query(Document).filter(Document.batch_id == second["id"]).one()
+        d.status = "needs_review"
+        db.commit()
+
+    # approve and export the last invoice, so the company has an export package to delete too
+    doc = client.get("/api/documents", headers=auth(admin), params={"batch_id": second["id"]}).json()["items"][0]
+    cur = client.get(f"/api/documents/{doc['id']}", headers=auth(admin)).json()
+    assert (
+        client.post(
+            f"/api/documents/{doc['id']}/approve", headers=auth(admin), json={"version": cur["version"]}
+        ).status_code
+        == 200
+    )
+    assert client.post(f"/api/companies/{company['id']}/exports", headers=auth(admin), json={}).status_code == 201
+    with st.sessionmaker() as db:
+        export_file = Path(db.query(Export).one().path)
+    assert export_file.exists()
+
+    curl = f"/api/companies/{company['id']}"
+    c = client.get(curl, headers=auth(admin)).json()
+    ok = {"version": c["version"], "reason": "client left the firm", "confirm_name": c["name"].upper() + " "}
+    assert client.delete(curl, headers=auth(staff), params=ok).status_code == 403
+    r = client.delete(curl, headers=auth(admin), params={**ok, "confirm_name": "Someone else"})
+    assert r.status_code == 422 and r.json()["detail"]["code"] == "name_mismatch"
+    assert client.delete(curl, headers=auth(admin), params={**ok, "version": c["version"] - 1}).status_code == 409
+    r = client.delete(curl, headers=auth(admin), params=ok)  # the name matches ignoring case and spaces
+    assert r.status_code == 200, r.text
+    assert r.json()["documents"] == 1 and r.json()["exports"] == 1 and r.json()["batches"] == 1
+    assert not export_file.exists()
+    assert client.get(curl, headers=auth(admin)).status_code == 404
+    assert client.get("/api/companies", headers=auth(admin), params={"include_archived": True}).json() == []
+    assert client.get("/api/users", headers=auth(admin)).json()[1]["company_ids"] == []
+    events = [a for a in client.get("/api/audit", headers=auth(admin)).json() if a["action"] == "company.deleted"]
+    assert len(events) == 1 and events[0]["details"]["reason"] == "client left the firm"
+    assert client.get("/api/audit/verify", headers=auth(admin)).json()["intact"] is True

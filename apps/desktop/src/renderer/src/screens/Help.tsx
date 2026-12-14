@@ -62,12 +62,12 @@ const METHODS: [Method, string][] = [
 
 const ROLES: [string, string][] = [
   ['User', 'The daily work: upload, review, approve, Tally export and download, and add or edit client companies.'],
-  ['Firm Admin', 'Everything a User can do, plus users, licence, settings, backups, the audit log and deleting documents.'],
+  ['Firm Admin', 'Everything a User can do, plus users, licence, settings, backups, the audit log and deleting invoices, batches and companies.'],
   ['Who sees what', 'A Firm Admin sees every company. A User sees only the companies they are ticked for.'],
 ];
 
 const TERMS: [string, string][] = [
-  ['Batch', 'A group of files uploaded together, for example “Purchase bills April”. Batches can be paused or cancelled.'],
+  ['Batch', 'A group of files uploaded together, for example “Purchase bills April”. Batches can be paused, cancelled, renamed or deleted.'],
   ['Evidence', 'Where a value came from: the page, the position on the page and the text that was read. Click a field to see it highlighted.'],
   ['Voucher type', 'Purchase, sales, debit note or credit note, decided from the company’s point of view using its GSTIN.'],
   ['Place of supply', 'The state where the supply is taxed. Same state as the supplier: CGST + SGST. Different state: IGST.'],
@@ -79,6 +79,7 @@ const TERMS: [string, string][] = [
 
 const KEYS: [string, string][] = [
   ['Ctrl + K', 'Search invoices, go to any screen or run an action'],
+  ['Alt + ←', 'Back to the previous screen (or the mouse’s back button)'],
   ['N', 'Next field that needs a look'],
   ['Enter', 'Accept the field (confirms an uncertain value)'],
   ['A', 'Approve'],

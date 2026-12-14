@@ -50,6 +50,7 @@ import {
   DOCUMENT_TYPES,
 } from '../lib/fields';
 import { formatConfidence, formatDate, formatDateTime, formatINR } from '../lib/format';
+import { routeLabel } from '../lib/history';
 import { useSession } from '../state/session';
 
 const EDITABLE = new Set(['needs_review', 'auto_ready', 'blocked']);
@@ -218,7 +219,11 @@ function FieldRow(
 
 // ------------------------------------------------------------------------------------------ screen
 export function ReviewScreen({ docId, queue }: { docId: string; queue: string[] }): ReactNode {
-  const { can, readOnly, navigate, notify, user } = useSession();
+  const { can, readOnly, navigate, notify, user, previous, back, leave } = useSession();
+  // the list this invoice was opened from (the queue, a search, the dashboard); the queue when opened directly
+  const fromList = previous && previous.name !== 'review' ? previous : null;
+  const listLabel = fromList ? routeLabel(fromList) : 'Document queue';
+  const toList = (): void => (fromList ? back() : leave({ name: 'queue' }));
   const [doc, setDoc] = useState<DocumentDetail | null>(null);
   const [loadError, setLoadError] = useState<string | null>(null);
   const [lock, setLock] = useState<LockState>({ k: 'pending' });
@@ -535,7 +540,7 @@ export function ReviewScreen({ docId, queue }: { docId: string; queue: string[] 
     // onward first, then back: the nearest invoice nobody else has open
     const candidates = [...candidatesFrom(queue, idx, 1), ...candidatesFrom(queue, idx, -1)];
     void openFirstFree(candidates, rest).then((opened) => {
-      if (!opened) navigate({ name: 'queue' });
+      if (!opened) toList();
     });
   };
 
@@ -724,7 +729,7 @@ export function ReviewScreen({ docId, queue }: { docId: string; queue: string[] 
     return (
       <div>
         <ErrorBox message={loadError} onRetry={() => void load()} />
-        <Button onClick={() => navigate({ name: 'queue' })}>Back to queue</Button>
+        <Button onClick={toList}>Back to {listLabel}</Button>
       </div>
     );
   }
@@ -757,8 +762,13 @@ export function ReviewScreen({ docId, queue }: { docId: string; queue: string[] 
     <div className="review">
       <div className="review-bar">
         <div className="review-title">
-          <Button small variant="ghost" onClick={() => void flush().then(() => navigate({ name: 'queue' }))}>
-            ← Queue
+          <Button
+            small
+            variant="ghost"
+            onClick={() => void flush().then(toList)}
+            title={`Back to ${listLabel} (Alt + \u2190)`}
+          >
+            ← {fromList ? listLabel : 'Queue'}
           </Button>
           <strong className="ellipsis" title={doc.original_name}>
             {doc.original_name}

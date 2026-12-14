@@ -7,6 +7,7 @@ import { Button, Empty, PageHeader } from '../components/ui';
 import { useInterval } from '../hooks';
 import { formatCount } from '../lib/format';
 import { findGuides } from '../lib/guides';
+import { routeLabel } from '../lib/history';
 import { licenceNotice } from '../lib/licence';
 import { useTheme, type ThemePref } from '../state/theme';
 import { useSession, type Route } from '../state/session';
@@ -107,7 +108,7 @@ function CompanySwitcher(): ReactNode {
   const id = useId();
   if (!companies.length) {
     return (
-      <Button small variant="primary" onClick={() => navigate({ name: 'companies' })}>
+      <Button small variant="primary" onClick={() => navigate({ name: 'companies', edit: 'new' })}>
         <Icon name="plus" size={15} /> Add a company
       </Button>
     );
@@ -258,7 +259,7 @@ function Content(): ReactNode {
     case 'batches':
       return <BatchesScreen />;
     case 'queue':
-      return <QueueScreen key={`${route.status?.join(',')}|${route.batchId ?? ''}`} initial={route} />;
+      return <QueueScreen route={route} />;
     case 'review':
       return <ReviewScreen key={route.docId} docId={route.docId} queue={route.queue} />;
     case 'exports':
@@ -295,17 +296,28 @@ function useNavCounts(): Counts {
 }
 
 export function Shell(): ReactNode {
-  const { user, can, route, navigate, signOut, companyId, readOnly } = useSession();
+  const { user, can, route, navigate, signOut, companyId, readOnly, previous, back } = useSession();
   const { pref, theme, setPref } = useTheme();
   const [collapsed, setCollapsed] = useState(() => window.localStorage.getItem(COLLAPSE_KEY) === '1');
   const [palette, setPalette] = useState(false);
   const counts = useNavCounts();
 
-  // each screen opens at the top, not at the previous screen's scroll position
+  // each screen opens at the top, not at the previous screen's scroll position (a new filter or search on the
+  // same screen keeps its place)
+  const page =
+    route.name === 'review'
+      ? `review:${route.docId}`
+      : route.name === 'companies'
+        ? `companies:${route.edit ?? ''}`
+        : route.name === 'help'
+          ? `help:${route.guide ?? ''}`
+          : route.name === 'queue'
+            ? `queue:${route.batchId ?? ''}`
+            : route.name;
   useEffect(() => {
     const el = document.getElementById('content');
     if (el) el.scrollTop = 0;
-  }, [route]);
+  }, [page]);
 
   useEffect(() => {
     const onKey = (e: globalThis.KeyboardEvent): void => {
@@ -317,6 +329,29 @@ export function Shell(): ReactNode {
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
   }, []);
+
+  // Back as in a browser: Alt + Left, or the mouse's back button. Not while a dialog is open.
+  useEffect(() => {
+    const dialogOpen = (): boolean => !!document.querySelector('.modal, .palette');
+    const onKey = (e: globalThis.KeyboardEvent): void => {
+      if (e.altKey && !e.ctrlKey && !e.metaKey && !e.shiftKey && e.key === 'ArrowLeft' && !dialogOpen()) {
+        e.preventDefault();
+        back();
+      }
+    };
+    const onMouse = (e: MouseEvent): void => {
+      if (e.button === 3 && !dialogOpen()) {
+        e.preventDefault();
+        back();
+      }
+    };
+    window.addEventListener('keydown', onKey);
+    window.addEventListener('mouseup', onMouse);
+    return () => {
+      window.removeEventListener('keydown', onKey);
+      window.removeEventListener('mouseup', onMouse);
+    };
+  }, [back]);
 
   const toggleCollapsed = (): void => {
     setCollapsed((c) => {
@@ -471,6 +506,16 @@ export function Shell(): ReactNode {
       </nav>
       <div className="main">
         <header className="topbar">
+          <button
+            type="button"
+            className="icon-round topbar-back"
+            onClick={back}
+            disabled={!previous}
+            aria-label={previous ? `Back to ${routeLabel(previous)} (Alt + Left)` : 'Back'}
+            title={previous ? `Back to ${routeLabel(previous)} (Alt + ←)` : 'Nothing to go back to'}
+          >
+            <Icon name="arrowLeft" size={18} />
+          </button>
           <CompanySwitcher />
           <button type="button" className="topbar-search" onClick={() => setPalette(true)} aria-label="Search and commands (Ctrl+K)">
             <Icon name="search" size={16} />

@@ -20,8 +20,9 @@ _READ_ONLY_ALLOWED = re.compile(
     r"^/api/(setup|auth/.*|license(/.*)?|updates/check|users(/.*)?|backups|companies/[^/]+/exports"
     r"|documents/[^/]+/lock)$"
 )
-# Deleting the firm's own documents and export packages is also always allowed (erasure is never licence-gated).
-_READ_ONLY_DELETE_ALLOWED = re.compile(r"^/api/(documents|exports)/[^/]+$")
+# Deleting the firm's own documents, batches, companies and export packages is always allowed (erasure is never
+# licence-gated).
+_READ_ONLY_DELETE_ALLOWED = re.compile(r"^/api/(documents|exports|batches|companies)/[^/]+$")
 _MUTATING = {"POST", "PUT", "PATCH", "DELETE"}
 
 

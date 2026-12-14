@@ -13,6 +13,8 @@ export const CH = {
   upload: 'ip:upload',
   uploadPaths: 'ip:upload-paths',
   saveExport: 'ip:save-export',
+  showSavedFile: 'ip:show-saved-file',
+  copyText: 'ip:copy-text',
   readTallyMasters: 'ip:read-tally-masters',
   appInfo: 'ip:app-info',
   // main -> renderer events
@@ -65,6 +67,10 @@ export interface IpBridge {
   /** Upload files dropped onto the window (the preload resolves them to paths; the renderer never sees paths). */
   uploadDroppedFiles(batchId: string, files: File[]): Promise<Result<UploadOutcome>>;
   saveExport(exportId: string, sha256?: string): Promise<Result<SaveOutcome>>;
+  /** Show a file this window saved (an export) in Explorer or Finder. Any other path is refused. */
+  showSavedFile(path: string): Promise<Result<null>>;
+  /** Put plain text on the clipboard (the window has no clipboard permission of its own). */
+  copyText(text: string): Promise<Result<null>>;
   /** Choose a TallyPrime masters export (JSON); the service on this server reads it and suggests the details. */
   chooseTallyMasters(): Promise<Result<TallyMastersOutcome>>;
   appInfo(): Promise<AppInfo>;

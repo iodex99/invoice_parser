@@ -51,7 +51,7 @@ from .processing import (
     safe_display_name,
     store_upload,
 )
-from .retention import DeletionError, delete_document, delete_export
+from .retention import DeletionError, delete_batch, delete_document, delete_export
 from .routes_auth import Strict
 
 router = APIRouter(prefix="/api")
@@ -323,6 +323,43 @@ def resume_batch(batch_id: str, p: CanUpload, db: DbDep) -> dict[str, Any]:
 @router.post("/batches/{batch_id}/cancel")
 def cancel_batch(batch_id: str, p: CanUpload, db: DbDep) -> dict[str, Any]:
     return _set_batch_status(db, _batch(db, batch_id, p.user), "cancelled", p)
+
+
+@router.patch("/batches/{batch_id}")
+def rename_batch(batch_id: str, body: BatchIn, p: CanUpload, db: DbDep) -> dict[str, Any]:
+    b = _batch(db, batch_id, p.user)
+    name = body.name.strip()
+    if not name:
+        raise api_error(422, "invalid", "Give the batch a name.")
+    if name != b.name:
+        b.name = name
+        audit.record(db, "batch.renamed", user=p.user, entity="batch", entity_id=b.id)
+        db.commit()
+    return batch_out(db, b)
+
+
+@router.delete("/batches/{batch_id}")
+def delete_batch_route(
+    batch_id: str,
+    p: CanManageSettings,
+    db: DbDep,
+    state: StateDep,
+    reason: Annotated[str, Query(min_length=3, max_length=500)],
+) -> dict[str, Any]:
+    """Firm Admin only: delete a batch and every invoice in it, with their stored files. Refused while any of them
+    is being read. Export packages already made stay; their invoices stay counted in them."""
+    b = _batch(db, batch_id, p.user)
+    try:
+        removed = delete_batch(db, state.settings, b, user=p.user, reason=reason)
+    except DeletionError as e:
+        db.rollback()
+        raise api_error(status.HTTP_409_CONFLICT, "invalid_state", str(e)) from e
+    try:
+        db.commit()
+    except StaleDataError as e:
+        db.rollback()
+        raise api_error(status.HTTP_409_CONFLICT, "stale", "Something changed meanwhile. Try again.") from e
+    return {"deleted": batch_id, **removed}
 
 
 # ------------------------------------------------------------------------------------------ documents

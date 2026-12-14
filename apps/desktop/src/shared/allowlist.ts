@@ -39,6 +39,7 @@ export const ROUTES: readonly Rule[] = [
   rule('POST', '/api/companies'),
   rule('GET', '/api/companies/{id}'),
   rule('PATCH', '/api/companies/{id}'),
+  rule('DELETE', '/api/companies/{id}'),
   rule('GET', '/api/companies/{id}/batches'),
   rule('POST', '/api/companies/{id}/batches'),
   rule('GET', '/api/companies/{id}/exports'),
@@ -47,6 +48,8 @@ export const ROUTES: readonly Rule[] = [
   rule('GET', '/api/companies/{id}/rules'),
   rule('POST', '/api/rules/{id}/deactivate'),
   rule('GET', '/api/batches/{id}'),
+  rule('PATCH', '/api/batches/{id}'),
+  rule('DELETE', '/api/batches/{id}'),
   rule('POST', '/api/batches/{id}/(pause|resume|cancel)'),
   // phone capture (the session's address and QR picture are shown, never stored by the client)
   rule('GET', '/api/capture/config'),

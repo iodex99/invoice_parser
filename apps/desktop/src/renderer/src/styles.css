@@ -1842,6 +1842,7 @@ fieldset:disabled .input {
 }
 .table-wrap > .table {
   box-shadow: none;
+  overflow: visible; /* the wrapper clips and scrolls, so a sticky column can stick to it */
 }
 .table-wrap .ellipsis {
   max-width: 170px;
@@ -4172,4 +4173,274 @@ fieldset.wizard-body {
 }
 .access-cell {
   max-width: 260px;
+}
+
+/* ============================================================================================ back navigation */
+.topbar-back:disabled {
+  opacity: 0.35;
+  cursor: default;
+  background: transparent;
+}
+.crumb {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  font-size: 12.5px;
+  margin-bottom: 4px;
+  color: var(--muted);
+}
+.crumb:hover {
+  color: var(--accent-text);
+}
+.row-actions {
+  display: inline-flex;
+  gap: 6px;
+  justify-content: flex-end;
+  flex-wrap: wrap;
+}
+.row-actions .btn {
+  margin-right: 0;
+}
+.btn-ghost.btn-danger-text {
+  color: var(--err-text);
+}
+.btn-ghost.btn-danger-text:hover:not(:disabled) {
+  background: var(--err-soft);
+}
+.queue-tools {
+  flex-wrap: wrap;
+}
+.queue-tools .sort select {
+  max-width: 260px;
+}
+
+/* ============================================================================================ export flow */
+.xf {
+  list-style: none;
+  margin: 0 0 22px;
+  padding: 0;
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 12px;
+}
+.xf-step {
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: 14px;
+  padding: 14px 16px;
+  box-shadow: var(--shadow-xs);
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  align-items: flex-start;
+}
+.xf-step p {
+  margin: 0;
+}
+.xf-now {
+  border-color: var(--accent-line);
+  box-shadow: 0 0 0 3px var(--accent-soft), var(--shadow-sm);
+}
+.xf-head {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+.xf-num {
+  width: 26px;
+  height: 26px;
+  border-radius: 50%;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  font-weight: 650;
+  font-size: 13px;
+  background: var(--surface-3);
+  color: var(--muted);
+}
+.xf-now .xf-num {
+  background: var(--accent);
+  color: var(--accent-ink);
+}
+.xf-past .xf-num {
+  background: var(--ok-soft);
+  color: var(--ok-text);
+}
+.xf-form {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  align-items: flex-start;
+  margin-top: auto;
+}
+.xf-dates summary {
+  cursor: pointer;
+  color: var(--muted);
+}
+.xf-step > .btn {
+  margin-top: auto;
+}
+@media (max-width: 900px) {
+  .xf {
+    grid-template-columns: 1fr;
+  }
+}
+
+/* ============================================================================================ import guide */
+.ig-file {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 12px 14px;
+  border: 1px solid var(--ok-line);
+  background: var(--ok-soft);
+  border-radius: 12px;
+  margin-bottom: 14px;
+  color: var(--ok-text);
+}
+.ig-file-text {
+  flex: 1;
+  min-width: 0;
+  color: var(--ink);
+}
+.ig-path {
+  font-size: 12.5px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.ig-expect {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  padding: 12px 14px;
+  border-radius: 12px;
+  background: var(--accent-soft);
+  border: 1px solid var(--accent-line);
+  margin-bottom: 16px;
+}
+.ig-expect-n {
+  font-size: 30px;
+  font-weight: 700;
+  color: var(--accent-text);
+  font-variant-numeric: tabular-nums;
+  line-height: 1;
+}
+.ig-steps {
+  list-style: none;
+  margin: 0 0 14px;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+.ig-step {
+  display: flex;
+  gap: 12px;
+  padding: 10px 8px;
+  border-radius: 10px;
+}
+.ig-step + .ig-step {
+  border-top: 1px solid var(--line);
+}
+.ig-tick {
+  position: relative;
+  cursor: pointer;
+  flex: none;
+}
+.ig-tick input {
+  position: absolute;
+  opacity: 0;
+  inset: 0;
+  cursor: pointer;
+}
+.ig-num {
+  width: 28px;
+  height: 28px;
+  border-radius: 50%;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  font-weight: 650;
+  font-size: 13px;
+  border: 1.5px solid var(--accent-line);
+  color: var(--accent-text);
+  background: var(--surface);
+}
+.ig-tick input:focus-visible + .ig-num {
+  outline: 3px solid var(--focus);
+}
+.ig-done .ig-num {
+  background: var(--ok);
+  border-color: var(--ok);
+  color: #fff;
+}
+.ig-done .ig-title {
+  color: var(--muted);
+  text-decoration: line-through;
+}
+.ig-body {
+  flex: 1;
+  min-width: 0;
+}
+.ig-title {
+  font-weight: 600;
+  margin: 3px 0 2px;
+}
+.ig-masters {
+  margin-top: 8px;
+  padding: 10px 12px;
+  border-radius: 10px;
+  background: var(--warn-soft);
+  border: 1px solid var(--warn-line);
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(180px, 1fr));
+  gap: 8px 16px;
+  align-items: start;
+}
+.ig-problem-list {
+  margin: 0;
+}
+.ig-problem-list dt {
+  font-weight: 600;
+  margin-top: 8px;
+}
+.ig-problem-list dd {
+  margin: 2px 0 0;
+  color: var(--ink-2);
+}
+.ig-progress {
+  margin-right: auto;
+}
+.row-icons {
+  display: inline-flex;
+  gap: 2px;
+  flex-wrap: nowrap;
+}
+.row-icons .icon-btn {
+  width: 30px;
+  height: 30px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  border-radius: 8px;
+}
+.icon-btn-danger:hover {
+  color: var(--err-text);
+  background: var(--err-soft);
+}
+/* the row buttons stay in view when a wide table scrolls sideways */
+.table .sticky-end {
+  position: sticky;
+  right: 0;
+  background: var(--surface);
+  box-shadow: -8px 0 8px -8px rgba(18, 21, 42, 0.18);
+  padding-left: 6px;
+  padding-right: 8px;
+}
+.table th.sticky-end {
+  background: var(--surface-2);
+}
+.table tbody tr:hover .sticky-end {
+  background: var(--surface-2);
 }

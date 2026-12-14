@@ -54,6 +54,7 @@ from .db import (
 from .deps import (
     CanBackup,
     CanManageCompanies,
+    CanManageSettings,
     CanManageUsers,
     CanView,
     CanViewAudit,
@@ -62,6 +63,7 @@ from .deps import (
     api_error,
     aware,
 )
+from .retention import DeletionError, delete_company
 from .routes_auth import USERNAME_PATTERN, Strict, _check_password, user_out
 from .security import Perm, Role, hash_password
 
@@ -452,6 +454,32 @@ def update_company(
         db.rollback()
         raise api_error(status.HTTP_409_CONFLICT, "stale", "Someone else changed this company. Reload it.") from e
     return _company_view(db, c, p.user)
+
+
+@router.delete("/companies/{company_id}")
+def delete_company_route(
+    company_id: str,
+    p: CanManageSettings,
+    db: DbDep,
+    state: StateDep,
+    version: Annotated[int, Query()],
+    reason: Annotated[str, Query(min_length=3, max_length=500)],
+    confirm_name: Annotated[str, Query(max_length=256)],
+) -> dict[str, Any]:
+    """Firm Admin only: delete a client company and everything kept for it on this server (see
+    ``retention.delete_company``). The company's name must be typed to confirm. Archiving keeps it instead."""
+    c = _get_company(db, company_id, p.user)
+    if c.version != version:
+        raise api_error(status.HTTP_409_CONFLICT, "stale", "Someone else changed this company. Reload it.")
+    if " ".join(confirm_name.split()).casefold() != " ".join(c.name.split()).casefold():
+        raise api_error(422, "name_mismatch", "Type the company's name exactly to delete it.")
+    try:
+        removed = delete_company(db, state.settings, c, user=p.user, reason=reason)
+    except DeletionError as e:
+        db.rollback()
+        raise api_error(status.HTTP_409_CONFLICT, "invalid_state", str(e)) from e
+    db.commit()
+    return {"deleted": company_id, **removed}
 
 
 # ------------------------------------------------------------------------------------------ Tally masters

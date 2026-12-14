@@ -11,7 +11,7 @@ The same information is in the app under **Help & glossary**.
 | Role | Can do |
 |---|---|
 | **User** | The daily work: upload, review, approve, export to Tally and download the Excel file, add and edit client companies |
-| **Firm Admin** | Everything a User can do, plus users, licence, settings, backups, the audit log and deleting documents or exports |
+| **Firm Admin** | Everything a User can do, plus users, licence, settings, backups, the audit log and deleting invoices, batches, companies or exports |
 
 **Who sees which company.** A Firm Admin sees every company. A User sees only the companies they are ticked
 for, with their batches, invoices, exports and dashboard figures; the others are not shown anywhere, not even in
@@ -91,17 +91,27 @@ example “tally masters” or “phone”).
    - The app never guesses: if a value could not be read with confidence, it is flagged for you, not filled in.
 3. **Approve.** *Auto-ready* documents (every key field read with high confidence, nothing flagged) can be
    approved together from the queue. A quick look is still wise.
-4. **Export.** *Tally exports → Export approved documents*, then *Download Excel…*. The download is one Excel
-   file in the TallyPrime template, checked against the template rules before it is released. Pick the date
-   range with the calendar button beside each date, or type DD-MM-YYYY. Every export stays in the *Downloads*
-   list and can be downloaded again at any time. Each row says whether it is ready to import or how many things
+4. **Export.** *Tally exports* shows three steps: make the Excel file, download it, import it. The step to do
+   next is highlighted. *Export approved invoices* makes the file (*Only some dates?* picks a date range, with
+   the calendar button or DD-MM-YYYY), then *Download Excel…* saves it. The download is one Excel file in the
+   TallyPrime template, checked against the template rules before it is released. Every export stays under
+   *All exports* and can be downloaded again at any time. Each row says whether it is ready to import or how many things
    to look at first. *Details* opens with that checklist (masters in Tally, documents left out, warnings), then
    the masters to create in TallyPrime first, in the order Tally needs them; the full list of masters the file
    uses is folded below. The documents left out are listed with the reason, and the import steps follow.
-5. **Import into TallyPrime yourself.** Create the listed masters first, import, then check Tally's import log
-   and the voucher count. **The app cannot see Tally, so this step is not verified automatically.**
+5. **Import into TallyPrime yourself.** As soon as the file is saved, the import steps open: where the file is
+   (*Show in folder*, *Copy path*), the client company to open, the missing masters to create first (*Copy the
+   list*), *Gateway of Tally → Import → Transactions* with the mapping template *Default*, and the number of
+   vouchers Tally should report. Tick each step as you go; the ticks are kept on this computer. *If Tally reports
+   a problem* lists what usually goes wrong and what to do. Open the steps again any time with *How to import*
+   on the export's row. **The app cannot see Tally, so this step is not verified automatically.**
 
-**Getting around.** Press **Ctrl + K** anywhere to search invoices (by number, party, GSTIN or amount), go to
+**Getting around.** The back arrow at the top left (or **Alt + ←**, or the mouse's back button) returns to the
+previous screen; from an invoice it returns to the list you opened it from, with the same filter, search and
+sort. The Document queue can be narrowed to one batch with the *Batch* list. Rows have their own buttons:
+*Edit*, *Rename*, *Archive*, and for a Firm Admin *Delete…* (an invoice, a whole batch with its invoices, or a
+company with all its data after typing its name; each with a reason kept in the audit log). Archiving a company
+hides it and keeps everything. Press **Ctrl + K** anywhere to search invoices (by number, party, GSTIN or amount), go to
 any screen or run a common action; the search runs on this server only. The sidebar shows how many documents
 wait in each place and can be collapsed to icons (the arrow at its foot). Light or dark: the account menu
 (your initials, top right) → *Appearance*, or *System* to follow Windows.
@@ -142,8 +152,10 @@ by a reviewer; the original reading is kept).
 
 ## Privacy and deletion
 
-- A Firm Admin can delete a document or an export package (with a reason). The audit log records that it
-  happened, not what it contained. Older backups still hold it until they are pruned.
+- A Firm Admin can delete a document, a batch (with every invoice in it), an export package, or a whole client
+  company with everything kept for it (after typing its name), each with a reason. The audit log records that it
+  happened, not what it contained. Older backups still hold it until they are pruned. Deleting works even when the
+  licence has lapsed.
 - An optional retention period deletes finished documents and export packages automatically
   (`IP_RETENTION_DAYS` on the server; see *Privacy & security* in the app).
 - The *Audit log* shows every sign-in, change, decision and export; *Verify chain* checks that no entry was
