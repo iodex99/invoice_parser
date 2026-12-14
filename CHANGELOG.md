@@ -143,6 +143,16 @@ All notable changes. Versions follow semantic versioning. Dates are IST.
   users and backups.
 
 ### Changed
+- **Company form in steps:** adding or editing a company goes in five steps (From TallyPrime, Company, Tally
+  ledgers, Options, Review) with a progress bar instead of one long form. Ledger groups are folded with a count of
+  names set; options have a line each on what they do; a GSTIN's check character is checked as it is typed; Review
+  lists what is left to look at. The company list shows each company's Tally setup.
+- **Export details as a checklist:** each export says whether it is ready to import or how many things to look at
+  (masters not in Tally, documents left out, warnings). Missing masters come first, grouped in the order Tally
+  needs them; the full master list is folded away; the TallyPrime import steps are numbered. Master kinds are now
+  labelled correctly (they were shown with their raw names).
+- **Licence activation** is one card with a choice of online (licence key) or offline (licence file), folded
+  away while the licence is active.
 - **Roles:** User now does all the daily work (upload, review, approve, Tally export and download, add and edit
   client companies). Users, licence, settings, backups, the audit log and deletion stay with the Firm Admin.
   Reviewer accounts keep working with the User permissions and are shown as User.

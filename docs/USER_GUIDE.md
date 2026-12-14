@@ -22,7 +22,12 @@ read-only, and is asked to tell the Firm Admin.
 The **Dashboard** shows a getting-started checklist. Work through it top to bottom:
 
 1. **Add a client company** (Companies → New company): its name, GSTIN(s) and state. The GSTIN decides whether
-   an invoice is a purchase or a sale for this company.
+   an invoice is a purchase or a sale for this company. The form goes in five short steps with a progress bar
+   (*From TallyPrime*, *Company*, *Tally ledgers*, *Options*, *Review*); click a step to go back to it. Only the
+   name is required: ledger names left empty use the standard names, and ledger groups stay folded with a count
+   (for example *3 of 5 set*) until opened. A GSTIN with a wrong check character is flagged as you type.
+   *Review* lists each step with anything still to look at before *Create company*. The company list shows how
+   far each company's Tally setup is.
    **Quickest:** in the client's TallyPrime, *Export → Masters*, Type of Master **All Masters**, format **JSON**,
    then in the new-company form click *Choose masters files…*. All Masters holds everything the other choices
    (All Accounting, Inventory, Payroll and Statutory Masters) hold, plus the company's GST registration, so it is
@@ -48,7 +53,7 @@ The **Dashboard** shows a getting-started checklist. Work through it top to bott
    export (the template has no exchange-rate column); enter those in Tally. A bill marked *reverse charge* is
    exported with *Applicable for Reverse Charge* set; an unregistered supplier's GSTIN may then be empty, which
    needs review instead of blocking.
-2. **Set the Tally ledger names** (Companies → Edit → *Tally ledger names*), if not filled from Tally above. Use
+2. **Set the Tally ledger names** (Companies → Edit → *Tally ledgers* step), if not filled from Tally above. Use
    the names exactly as they exist in the client's TallyPrime company. `{rate}` stands for the full GST rate and `{half}` for the CGST/SGST rate;
    the form shows what each pattern gives at 18%. Leave a field empty to use the standard name.
 3. **Add your team** (Users → New user). Give everyone their own sign-in. Tick *Require two-step sign-in* for
@@ -87,8 +92,10 @@ example “tally masters” or “phone”).
 4. **Export.** *Tally exports → Export approved documents*, then *Download Excel…*. The download is one Excel
    file in the TallyPrime template, checked against the template rules before it is released. Pick the date
    range with the calendar button beside each date, or type DD-MM-YYYY. Every export stays in the *Downloads*
-   list and can be downloaded again at any time. *Details* lists the documents left out (with the reason) and
-   the masters (ledgers, stock items, units) Tally needs.
+   list and can be downloaded again at any time. Each row says whether it is ready to import or how many things
+   to look at first. *Details* opens with that checklist (masters in Tally, documents left out, warnings), then
+   the masters to create in TallyPrime first, in the order Tally needs them; the full list of masters the file
+   uses is folded below. The documents left out are listed with the reason, and the import steps follow.
 5. **Import into TallyPrime yourself.** Create the listed masters first, import, then check Tally's import log
    and the voucher count. **The app cannot see Tally, so this step is not verified automatically.**
 

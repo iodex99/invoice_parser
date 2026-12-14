@@ -2,8 +2,10 @@ import type { Company, LearnedRule, TallyMastersSuggestion, VoucherCategory } fr
 import { useId, useMemo, useState, type ReactNode } from 'react';
 import { ApiError, errorMessage, get, patch, post, unwrap } from '../api';
 import { LedgerMappingEditor, parseLedgerJson } from '../components/LedgerMappingEditor';
+import { Stepper } from '../components/Stepper';
 import { Button, Empty, ErrorBox, Loading, Notice, PageHeader, SelectField, TextField } from '../components/ui';
 import { useLoad } from '../hooks';
+import { companySteps, gstinProblem, ledgerCount, progressOf, type StepKey } from '../lib/companySteps';
 import { formatCount, formatDateTime } from '../lib/format';
 import { mergeMapping, sourceLine } from '../lib/tally';
 import { useSession } from '../state/session';
@@ -56,6 +58,8 @@ function toDraft(c: Company | null): Draft {
   };
 }
 
+const STEP_ORDER: StepKey[] = ['tally', 'details', 'ledgers', 'options', 'review'];
+
 function CompanyEditor({
   company,
   onSaved,
@@ -72,12 +76,38 @@ function CompanyEditor({
   const [stale, setStale] = useState(false);
   const [busy, setBusy] = useState(false);
   const ledger = useMemo(() => parseLedgerJson(d.ledger), [d.ledger]);
-  const [ledgerFormOk, setLedgerFormOk] = useState(true);
+  // each part of the ledger form reports whether it can be saved (a name list with a typing error cannot)
+  const [partOk, setPartOk] = useState<Record<string, boolean>>({});
+  const ledgerFormOk = Object.values(partOk).every(Boolean);
   const [tally, setTally] = useState<TallyMastersSuggestion | null>(null);
   const [reading, setReading] = useState(false);
   const [fills, setFills] = useState(0); // remounts the ledger form so it shows names filled from Tally
   const editable = can('manage_companies') && !readOnly;
   const set = <K extends keyof Draft>(k: K, v: Draft[K]): void => setD((x) => ({ ...x, [k]: v }));
+  // a new company starts at the first step; an existing one opens on its details, every step already seen
+  const [step, setStep] = useState<StepKey>(company ? 'details' : 'tally');
+  const [visited, setVisited] = useState<Set<StepKey>>(() => new Set(company ? STEP_ORDER : []));
+  const steps = companySteps({
+    name: d.name,
+    gstins: lines(d.gstins),
+    pans: lines(d.pans),
+    stateCode: d.state_code,
+    tallyRead: !!tally || !!company?.tally_masters,
+    tallyNotes: tally?.notes.length ?? 0,
+    mapping: ledger.ok ? ledger.value : {},
+  });
+  const progress = progressOf(steps, visited);
+  const locked = !ledger.ok || !ledgerFormOk ? 'Fix the highlighted entry first.' : null;
+  const go = (k: StepKey): void => {
+    if (locked && k !== step) return;
+    setVisited((v) => new Set(v).add(step));
+    setStep(k);
+  };
+  const at = STEP_ORDER.indexOf(step);
+  const gstinIssues = lines(d.gstins)
+    .map(gstinProblem)
+    .filter((x): x is string => !!x);
+  const partValidity = (part: string) => (ok: boolean) => setPartOk((x) => (x[part] === ok ? x : { ...x, [part]: ok }));
 
   const save = async (): Promise<void> => {
     if (!ledger.ok || !ledgerFormOk) {
@@ -153,50 +183,32 @@ function CompanyEditor({
     }
   };
 
-  return (
-    <section className="card" aria-label={company ? `Edit ${company.name}` : 'New company'}>
-      <h2>{company ? `Edit ${company.name}` : 'New company'}</h2>
-      {stale ? (
-        <Notice kind="warning">
-          Someone else changed this company. <Button small onClick={() => void reload()}>Reload latest</Button> (your
-          unsaved changes here will be replaced).
-        </Notice>
-      ) : null}
+  const tallyStep = (
+    <div className="stack">
       {editable ? (
         <div className="tally-fill">
           <div>
-            <strong>{company ? 'Update from TallyPrime' : 'Fill from TallyPrime'}</strong>
+            <strong>{company ? 'Read the TallyPrime masters again' : 'Fill this company from TallyPrime'}</strong>
             <p className="small muted">
-              In TallyPrime: Export → Masters, Type of Master <strong>All Masters</strong>, format JSON. All Masters
-              holds everything the other choices (All Accounting, Inventory, Statutory, Payroll Masters) hold, plus
-              the company's GST registration, so one file is enough; parts can still be chosen together. The file is
-              read on this server and fills the GSTIN, state, PAN and ledger names below; you can change anything
-              before saving. Stock items' GST rates are kept to check invoice lines.
+              In the client’s TallyPrime: <strong>Export → Masters</strong>, Type of Master <strong>All Masters</strong>,
+              format <strong>JSON</strong>. The file is read on this server and fills the GSTIN, state, PAN and every
+              Tally name in the next steps; you can change anything before saving.
             </p>
           </div>
-          <Button busy={reading} onClick={() => void readTally()}>
+          <Button variant={tally ? 'secondary' : 'primary'} busy={reading} onClick={() => void readTally()}>
             Choose masters files…
           </Button>
         </div>
       ) : null}
       {tally ? (
         <Notice kind="success">
-          Read from Tally: {tallySummary(tally.counts)}. Check the details below, then{' '}
-          {company ? 'save' : 'create the company'}.
-          {tally.sources.length ? (
+          Read from Tally: {tallySummary(tally.counts)}.
+          {tally.sources.length > 1 ? (
             <ul className="compact-list small">
               {tally.sources.map((src, i) => (
                 <li key={i}>
-                  {tally.sources.length > 1 ? `File ${i + 1}: ` : ''}
-                  {sourceLine(src)}
+                  File {i + 1}: {sourceLine(src)}
                 </li>
-              ))}
-            </ul>
-          ) : null}
-          {tally.notes.length ? (
-            <ul className="compact-list small">
-              {tally.notes.map((n) => (
-                <li key={n}>{n}</li>
               ))}
             </ul>
           ) : null}
@@ -204,54 +216,185 @@ function CompanyEditor({
       ) : company?.tally_masters ? (
         <p className="small muted">
           TallyPrime masters read on {formatDateTime(company.tally_masters.imported_at)} (
-          {formatCount(company.tally_masters.counts.ledgers ?? 0)} ledgers). Exports are checked against them.
+          {formatCount(company.tally_masters.counts.ledgers ?? 0)} ledgers). Exports are checked against them. Read them
+          again after ledgers, items, godowns or voucher types change in Tally.
         </p>
+      ) : (
+        <p className="small muted">
+          No TallyPrime file? Go on to the next step and type the details yourself; ledger names left empty use the
+          standard names.
+        </p>
+      )}
+      {tally?.notes.length ? (
+        <div className="note-list">
+          <div className="label">Worth knowing ({tally.notes.length})</div>
+          <ul className="compact-list small">
+            {tally.notes.map((n) => (
+              <li key={n}>{n}</li>
+            ))}
+          </ul>
+        </div>
       ) : null}
-      <fieldset disabled={!editable} className="stack">
-        <TextField label="Name" value={d.name} onChange={(v) => set('name', v)} required maxLength={256} />
-        <div className="grid-3">
-          <TextAreaField label="GSTINs (one per line)" value={d.gstins} onChange={(v) => set('gstins', v.toUpperCase())} rows={3} />
-          <TextAreaField label="PANs (one per line)" value={d.pans} onChange={(v) => set('pans', v.toUpperCase())} rows={3} />
-          <TextAreaField label="Other names / aliases" value={d.aliases} onChange={(v) => set('aliases', v)} rows={3} />
-        </div>
-        <div className="grid-3">
-          <TextField label="State code" value={d.state_code} onChange={(v) => set('state_code', v.replace(/\D/g, '').slice(0, 2))}
-            hint="Two digits. Taken from the first GSTIN if left empty." />
-          <SelectField<VoucherCategory>
-            label="A credit note received from a supplier is booked as"
-            value={d.received}
-            onChange={(v) => set('received', v)}
-            options={[
-              { value: 'debit_note', label: 'Debit note (default)' },
-              { value: 'credit_note', label: 'Credit note' },
-              { value: 'purchase', label: 'Purchase' },
-              { value: 'sales', label: 'Sales' },
-            ]}
-          />
-          {company ? (
-            <div className="form-row">
-              <span className="label">Status</span>
-              <label className="check">
-                <input type="checkbox" checked={d.archived} onChange={(e) => set('archived', e.target.checked)} /> Archived
-              </label>
-            </div>
-          ) : null}
-        </div>
-        <LedgerMappingEditor
-          key={`${version}-${fills}`}
-          text={d.ledger}
-          onText={(t) => set('ledger', t)}
-          onValidity={setLedgerFormOk}
+    </div>
+  );
+
+  const detailsStep = (
+    <div className="stack">
+      <TextField label="Company name" value={d.name} onChange={(v) => set('name', v)} required maxLength={256} />
+      <div className="grid-2">
+        <TextAreaField
+          label="GSTINs (one per line)"
+          value={d.gstins}
+          onChange={(v) => set('gstins', v.toUpperCase())}
+          rows={2}
+          hint="Decides whether an invoice is a sale or a purchase for this company."
         />
+        <TextField
+          label="State code"
+          value={d.state_code}
+          onChange={(v) => set('state_code', v.replace(/\D/g, '').slice(0, 2))}
+          hint="Two digits, e.g. 27 for Maharashtra. Taken from the first GSTIN if left empty."
+        />
+      </div>
+      {gstinIssues.length ? (
+        <Notice kind="warning">
+          {gstinIssues.map((g) => (
+            <div key={g}>{g}</div>
+          ))}
+        </Notice>
+      ) : null}
+      <details className="lm-fold">
+        <summary>
+          <span className="lm-fold-title">More: PANs, other names, credit notes{company ? ', archive' : ''}</span>
+          <span className="lm-chip">Optional</span>
+        </summary>
+        <div className="lm-fold-body stack">
+          <div className="grid-2">
+            <TextAreaField label="PANs (one per line)" value={d.pans} onChange={(v) => set('pans', v.toUpperCase())} rows={2} />
+            <TextAreaField
+              label="Other names (one per line)"
+              value={d.aliases}
+              onChange={(v) => set('aliases', v)}
+              rows={2}
+              hint="Trade names on invoices, so they are matched to this company."
+            />
+          </div>
+          <div className="grid-2">
+            <SelectField<VoucherCategory>
+              label="A credit note received from a supplier is booked as"
+              value={d.received}
+              onChange={(v) => set('received', v)}
+              options={[
+                { value: 'debit_note', label: 'Debit note (default)' },
+                { value: 'credit_note', label: 'Credit note' },
+                { value: 'purchase', label: 'Purchase' },
+                { value: 'sales', label: 'Sales' },
+              ]}
+            />
+            {company ? (
+              <div className="form-row">
+                <span className="label">Status</span>
+                <label className="check">
+                  <input type="checkbox" checked={d.archived} onChange={(e) => set('archived', e.target.checked)} /> Archived
+                </label>
+              </div>
+            ) : null}
+          </div>
+        </div>
+      </details>
+    </div>
+  );
+
+  const reviewStep = (
+    <div className="stack">
+      <p className="small muted">
+        {company ? 'Check each step, then save.' : 'Check each step, then create the company.'} Anything can be changed
+        later under Companies → Edit.
+      </p>
+      <ul className="review-steps">
+        {steps
+          .filter((s) => s.key !== 'review')
+          .map((s) => (
+            <li key={s.key} className={`st-${s.state}`}>
+              <span className="review-mark" aria-hidden>
+                {s.state === 'done' ? '✓' : s.state === 'optional' ? '–' : '!'}
+              </span>
+              <div>
+                <strong>{s.label}</strong>
+                <div className="small muted">{s.summary}</div>
+              </div>
+              <Button small variant="ghost" onClick={() => go(s.key)} disabled={!!locked}>
+                {editable ? 'Change' : 'View'}
+              </Button>
+            </li>
+          ))}
+      </ul>
+    </div>
+  );
+
+  return (
+    <section className="card company-wizard" aria-label={company ? `Edit ${company.name}` : 'New company'}>
+      <div className="row between">
+        <h2>{company ? `Edit ${company.name}` : 'New company'}</h2>
+        <Button small variant="ghost" onClick={onCancel}>
+          {editable ? 'Cancel' : 'Close'}
+        </Button>
+      </div>
+      {stale ? (
+        <Notice kind="warning">
+          Someone else changed this company. <Button small onClick={() => void reload()}>Reload latest</Button> (your
+          unsaved changes here will be replaced).
+        </Notice>
+      ) : null}
+      <Stepper steps={steps} current={step} done={progress.done} onSelect={go} locked={locked} seen={visited} />
+      <fieldset disabled={!editable} className="wizard-body">
+        <div hidden={step !== 'tally'}>{tallyStep}</div>
+        <div hidden={step !== 'details'}>{detailsStep}</div>
+        <div hidden={step !== 'ledgers'}>
+          <LedgerMappingEditor
+            key={`l-${version}-${fills}`}
+            part="ledgers"
+            text={d.ledger}
+            onText={(t) => set('ledger', t)}
+            onValidity={partValidity('ledgers')}
+          />
+        </div>
+        <div hidden={step !== 'options'}>
+          <LedgerMappingEditor
+            key={`o-${version}-${fills}`}
+            part="options"
+            text={d.ledger}
+            onText={(t) => set('ledger', t)}
+            onValidity={partValidity('options')}
+          />
+        </div>
+        <div hidden={step !== 'review'}>{reviewStep}</div>
       </fieldset>
       <ErrorBox message={error} />
-      <div className="row gap">
-        {editable ? (
-          <Button variant="primary" busy={busy} disabled={!d.name.trim() || !ledger.ok || !ledgerFormOk} onClick={() => void save()}>
-            {company ? 'Save changes' : 'Create company'}
-          </Button>
-        ) : null}
-        <Button onClick={onCancel}>{editable ? 'Cancel' : 'Close'}</Button>
+      <div className="row between wizard-foot">
+        <div className="row gap">
+          {at > 0 ? (
+            <Button onClick={() => go(STEP_ORDER[at - 1]!)} disabled={!!locked}>
+              Back
+            </Button>
+          ) : null}
+        </div>
+        <div className="row gap">
+          {editable && company && step !== 'review' ? (
+            <Button busy={busy} disabled={!d.name.trim() || !ledger.ok || !ledgerFormOk} onClick={() => void save()}>
+              Save changes
+            </Button>
+          ) : null}
+          {step !== 'review' ? (
+            <Button variant="primary" onClick={() => go(STEP_ORDER[at + 1]!)} disabled={!!locked}>
+              {step === 'tally' && !tally && !company ? 'Skip, enter by hand' : `Next: ${steps[at + 1]?.label}`}
+            </Button>
+          ) : editable ? (
+            <Button variant="primary" busy={busy} disabled={!d.name.trim() || !ledger.ok || !ledgerFormOk} onClick={() => void save()}>
+              {company ? 'Save changes' : 'Create company'}
+            </Button>
+          ) : null}
+        </div>
       </div>
     </section>
   );
@@ -262,11 +405,13 @@ function TextAreaField({
   value,
   onChange,
   rows,
+  hint,
 }: {
   label: string;
   value: string;
   onChange: (v: string) => void;
   rows: number;
+  hint?: string;
 }): ReactNode {
   const id = useId();
   return (
@@ -274,7 +419,20 @@ function TextAreaField({
       <label htmlFor={id} className="label">
         {label}
       </label>
-      <textarea id={id} className="input mono" rows={rows} value={value} spellCheck={false} onChange={(e) => onChange(e.target.value)} />
+      <textarea
+        id={id}
+        className="input mono"
+        rows={rows}
+        value={value}
+        spellCheck={false}
+        aria-describedby={hint ? `${id}-hint` : undefined}
+        onChange={(e) => onChange(e.target.value)}
+      />
+      {hint ? (
+        <div id={`${id}-hint`} className="hint">
+          {hint}
+        </div>
+      ) : null}
     </div>
   );
 }
@@ -353,6 +511,19 @@ function LearnedRules({ company }: { company: Company }): ReactNode {
   );
 }
 
+/** One line on how far a company's Tally setup is, so the list shows which companies still need a look. */
+function SetupChip({ c }: { c: Company }): ReactNode {
+  const n = ledgerCount(c.ledger_mapping);
+  const read = !!c.tally_masters;
+  const all = n.set === n.total;
+  return (
+    <span className={`lm-chip${read || all ? ' lm-chip-ok' : ''}`}
+      title={read ? `Tally masters read ${formatDateTime(c.tally_masters?.imported_at ?? null)}` : undefined}>
+      {read ? 'From Tally masters' : all ? 'All names set' : `${n.set} of ${n.total} names set`}
+    </span>
+  );
+}
+
 export function CompaniesScreen(): ReactNode {
   const { can, readOnly, reloadCompanies, setCompanyId, notify } = useSession();
   const [showArchived, setShowArchived] = useState(false);
@@ -401,9 +572,8 @@ export function CompaniesScreen(): ReactNode {
             <tr>
               <th>Name</th>
               <th>GSTINs</th>
-              <th>PANs</th>
               <th>State</th>
-              <th>Credit note received as</th>
+              <th>Tally setup</th>
               <th />
             </tr>
           </thead>
@@ -416,9 +586,10 @@ export function CompaniesScreen(): ReactNode {
                   {c.aliases.length ? <div className="muted small">{c.aliases.join(', ')}</div> : null}
                 </td>
                 <td className="mono">{c.gstins.join(', ') || '—'}</td>
-                <td className="mono">{c.pans.join(', ') || '—'}</td>
                 <td>{c.state_code ?? '—'}</td>
-                <td className="cap">{c.settings.received_credit_note_as.replace('_', ' ')}</td>
+                <td>
+                  <SetupChip c={c} />
+                </td>
                 <td className="right">
                   <Button small onClick={() => setEditing(c)}>
                     {can('manage_companies') && !readOnly ? 'Edit' : 'View'}

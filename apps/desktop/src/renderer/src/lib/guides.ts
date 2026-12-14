@@ -29,14 +29,14 @@ export const GUIDES: Guide[] = [
     steps: [
       'In the client’s TallyPrime, open the company and go to Export → Masters.',
       'Under Type of Master choose All Masters, set the file format to JSON and export. All Masters holds everything the other choices (All Accounting, Inventory, Payroll and Statutory Masters) hold, plus the company’s GST registration, so it is the only file you need.',
-      'Here, open Companies and click New company (or Edit on an existing one), then click Choose masters files… and select the file. If you exported the parts instead, select them all at once; the app reads them together and shows what each file added.',
-      'The form fills the GSTIN, state, PAN, sales and purchase ledgers, GST ledgers, round-off, voucher types, units and each party’s ledger. Read the notes it shows: where Tally has two possible ledgers, you choose.',
-      'If Tally has TDS set up on expense ledgers, tick Deduct TDS on purchase bills to post TDS in those purchase vouchers (rounded to the rupee). Bills under the threshold or with an unclear rate are left for review without TDS.',
-      'Type the company name, check the details and save.',
+      'Here, open Companies and click New company (or Edit on an existing one). The company is set up in five short steps with a progress bar; the first, From TallyPrime, is optional. Click Choose masters files… and select the file. If you exported the parts instead, select them all at once; the app reads them together and shows what each file added.',
+      'The steps fill the GSTIN, state, PAN, sales and purchase ledgers, GST ledgers, round-off, voucher types, units and each party’s ledger. Read the notes it shows: where Tally has two possible ledgers, you choose. Ledger names come in folded groups; open a group only to check or change it.',
+      'If Tally has TDS set up on expense ledgers, tick Deduct TDS on purchase bills in the Options step to post TDS in those purchase vouchers (rounded to the rupee). Bills under the threshold or with an unclear rate are left for review without TDS.',
+      'Type the company name, then go to Review: it lists each step with anything left to look at. Click Create company.',
     ],
     tip: 'The app also keeps each stock item’s GST rate (set on the item or its stock group) and flags an invoice line whose rate differs, for you to check. Service bills go to the expense ledger that has the same SAC in Tally. Bills from a party kept in dollars or another currency are left out of the export; enter those in Tally. Read the masters again after new ledgers, items or rates are set up in Tally.',
     go: { screen: 'companies', label: 'Open Companies' },
-    keywords: 'tally masters json all masters accounting inventory statutory payroll ledger gstin new company client setup import tds sac reverse charge export currency',
+    keywords: 'tally masters json all masters accounting inventory statutory payroll ledger gstin new company client setup import tds sac reverse charge export currency steps wizard progress',
   },
   {
     id: 'upload',
@@ -106,7 +106,7 @@ export const GUIDES: Guide[] = [
     steps: [
       'Open Tally exports. Optionally enter an invoice date range; leave it empty for everything approved and not yet exported.',
       'Click Export approved invoices, then Download Excel… on the new row and save the file.',
-      'Open Details on the row. Create any masters it lists as missing in the client’s TallyPrime company first.',
+      'Open Details on the row. It starts with a short checklist (masters in Tally, invoices left out, warnings); create any masters it lists as missing in the client’s TallyPrime company first, in the order shown.',
       'In TallyPrime: Import → Transactions (Vouchers), choose the file, mapping template Default.',
       'Check TallyPrime’s import log and voucher count. The app cannot see Tally, so this step is not verified automatically.',
     ],

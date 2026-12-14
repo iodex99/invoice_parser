@@ -1,8 +1,12 @@
 /**
  * Tally ledger names for one company, as a form. The JSON text stays the single source of truth (the "Edit as JSON"
  * view shows exactly what is saved); the form reads it and writes it back on every change.
+ *
+ * Each group of names folds away behind a one-line summary ("4 of 5 set"), so a new company does not open on a wall
+ * of empty boxes. ``part`` shows the ledger names or the options only, for the company form's steps.
  */
 import { useEffect, useId, useMemo, useState, type ReactNode } from 'react';
+import { sectionCount, voucherTypeCount, type SectionCount } from '../lib/companySteps';
 import { countOf, formatPairs, LEDGER_SECTIONS, PAIR_LISTS, parsePairs, previewName, VOUCHER_TYPES } from '../lib/ledger';
 import { Button } from './ui';
 
@@ -107,15 +111,56 @@ function Pairs({
   );
 }
 
+/** A group of settings that folds away behind its title and a one-line summary. */
+function Fold({
+  title,
+  count,
+  summary,
+  hint,
+  open,
+  children,
+}: {
+  title: string;
+  count?: SectionCount;
+  summary?: string;
+  hint?: string;
+  open?: boolean;
+  children: ReactNode;
+}): ReactNode {
+  const all = count ? count.set === count.total : true;
+  const chip = count
+    ? all
+      ? 'All set'
+      : count.set
+        ? `${count.set} of ${count.total} set`
+        : 'Standard names'
+    : summary;
+  return (
+    <details className="lm-fold" open={open}>
+      <summary>
+        <span className="lm-fold-title">{title}</span>
+        {chip ? <span className={`lm-chip${count && all ? ' lm-chip-ok' : ''}`}>{chip}</span> : null}
+      </summary>
+      <div className="lm-fold-body">
+        {hint ? <div className="hint">{hint}</div> : null}
+        {children}
+      </div>
+    </details>
+  );
+}
+
 export function LedgerMappingEditor({
   text,
   onText,
   onValidity,
+  part = 'all',
 }: {
   text: string;
   onText: (t: string) => void;
   /** Called with false while some part of the form cannot be saved. */
   onValidity: (ok: boolean) => void;
+  /** ledgers: names and voucher types; options: switches and name lists; all: both. */
+  part?: 'all' | 'ledgers' | 'options';
 }): ReactNode {
   const [mode, setMode] = useState<'form' | 'json'>('form');
   const [pairErrors, setPairErrors] = useState<Record<string, string | null>>({});
@@ -132,29 +177,36 @@ export function LedgerMappingEditor({
     onText(JSON.stringify(next, null, 2));
   };
   const vt = (m.voucher_type_names && typeof m.voucher_type_names === 'object' ? m.voucher_type_names : {}) as Obj;
+  const showLedgers = part !== 'options';
+  const showOptions = part !== 'ledgers';
+  const listCount = PAIR_LISTS.reduce((n, p) => n + countOf(m[p.key]), 0);
+  const listError = Object.values(pairErrors).some(Boolean);
 
   return (
-    <div className="ledger-map">
+    <div className={part === 'all' ? 'ledger-map' : 'ledger-map ledger-map-part'}>
       <div className="row between">
         <div>
-          <div className="label">Tally ledger names</div>
+          {part === 'all' ? <div className="label">Tally ledger names</div> : null}
           <div className="hint">
-            Exactly as they exist in the client’s TallyPrime company. Every name used is listed in each export, so the
-            masters can be checked before import.
+            {showLedgers
+              ? 'Exactly as they exist in the client’s TallyPrime company. A name left empty uses the standard name shown in grey. Open a group to see or change its names.'
+              : 'How invoices are written for Tally. The defaults suit most companies.'}
           </div>
         </div>
-        <Button
-          small
-          variant="ghost"
-          onClick={() => {
-            setPairErrors({});
-            setMode(mode === 'form' ? 'json' : 'form');
-          }}
-          disabled={mode === 'json' && !parsed.ok}
-          title={mode === 'json' && !parsed.ok ? 'Fix the JSON first' : undefined}
-        >
-          {mode === 'form' ? 'Edit as JSON (advanced)' : 'Back to the form'}
-        </Button>
+        {showLedgers ? (
+          <Button
+            small
+            variant="ghost"
+            onClick={() => {
+              setPairErrors({});
+              setMode(mode === 'form' ? 'json' : 'form');
+            }}
+            disabled={mode === 'json' && !parsed.ok}
+            title={mode === 'json' && !parsed.ok ? 'Fix the JSON first' : undefined}
+          >
+            {mode === 'form' ? 'Edit as JSON (advanced)' : 'Back to the form'}
+          </Button>
+        ) : null}
       </div>
 
       {mode === 'json' || !parsed.ok ? (
@@ -180,79 +232,99 @@ export function LedgerMappingEditor({
         </div>
       ) : (
         <>
-          {LEDGER_SECTIONS.map((s) => (
-            <fieldset key={s.title} className="lm-section">
-              <legend>{s.title}</legend>
-              {s.hint ? <div className="hint">{s.hint}</div> : null}
-              {s.fields.map((f) => {
-                const v = str(m[f.key]);
-                return (
-                  <Text
-                    key={f.key}
-                    label={f.label}
-                    value={v}
-                    placeholder={f.placeholder ?? (f.optional ? 'Same as in-state' : 'Standard name')}
-                    preview={f.rated && v ? previewName(v, 18) : undefined}
-                    onChange={(x) => update(f.key, x.trim() ? x : f.optional ? null : undefined)}
-                  />
-                );
-              })}
-            </fieldset>
-          ))}
-          <fieldset className="lm-section">
-            <legend>Voucher types</legend>
-            <div className="hint">Voucher type names in Tally, if the company uses its own.</div>
-            {VOUCHER_TYPES.map((t) => (
+          {showLedgers
+            ? LEDGER_SECTIONS.map((s) => (
+                <Fold key={s.title} title={s.title} count={sectionCount(s, m)} hint={s.hint}>
+                  {s.fields.map((f) => {
+                    const v = str(m[f.key]);
+                    return (
+                      <Text
+                        key={f.key}
+                        label={f.label}
+                        value={v}
+                        placeholder={f.placeholder ?? (f.optional ? 'Same as in-state' : 'Standard name')}
+                        preview={f.rated && v ? previewName(v, 18) : undefined}
+                        onChange={(x) => update(f.key, x.trim() ? x : f.optional ? null : undefined)}
+                      />
+                    );
+                  })}
+                </Fold>
+              ))
+            : null}
+          {showLedgers ? (
+            <Fold title="Voucher types" count={voucherTypeCount(m)} hint="Voucher type names in Tally, if the company uses its own.">
+              {VOUCHER_TYPES.map((t) => (
+                <Text
+                  key={t.key}
+                  label={t.label}
+                  value={str(vt[t.key])}
+                  placeholder={t.label}
+                  onChange={(x) => {
+                    const next: Obj = { ...vt, [t.key]: x };
+                    if (!x.trim()) delete next[t.key];
+                    update('voucher_type_names', next);
+                  }}
+                />
+              ))}
+            </Fold>
+          ) : null}
+          {showOptions ? (
+            <fieldset className="lm-section">
+              <legend>How invoices are written</legend>
+              <label className="check">
+                <input type="checkbox" checked={m.use_inventory === true} onChange={(e) => update('use_inventory', e.target.checked)} />{' '}
+                <span>
+                  <strong>Inventory mode</strong>
+                  <span className="hint block">Export line items as stock items (quantity, rate, unit, godown).</span>
+                </span>
+              </label>
+              <label className="check">
+                <input type="checkbox" checked={m.bill_by_bill !== false} onChange={(e) => update('bill_by_bill', e.target.checked)} />{' '}
+                <span>
+                  <strong>Bill-by-bill references</strong>
+                  <span className="hint block">A New Ref on the party ledger, named after the invoice number.</span>
+                </span>
+              </label>
+              <label className="check">
+                <input type="checkbox" checked={m.deduct_tds === true} onChange={(e) => update('deduct_tds', e.target.checked)} />{' '}
+                <span>
+                  <strong>Deduct TDS on purchase bills</strong>
+                  <span className="hint block">
+                    {countOf(m.tds_natures)
+                      ? `${countOf(m.tds_natures)} nature(s) of payment and ${countOf(m.tds_parties)} party(ies) from the Tally masters. Leave off if the firm books TDS at payment.`
+                      : 'Needs the TDS set-up from the Tally masters (read them in the first step).'}
+                  </span>
+                </span>
+              </label>
               <Text
-                key={t.key}
-                label={t.label}
-                value={str(vt[t.key])}
-                placeholder={t.label}
-                onChange={(x) => {
-                  const next: Obj = { ...vt, [t.key]: x };
-                  if (!x.trim()) delete next[t.key];
-                  update('voucher_type_names', next);
-                }}
+                label="Narration"
+                value={str(m.narration_template)}
+                onChange={(x) => update('narration_template', x.trim() ? x : undefined)}
+                placeholder="{doc_label} {number} dated {date}"
               />
-            ))}
-          </fieldset>
-          <fieldset className="lm-section">
-            <legend>Options</legend>
-            <label className="check">
-              <input type="checkbox" checked={m.use_inventory === true} onChange={(e) => update('use_inventory', e.target.checked)} />{' '}
-              Inventory mode: export line items as stock items (quantity, rate, unit)
-            </label>
-            <label className="check">
-              <input type="checkbox" checked={m.bill_by_bill !== false} onChange={(e) => update('bill_by_bill', e.target.checked)} />{' '}
-              Bill-by-bill references on party ledgers
-            </label>
-            <label className="check">
-              <input type="checkbox" checked={m.deduct_tds === true} onChange={(e) => update('deduct_tds', e.target.checked)} />{' '}
-              Deduct TDS on purchase bills ({countOf(m.tds_natures)} nature(s) of payment and {countOf(m.tds_parties)} party(ies)
-              from the Tally masters)
-            </label>
-            <Text
-              label="Narration"
-              value={str(m.narration_template)}
-              onChange={(x) => update('narration_template', x.trim() ? x : undefined)}
-              placeholder="{doc_label} {number} dated {date}"
-            />
-          </fieldset>
-          <fieldset className="lm-section">
-            <legend>Name lists</legend>
-            {PAIR_LISTS.map((p) => (
-              <Pairs
-                key={p.key}
-                label={p.label}
-                hint={p.hint}
-                example={p.example}
-                upperKeys={p.upperKeys}
-                value={m[p.key]}
-                onChange={(v) => update(p.key, v)}
-                onError={(e) => setPairErrors((x) => (x[p.key] === e ? x : { ...x, [p.key]: e }))}
-              />
-            ))}
-          </fieldset>
+            </fieldset>
+          ) : null}
+          {showOptions ? (
+            <Fold
+              title="Advanced: name lists"
+              summary={listError ? 'Has an error' : listCount ? `${listCount} entr${listCount === 1 ? 'y' : 'ies'}` : 'Empty'}
+              hint="For names that differ between the invoice and Tally. Filled from the Tally masters where it can be."
+              open={listError}
+            >
+              {PAIR_LISTS.map((p) => (
+                <Pairs
+                  key={p.key}
+                  label={`${p.label}${countOf(m[p.key]) ? ` (${countOf(m[p.key])})` : ''}`}
+                  hint={p.hint}
+                  example={p.example}
+                  upperKeys={p.upperKeys}
+                  value={m[p.key]}
+                  onChange={(v) => update(p.key, v)}
+                  onError={(e) => setPairErrors((x) => (x[p.key] === e ? x : { ...x, [p.key]: e }))}
+                />
+              ))}
+            </Fold>
+          ) : null}
         </>
       )}
     </div>

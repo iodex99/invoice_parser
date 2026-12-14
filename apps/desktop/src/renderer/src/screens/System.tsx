@@ -245,6 +245,7 @@ export function LicenseScreen(): ReactNode {
   const updates = useLoad(() => get<UpdatesInfo>('/api/updates'), [], manage);
   const [key, setKey] = useState('');
   const [token, setToken] = useState('');
+  const [how, setHow] = useState<'online' | 'offline'>('online');
   const [busy, setBusy] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const tokenId = useId();
@@ -309,46 +310,69 @@ export function LicenseScreen(): ReactNode {
         </section>
       ) : null}
       {manage ? (
-        <div className="grid-2">
-          <form
-            className="card"
-            onSubmit={(e: FormEvent) => {
-              e.preventDefault();
-              void act('activate', () => post<License>('/api/license/activate', { license_key: key.trim() }), 'Licence activated.');
-            }}
-          >
-            <h2>Activate online</h2>
-            <p className="small muted">
-              Sends only the licence key, the random installation ID, the app version and the seat count in use.
-            </p>
-            <TextField label="Licence key" value={key} onChange={(v) => setKey(v.toUpperCase())} required maxLength={64}
-              autoComplete="off" />
-            <Button type="submit" variant="primary" busy={busy === 'activate'} disabled={key.trim().length < 10}>
-              Activate
-            </Button>
-          </form>
-          <form
-            className="card"
-            onSubmit={(e: FormEvent) => {
-              e.preventDefault();
-              void act('import', () => post<License>('/api/license/import', { token: token.trim() }), 'Licence file imported.');
-            }}
-          >
-            <h2>Activate offline</h2>
-            <p className="small muted">
-              For a server without internet: paste the licence file text you received from Off Manual (quote the
-              installation ID above when requesting it).
-            </p>
-            <label className="label" htmlFor={tokenId}>
-              Licence file contents
-            </label>
-            <textarea id={tokenId} className="input mono" rows={6} value={token} spellCheck={false}
-              onChange={(e) => setToken(e.target.value)} />
-            <Button type="submit" variant="primary" busy={busy === 'import'} disabled={token.trim().length < 20}>
-              Import
-            </Button>
-          </form>
-        </div>
+        <details className="card lm-fold licence-activate" open={!l || l.state !== 'active'}>
+          <summary>
+            <span className="lm-fold-title">
+              {l?.state === 'active' ? 'Change or renew the licence' : 'Activate the licence'}
+            </span>
+          </summary>
+          <div className="lm-fold-body stack">
+            <div className="segmented" role="group" aria-label="How to activate">
+              <button type="button" className={how === 'online' ? 'on' : ''} aria-pressed={how === 'online'}
+                onClick={() => setHow('online')}>
+                With internet (licence key)
+              </button>
+              <button type="button" className={how === 'offline' ? 'on' : ''} aria-pressed={how === 'offline'}
+                onClick={() => setHow('offline')}>
+                Without internet (licence file)
+              </button>
+            </div>
+            {how === 'online' ? (
+              <form
+                className="stack"
+                onSubmit={(e: FormEvent) => {
+                  e.preventDefault();
+                  void act('activate', () => post<License>('/api/license/activate', { license_key: key.trim() }), 'Licence activated.');
+                }}
+              >
+                <p className="small muted">
+                  Sends only the licence key, the random installation ID, the app version and the seat count in use.
+                </p>
+                <TextField label="Licence key" value={key} onChange={(v) => setKey(v.toUpperCase())} required maxLength={64}
+                  autoComplete="off" placeholder="XXXX-XXXX-XXXX-XXXX" />
+                <div>
+                  <Button type="submit" variant="primary" busy={busy === 'activate'} disabled={key.trim().length < 10}>
+                    Activate
+                  </Button>
+                </div>
+              </form>
+            ) : (
+              <form
+                className="stack"
+                onSubmit={(e: FormEvent) => {
+                  e.preventDefault();
+                  void act('import', () => post<License>('/api/license/import', { token: token.trim() }), 'Licence file imported.');
+                }}
+              >
+                <p className="small muted">
+                  For a server without internet: paste the licence file text you received from Off Manual (quote the
+                  installation ID{l?.installation_id ? <> <span className="mono select-all">{l.installation_id}</span></> : ' above'} when
+                  requesting it).
+                </p>
+                <label className="label" htmlFor={tokenId}>
+                  Licence file contents
+                </label>
+                <textarea id={tokenId} className="input mono" rows={6} value={token} spellCheck={false}
+                  onChange={(e) => setToken(e.target.value)} />
+                <div>
+                  <Button type="submit" variant="primary" busy={busy === 'import'} disabled={token.trim().length < 20}>
+                    Import
+                  </Button>
+                </div>
+              </form>
+            )}
+          </div>
+        </details>
       ) : null}
       {manage ? (
         <section className="card" aria-labelledby="upd-h">

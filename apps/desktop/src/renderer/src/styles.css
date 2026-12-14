@@ -3824,3 +3824,321 @@ tr.sev-warning > td:first-child {
   color: var(--warn-text);
   font-weight: 600;
 }
+
+/* ============================================================================ step-by-step company setup */
+.company-wizard {
+  padding: 0;
+  overflow: hidden;
+}
+.stepper {
+  padding: 16px 20px 12px;
+  border-bottom: 1px solid var(--line);
+  background: var(--surface-2);
+}
+.stepper-head {
+  display: flex;
+  justify-content: space-between;
+  align-items: baseline;
+  gap: 12px;
+}
+.stepper-bar {
+  height: 6px;
+  margin: 8px 0 12px;
+  border-radius: 999px;
+  background: var(--accent-soft);
+  overflow: hidden;
+}
+.stepper-bar span {
+  display: block;
+  height: 100%;
+  border-radius: 999px;
+  background: var(--grad);
+  transition: width 0.4s var(--ease);
+}
+.stepper-steps {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(130px, 1fr));
+  gap: 6px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.stepper-step button {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  width: 100%;
+  padding: 7px 8px;
+  border: 1px solid transparent;
+  border-radius: var(--radius);
+  background: transparent;
+  color: var(--ink-2);
+  text-align: left;
+  font: inherit;
+  cursor: pointer;
+}
+.stepper-step button:hover:not(:disabled) {
+  background: var(--surface-3);
+}
+.stepper-step button:disabled {
+  cursor: not-allowed;
+  opacity: 0.55;
+}
+.stepper-step button:focus-visible {
+  outline: 2px solid var(--focus);
+  outline-offset: 1px;
+}
+.stepper-step.st-current button {
+  border-color: var(--accent-line);
+  background: var(--accent-soft);
+  color: var(--ink);
+}
+.stepper-mark {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 22px;
+  height: 22px;
+  border-radius: 999px;
+  border: 1.5px solid var(--line-strong);
+  background: var(--surface);
+  color: var(--muted);
+  font-size: 11.5px;
+  font-weight: 700;
+}
+.stepper-step.st-done .stepper-mark {
+  border-color: var(--ok);
+  background: var(--ok);
+  color: #fff;
+}
+.stepper-step.st-check .stepper-mark {
+  border-color: var(--warn);
+  color: var(--warn-text);
+}
+.stepper-step.st-current .stepper-mark {
+  border-color: var(--accent);
+  background: var(--accent);
+  color: var(--accent-ink);
+}
+.stepper-text {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+}
+.stepper-label {
+  font-size: 13px;
+  font-weight: 600;
+}
+.stepper-summary {
+  font-size: 11.5px;
+  color: var(--muted);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.wizard-body {
+  padding: 18px 20px;
+  min-height: 220px;
+}
+.wizard-body > h3:first-child,
+.wizard-body > div > h3:first-child {
+  margin-top: 0;
+}
+.wizard-foot {
+  padding: 12px 20px;
+  border-top: 1px solid var(--line);
+  background: var(--surface-2);
+}
+.hint.block {
+  display: block;
+  margin: 2px 0 0 24px;
+}
+.note-list {
+  margin: 6px 0 0;
+  padding-left: 18px;
+  font-size: 12.5px;
+  color: var(--ink-2);
+}
+.review-steps,
+.readiness-list {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin: 8px 0 0;
+  padding: 0;
+  list-style: none;
+}
+.review-steps li,
+.readiness-list li {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+}
+.review-steps li {
+  padding: 10px 12px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+  background: var(--surface);
+}
+.review-steps li > div {
+  flex: 1;
+  min-width: 0;
+}
+.review-mark {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 20px;
+  height: 20px;
+  border-radius: 999px;
+  font-size: 12px;
+  font-weight: 700;
+  background: var(--neutral-soft);
+  color: var(--neutral-text);
+}
+.st-done > .review-mark,
+.rd-ok > .review-mark {
+  background: var(--ok-soft);
+  color: var(--ok-text);
+}
+.st-check > .review-mark,
+.st-todo > .review-mark,
+.rd-act > .review-mark {
+  background: var(--warn-soft);
+  color: var(--warn-text);
+}
+.rd-info > .review-mark {
+  background: var(--info-soft);
+  color: var(--info);
+}
+
+/* folded sections: one line each until opened */
+.lm-fold {
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+  background: var(--surface);
+  margin: 8px 0;
+}
+.lm-fold > summary {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 9px 12px;
+  cursor: pointer;
+  list-style: none;
+}
+.lm-fold > summary::-webkit-details-marker {
+  display: none;
+}
+.lm-fold > summary::before {
+  content: '\203A';
+  display: inline-block;
+  width: 10px;
+  color: var(--muted);
+  transition: transform 0.15s var(--ease);
+}
+.lm-fold[open] > summary::before {
+  transform: rotate(90deg);
+}
+.lm-fold-title {
+  flex: 1;
+  font-size: 13px;
+  font-weight: 600;
+}
+.lm-chip {
+  padding: 2px 8px;
+  border-radius: 999px;
+  font-size: 11.5px;
+  background: var(--neutral-soft);
+  color: var(--neutral-text);
+  white-space: nowrap;
+}
+.lm-chip-ok {
+  background: var(--ok-soft);
+  color: var(--ok-text);
+}
+.lm-fold-body {
+  padding: 4px 12px 12px;
+  border-top: 1px solid var(--line);
+}
+
+/* export: ready-to-import checklist */
+.readiness {
+  padding: 12px 14px;
+  margin-bottom: 10px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+  background: var(--surface);
+}
+.readiness.rd-ok {
+  border-color: var(--ok-line);
+}
+.readiness.rd-act {
+  border-color: var(--warn-line);
+}
+.readiness-list li {
+  font-size: 12.5px;
+}
+.rd-badge {
+  display: inline-block;
+  padding: 2px 8px;
+  border-radius: 999px;
+  font-size: 11.5px;
+  white-space: nowrap;
+}
+.rd-badge.rd-ok {
+  background: var(--ok-soft);
+  color: var(--ok-text);
+}
+.rd-badge.rd-act {
+  background: var(--warn-soft);
+  color: var(--warn-text);
+}
+.rd-badge.rd-info {
+  background: var(--info-soft);
+  color: var(--info);
+}
+.missing-masters {
+  padding: 10px 14px;
+  margin: 8px 0;
+  border: 1px solid var(--warn-line);
+  border-radius: var(--radius);
+  background: var(--warn-soft);
+}
+.missing-masters h3 {
+  margin-top: 0;
+}
+.import-steps {
+  margin: 4px 0 10px;
+  padding-left: 20px;
+}
+.import-steps li + li {
+  margin-top: 4px;
+}
+.licence-activate {
+  padding: 0;
+}
+.licence-activate .segmented {
+  align-self: flex-start;
+}
+.company-wizard > .row:first-child {
+  padding: 14px 20px 0;
+}
+.company-wizard > .row:first-child h2 {
+  margin: 0;
+}
+.company-wizard > .alert {
+  margin: 10px 20px 0;
+}
+fieldset.wizard-body {
+  margin: 0;
+  border: 0;
+  min-inline-size: 0;
+}
+.ledger-map-part {
+  border-top: 0;
+  padding-top: 0;
+}

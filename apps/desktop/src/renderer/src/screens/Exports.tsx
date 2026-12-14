@@ -5,86 +5,101 @@ import { DateField } from '../components/DateField';
 import { Button, Empty, ErrorBox, Loading, Notice, PageHeader, PromptDialog } from '../components/ui';
 import { useLoad } from '../hooks';
 import { formatCount, formatDateTime, parseUserDate } from '../lib/format';
+import { masterLabel, orderedKinds, readiness, readinessHeadline, type CheckState } from '../lib/exportReadiness';
 import { useSession } from '../state/session';
 
-const MASTER_LABEL: Record<string, string> = {
-  ledgers: 'Ledgers',
-  stock_items: 'Stock items',
-  units: 'Units',
-  voucher_types: 'Voucher types',
-};
+const MARK: Record<CheckState, string> = { ok: '\u2713', act: '!', info: 'i' };
 
-function ExportDetail({ e }: { e: ExportRecord }): ReactNode {
-  const s = e.summary;
-  const missing = new Set(
-    Object.entries(s.masters_missing ?? {}).flatMap(([k, names]) => names.map((n) => `${k}\u0000${n}`)),
-  );
-  const missingCount = missing.size;
+function MasterLists({ s }: { s: ExportRecord['summary'] }): ReactNode {
+  const masters = s.masters ?? {};
+  const missing = s.masters_missing ?? {};
+  const kinds = orderedKinds(masters);
+  const total = kinds.reduce((n, k) => n + (masters[k]?.length ?? 0), 0);
+  const missingKinds = orderedKinds(missing).filter((k) => missing[k]?.length);
+  if (!total) return null;
   return (
-    <div className="export-detail">
-      {e.file_kind === 'xlsx' ? (
-        <p className="small">
-          One Excel file for TallyPrime: {formatCount(s.workbooks[0]?.vouchers ?? 0)} voucher(s) in{' '}
-          {formatCount(s.workbooks[0]?.rows ?? 0)} row(s). In TallyPrime: Import → Transactions (Vouchers), choose the
-          file, mapping template Default.
-        </p>
-      ) : s.workbooks.length ? (
-        <>
-          <h3>Workbooks in this package</h3>
-          <ul className="compact-list small">
-            {s.workbooks.map((w) => (
-              <li key={w.name}>
-                <span className="mono">{w.name}</span> — {formatCount(w.vouchers)} voucher(s), {formatCount(w.rows)} row(s)
-              </li>
-            ))}
-          </ul>
-        </>
-      ) : null}
-      {Object.keys(s.masters ?? {}).length ? (
-        <>
-          <h3>Masters that must already exist in Tally</h3>
-          {missingCount > 0 ? (
-            <Notice kind="warning">
-              {formatCount(missingCount)} of these are not in the TallyPrime masters read on{' '}
-              {formatDateTime(s.masters_checked_at)} (marked below). Create them in the client’s TallyPrime company,
-              or correct the company’s ledger settings and export again, before importing.
-            </Notice>
-          ) : s.masters_missing ? (
-            <p className="small muted">
-              All of them are in the TallyPrime masters read on {formatDateTime(s.masters_checked_at)}.
-            </p>
-          ) : (
-            <p className="small muted">
-              Create any missing ones in the client’s TallyPrime company before importing. Read the company’s Tally
-              masters (Companies → Edit) to have this checked for you.
-            </p>
-          )}
+    <>
+      {missingKinds.length ? (
+        <div className="missing-masters">
+          <h3>Create these in TallyPrime first</h3>
+          <p className="small muted">
+            Not in the masters read on {formatDateTime(s.masters_checked_at)}. Create them in this order (Gateway of
+            Tally → Create), or correct the company’s ledger settings and export again.
+          </p>
           <div className="grid-3">
-            {Object.entries(s.masters).map(([k, names]) => (
+            {missingKinds.map((k) => (
               <div key={k}>
                 <strong className="small">
-                  {MASTER_LABEL[k] ?? k} ({names.length})
+                  {masterLabel(k)} ({missing[k]?.length ?? 0})
                 </strong>
                 <ul className="compact-list small mono">
-                  {names.map((n) =>
-                    missing.has(`${k}\u0000${n}`) ? (
-                      <li key={n} className="master-missing">
-                        {n} <span className="badge fs-uncertain">not in Tally</span>
-                      </li>
-                    ) : (
-                      <li key={n}>{n}</li>
-                    ),
-                  )}
+                  {(missing[k] ?? []).map((n) => (
+                    <li key={n} className="master-missing">
+                      {n}
+                    </li>
+                  ))}
                 </ul>
               </div>
             ))}
           </div>
-        </>
+        </div>
       ) : null}
+      <details className="lm-fold">
+        <summary>
+          <span className="lm-fold-title">Every master the file uses ({formatCount(total)})</span>
+        </summary>
+        <div className="lm-fold-body grid-3">
+          {kinds.map((k) => (
+            <div key={k}>
+              <strong className="small">
+                {masterLabel(k)} ({masters[k]?.length ?? 0})
+              </strong>
+              <ul className="compact-list small mono">
+                {(masters[k] ?? []).map((n) => (
+                  <li key={n} className={missing[k]?.includes(n) ? 'master-missing' : undefined}>
+                    {n}
+                    {missing[k]?.includes(n) ? <span className="badge fs-uncertain">not in Tally</span> : null}
+                  </li>
+                ))}
+              </ul>
+            </div>
+          ))}
+        </div>
+      </details>
+    </>
+  );
+}
+
+function ReadyBadge({ e }: { e: ExportRecord }): ReactNode {
+  const head = readinessHeadline(readiness(e.summary));
+  return <span className={`rd-badge rd-${head.state}`}>{head.text}</span>;
+}
+
+function ExportDetail({ e }: { e: ExportRecord }): ReactNode {
+  const s = e.summary;
+  const checks = readiness(s);
+  const head = readinessHeadline(checks);
+  return (
+    <div className="export-detail">
+      <div className={`readiness rd-${head.state}`}>
+        <strong>{head.text}</strong>
+        <ul className="readiness-list">
+          {checks.map((c) => (
+            <li key={c.key} className={`rd-${c.state}`}>
+              <span className="review-mark" aria-hidden="true">
+                {MARK[c.state]}
+              </span>
+              <span>
+                <strong>{c.label}:</strong> {c.detail}
+              </span>
+            </li>
+          ))}
+        </ul>
+      </div>
+      <MasterLists s={s} />
       {s.excluded.length ? (
         <>
-          <h3>Not exported ({s.excluded.length})</h3>
-          <p className="small muted">These approved documents stayed approved; fix them and export again.</p>
+          <h3>Left out of the file ({s.excluded.length})</h3>
           <table className="table">
             <thead>
               <tr>
@@ -109,6 +124,32 @@ function ExportDetail({ e }: { e: ExportRecord }): ReactNode {
           <ul className="compact-list small">
             {s.warnings.map((w, i) => (
               <li key={i}>{w}</li>
+            ))}
+          </ul>
+        </>
+      ) : null}
+      <h3>Import into TallyPrime</h3>
+      {e.file_kind === 'xlsx' ? (
+        <ol className="import-steps small">
+          <li>Download the Excel file and copy it to the computer running TallyPrime.</li>
+          <li>Open the client’s company, and create any masters listed above as missing.</li>
+          <li>
+            Gateway of Tally → Import → Transactions (Vouchers). Choose the file; mapping template{' '}
+            <strong>Default</strong>.
+          </li>
+          <li>
+            Check Tally’s import log: it should say {formatCount(s.workbooks[0]?.vouchers ?? 0)} voucher(s) imported
+            ({formatCount(s.workbooks[0]?.rows ?? 0)} row(s) in the file). The import is not verified automatically.
+          </li>
+        </ol>
+      ) : s.workbooks.length ? (
+        <>
+          <p className="small">Import each workbook in this package the same way (Import → Transactions):</p>
+          <ul className="compact-list small">
+            {s.workbooks.map((w) => (
+              <li key={w.name}>
+                <span className="mono">{w.name}</span> — {formatCount(w.vouchers)} voucher(s), {formatCount(w.rows)} row(s)
+              </li>
             ))}
           </ul>
         </>
@@ -246,7 +287,7 @@ export function ExportsScreen(): ReactNode {
               <th className="right">Exported</th>
               <th className="right">Not exported</th>
               <th>File</th>
-              <th>Tally import</th>
+              <th>Before importing</th>
               <th className="right">Actions</th>
             </tr>
           </thead>
@@ -259,7 +300,7 @@ export function ExportsScreen(): ReactNode {
                   <td className="right num">{e.excluded ? <strong>{formatCount(e.excluded)}</strong> : '0'}</td>
                   <td>{e.file_kind === 'xlsx' ? 'Excel' : `Zip (${e.summary.workbooks.length} workbooks)`}</td>
                   <td>
-                    <span className="badge fs-uncertain">{e.summary.tally_import_verified ? 'Verified' : 'Not verified'}</span>
+                    <ReadyBadge e={e} />
                   </td>
                   <td className="right nowrap">
                     <Button small onClick={() => setOpen(open === e.id ? null : e.id)} aria-expanded={open === e.id}>
