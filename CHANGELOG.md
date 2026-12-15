@@ -180,6 +180,9 @@ All notable changes. Versions follow semantic versioning. Dates are IST.
   app and shown once with *Copy all*. Each person created is audited.
 - **Companies are chosen from a dropdown** with a find box, *Choose all* and removable chips, in New user and Edit
   user.
+- **Pay page line filters and sorting:** the public checkout page lists an order's lines with *Find a line*,
+  charges or credits and sorting (when the order has more than one line), numbered as on the order, with a
+  *Lines shown* subtotal. The tax rows and *Total payable* always cover the whole order and are never filtered.
 - **Quote breakdown filters and sorting (control plane):** the GST breakdowns previewed on a firm's page
   (Renewal, Change seats, Change plan) use the same line table as a tax invoice, with the same search, charges or
   credits, SAC and sorting, a *#* and *SAC* column and a *Lines shown* subtotal. Filtering keeps the seat or plan
