@@ -6,6 +6,7 @@ import { paymentStatusBadge, purposeLabel } from "@/lib/labels";
 import {
   EVENT_SORTS,
   PAYMENT_INVOICED,
+  PAYMENT_PARAMS,
   PAYMENT_PURPOSES,
   PAYMENT_SORTS,
   PAYMENT_STATUSES,
@@ -24,7 +25,6 @@ import { Apply, Choice, DateRange, Keep, Search, Shown } from "../list-tools";
 
 const CAP = 200;
 const EVENT_CAP = 50;
-const PAYMENT_KEYS = ["q", "status", "purpose", "invoiced", "from", "to", "sort"] as const;
 const EVENT_KEYS = ["eq", "etype", "eout", "esort"] as const;
 
 export default async function PaymentsPage({ searchParams }: { searchParams: Promise<Params> }) {
@@ -125,10 +125,10 @@ export default async function PaymentsPage({ searchParams }: { searchParams: Pro
           options={[{ value: "", label: "Any outcome" }, ...outcomeValues.map((o) => ({ value: o, label: o })), ...(outcomes.some((o) => o.outcome === null) ? [{ value: "-", label: "None recorded" }] : [])]}
         />
         <Choice name="esort" label="Sort" value={e.sort} options={EVENT_SORTS} />
-        <Keep sp={sp} keys={PAYMENT_KEYS} />
+        <Keep sp={sp} keys={PAYMENT_PARAMS} />
         <Apply />
       </form>
-      <Shown shown={events.length} total={eventTotal} cap={EVENT_CAP} filtered={eventsFiltered} clearHref={clear(PAYMENT_KEYS)} />
+      <Shown shown={events.length} total={eventTotal} cap={EVENT_CAP} filtered={eventsFiltered} clearHref={clear(PAYMENT_PARAMS)} />
       <div className="table-wrap">
         <table>
           <thead>

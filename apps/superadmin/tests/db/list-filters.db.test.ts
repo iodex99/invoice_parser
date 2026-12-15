@@ -11,9 +11,12 @@ import {
   firmWhere,
   invoiceOrderBy,
   invoiceWhere,
+  noteOrderBy,
+  noteWhere,
   parseAuditFilter,
   parseFirmFilter,
   parseInvoiceFilter,
+  parseNoteFilter,
   parsePaymentFilter,
   parsePlanFilter,
   paymentOrderBy,
@@ -37,7 +40,7 @@ describe.skipIf(!url)("admin list filters with PostgreSQL", () => {
   });
   beforeEach(async () => {
     await db.$executeRawUnsafe(
-      'TRUNCATE "AdminAuditLog", "AdminUser", "Invoice", "Payment", "IssuedToken", "Installation", "LicenseKey", "Subscription", "Firm", "Plan" CASCADE',
+      'TRUNCATE "Notification", "AdminAuditLog", "AdminUser", "Invoice", "Payment", "IssuedToken", "Installation", "LicenseKey", "Subscription", "Firm", "Plan" CASCADE',
     );
     const pro = await db.plan.create({ data: { code: "pro", name: "Pro", perSeatMonthlyPaise: 100_000n, perSeatAnnualPaise: 1_000_000n } });
     const basic = await db.plan.create({
@@ -170,5 +173,35 @@ describe.skipIf(!url)("admin list filters with PostgreSQL", () => {
     // 14-12-2026 19:00 UTC is 15-12-2026 00:30 IST
     expect(await actions({ from: "2026-12-15" })).toEqual(["firm.create"]);
     expect(await actions({ sort: "oldest" })).toEqual(["payment.captured", "firm.create"]);
+  });
+
+  it("scopes the firm page's payment filter to the firm and reads its prefixed parameters", async () => {
+    const other = await db.firm.create({ data: { name: "Other", contactEmail: "other@example.invalid", stateCode: "27" } });
+    await db.payment.create({
+      data: { firmId: other.id, purpose: "renewal", status: "captured", amountPaise: 1n, razorpayOrderId: "order_other", payTokenHash: "o".padEnd(64, "0"), intent: {}, breakdown: {} },
+    });
+    const lapsed = await db.firm.findFirstOrThrow({ where: { name: "Lapsed and Co" } });
+    const f = parsePaymentFilter({ pstatus: "captured", status: "created" }, "p");
+    const rows = await db.payment.findMany({ where: { AND: [{ firmId: lapsed.id }, paymentWhere(f)] }, orderBy: paymentOrderBy(f) });
+    expect(rows.map((p) => p.razorpayOrderId)).toEqual(["order_paid"]);
+  });
+
+  it("filters a firm's notifications by expiry and sorts critical first", async () => {
+    const firm = await db.firm.findFirstOrThrow({ where: { name: "Trial Firm" } });
+    const now = new Date("2026-12-15T06:00:00Z");
+    const note = (title: string, severity: "info" | "warning" | "critical", createdAt: string, expiresAt: string | null) =>
+      db.notification.create({ data: { firmId: firm.id, title, body: `${title} body`, severity, createdAt: new Date(createdAt), expiresAt: expiresAt ? new Date(expiresAt) : null } });
+    await note("Old warning", "warning", "2026-11-01T00:00:00Z", "2026-12-01T00:00:00Z");
+    await note("Renewal due", "critical", "2026-12-01T00:00:00Z", null);
+    await note("New feature", "info", "2026-12-10T00:00:00Z", "2027-01-10T00:00:00Z");
+    const titles = async (sp: Record<string, string>) => {
+      const f = parseNoteFilter(sp);
+      return (await db.notification.findMany({ where: { AND: [{ firmId: firm.id }, noteWhere(f, now)] }, orderBy: noteOrderBy(f) })).map((n) => n.title);
+    };
+    expect(await titles({})).toEqual(["New feature", "Renewal due", "Old warning"]);
+    expect(await titles({ nsort: "severity" })).toEqual(["Renewal due", "Old warning", "New feature"]);
+    expect(await titles({ nstate: "expired" })).toEqual(["Old warning"]);
+    expect(await titles({ nstate: "current", nsort: "oldest" })).toEqual(["Renewal due", "New feature"]);
+    expect(await titles({ nq: "feature body" })).toEqual(["New feature"]);
   });
 });

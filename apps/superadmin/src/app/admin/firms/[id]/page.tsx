@@ -9,6 +9,43 @@ import { prisma } from "@/lib/db";
 import { bpPlain, inr, ist, rupeesPlain } from "@/lib/format";
 import { dbDateDisplay } from "@/lib/ist";
 import { paymentStatusBadge, purposeLabel, severityTone } from "@/lib/labels";
+import {
+  INVOICE_PARAMS,
+  INVOICE_SORTS,
+  INVOICE_TAXES,
+  KEY_BINDINGS,
+  KEY_PARAMS,
+  KEY_SORTS,
+  KEY_STATUSES,
+  NOTE_PARAMS,
+  NOTE_SEVERITIES,
+  NOTE_SORTS,
+  NOTE_STATES,
+  PAYMENT_INVOICED,
+  PAYMENT_PARAMS,
+  PAYMENT_PURPOSES,
+  PAYMENT_SORTS,
+  PAYMENT_STATUSES,
+  filterKeys,
+  hrefKeeping,
+  invoiceOrderBy,
+  invoiceWhere,
+  isInvoiceFiltered,
+  isKeyFiltered,
+  isNoteFiltered,
+  isPaymentFiltered,
+  noteOrderBy,
+  noteWhere,
+  param,
+  parseInvoiceFilter,
+  parseKeyFilter,
+  parseNoteFilter,
+  parsePaymentFilter,
+  paymentOrderBy,
+  paymentWhere,
+  prefixed,
+  type Params,
+} from "@/lib/list-filters";
 import { defaultStartSelection, sortPlansForPicker } from "@/lib/plan-picker";
 import {
   createNotification,
@@ -20,7 +57,16 @@ import {
   unbindInstallation,
   updatePricing,
 } from "../../actions";
+import { Apply, Choice, DateRange, Keep, Search as SearchBox, Shown } from "../../list-tools";
 import { LicenseKeyForm, OrderForm, StartSubscriptionForm } from "./client-forms";
+
+/** Each table on this page has its own filter form; the parameters of one are kept when another is applied. */
+const QUOTE_PARAMS = ["seats", "plan", "interval"] as const;
+const P_PARAMS = prefixed("p", PAYMENT_PARAMS);
+const I_PARAMS = prefixed("i", INVOICE_PARAMS);
+const ALL_PARAMS = [...QUOTE_PARAMS, ...KEY_PARAMS, ...P_PARAMS, ...I_PARAMS, ...NOTE_PARAMS];
+const except = (own: readonly string[]) => ALL_PARAMS.filter((k) => !own.includes(k));
+const ROW_CAP = 50;
 
 function Breakdown({ b }: { b: InvoiceBreakdown }) {
   return (
@@ -76,23 +122,40 @@ function QuoteView({ quote }: { quote: Quote }) {
   );
 }
 
-type Search = { seats?: string; plan?: string; interval?: string };
-
-export default async function FirmPage({ params, searchParams }: { params: Promise<{ id: string }>; searchParams: Promise<Search> }) {
+export default async function FirmPage({ params, searchParams }: { params: Promise<{ id: string }>; searchParams: Promise<Params> }) {
   const admin = await requirePageAdmin("firms:read");
   const { id } = await params;
   const sp = await searchParams;
+  const qp = { seats: param(sp, "seats") || undefined, plan: param(sp, "plan") || undefined, interval: param(sp, "interval") || undefined };
   const firm = await prisma.firm.findUnique({
     where: { id },
     include: {
       subscription: { include: { plan: true } },
       licenseKeys: { include: { installation: true }, orderBy: { createdAt: "desc" } },
-      payments: { orderBy: { createdAt: "desc" }, take: 20 },
-      invoices: { orderBy: { createdAt: "desc" }, take: 20 },
-      notifications: { orderBy: { createdAt: "desc" }, take: 10 },
     },
   });
   if (!firm) notFound();
+  const showMoney = can(admin.role, "payments:read");
+  const now = new Date();
+  const kf = parseKeyFilter(sp);
+  const pf = parsePaymentFilter(sp, "p");
+  const inf = parseInvoiceFilter(sp, "i");
+  const nf = parseNoteFilter(sp);
+  const keys = filterKeys(firm.licenseKeys, kf, now);
+  const none = Promise.resolve([] as never[]);
+  const [payments, paymentTotal, invoices, invoiceTotal, years, notifications, noteTotal] = await Promise.all([
+    showMoney
+      ? prisma.payment.findMany({ where: { AND: [{ firmId: firm.id }, paymentWhere(pf)] }, orderBy: paymentOrderBy(pf), take: ROW_CAP, include: { invoice: true } })
+      : none,
+    showMoney ? prisma.payment.count({ where: { firmId: firm.id } }) : 0,
+    showMoney ? prisma.invoice.findMany({ where: { AND: [{ firmId: firm.id }, invoiceWhere(inf)] }, orderBy: invoiceOrderBy(inf), take: ROW_CAP }) : none,
+    showMoney ? prisma.invoice.count({ where: { firmId: firm.id } }) : 0,
+    showMoney ? prisma.invoice.groupBy({ by: ["fy"], where: { firmId: firm.id }, orderBy: { fy: "desc" } }) : none,
+    prisma.notification.findMany({ where: { AND: [{ firmId: firm.id }, noteWhere(nf, now)] }, orderBy: noteOrderBy(nf), take: ROW_CAP }),
+    prisma.notification.count({ where: { firmId: firm.id } }),
+  ]);
+  const page = `/admin/firms/${firm.id}`;
+  const clear = (own: readonly string[], anchor: string) => `${hrefKeeping(page, sp, except(own))}#${anchor}`;
   const plans = sortPlansForPicker(await prisma.plan.findMany({ where: { active: true } }));
   const startDefault = defaultStartSelection(plans);
   const cfg = getAppConfig();
@@ -107,13 +170,13 @@ export default async function FirmPage({ params, searchParams }: { params: Promi
   if (sub) {
     try {
       renewalQuote = quoteRenewal(firm, sub, sub.plan, today, cfg.supplierStateCode);
-      if (sp.seats && /^\d{1,6}$/.test(sp.seats) && !sp.plan) {
-        seatQuote = quoteSeatChange(firm, sub, sub.plan, Number(sp.seats), today, cfg.supplierStateCode);
+      if (qp.seats && /^\d{1,6}$/.test(qp.seats) && !qp.plan) {
+        seatQuote = quoteSeatChange(firm, sub, sub.plan, Number(qp.seats), today, cfg.supplierStateCode);
       }
-      if (sp.plan) {
-        const newPlan = plans.find((p) => p.id === sp.plan);
-        const interval = sp.interval === "year" || sp.interval === "month" ? sp.interval : sub.interval;
-        const seats = sp.seats && /^\d{1,6}$/.test(sp.seats) ? Number(sp.seats) : sub.seats;
+      if (qp.plan) {
+        const newPlan = plans.find((p) => p.id === qp.plan);
+        const interval = qp.interval === "year" || qp.interval === "month" ? qp.interval : sub.interval;
+        const seats = qp.seats && /^\d{1,6}$/.test(qp.seats) ? Number(qp.seats) : sub.seats;
         if (newPlan) planQuote = quotePlanChange(firm, sub, sub.plan, newPlan, seats, interval, today, cfg.supplierStateCode);
       }
     } catch (e) {
@@ -219,9 +282,10 @@ export default async function FirmPage({ params, searchParams }: { params: Promi
           <h2>Change seats</h2>
           <div className="card">
             <form method="get" className="row">
+              <Keep sp={sp} keys={except(QUOTE_PARAMS)} />
               <label>
                 New seat count
-                <input name="seats" type="number" min={1} defaultValue={sp.seats ?? sub.seats} />
+                <input name="seats" type="number" min={1} defaultValue={qp.seats ?? sub.seats} />
               </label>
               <button type="submit" className="secondary">
                 Preview proration
@@ -232,12 +296,12 @@ export default async function FirmPage({ params, searchParams }: { params: Promi
               <>
                 <QuoteView quote={seatQuote} />
                 {seatQuote.intent ? (
-                  <OrderForm firmId={firm.id} purpose="seat_increase" seats={Number(sp.seats)} label="Create Razorpay order for the extra seats" />
+                  <OrderForm firmId={firm.id} purpose="seat_increase" seats={Number(qp.seats)} label="Create Razorpay order for the extra seats" />
                 ) : null}
                 {seatQuote.noPayment?.reason === "seat_decrease" ? (
                   <form action={scheduleSeatDecrease}>
                     <input type="hidden" name="firmId" value={firm.id} />
-                    <input type="hidden" name="seats" value={sp.seats} />
+                    <input type="hidden" name="seats" value={qp.seats} />
                     <button type="submit">Schedule decrease at next renewal</button>
                   </form>
                 ) : null}
@@ -248,9 +312,10 @@ export default async function FirmPage({ params, searchParams }: { params: Promi
           <h2>Change plan</h2>
           <div className="card">
             <form method="get" className="row">
+              <Keep sp={sp} keys={except(QUOTE_PARAMS)} />
               <label>
                 Plan
-                <select name="plan" defaultValue={sp.plan ?? sub.planId}>
+                <select name="plan" defaultValue={qp.plan ?? sub.planId}>
                   {plans.map((p) => (
                     <option key={p.id} value={p.id}>
                       {p.name} ({p.code})
@@ -260,11 +325,11 @@ export default async function FirmPage({ params, searchParams }: { params: Promi
               </label>
               <label>
                 Seats
-                <input name="seats" type="number" min={1} defaultValue={sp.seats ?? sub.seats} />
+                <input name="seats" type="number" min={1} defaultValue={qp.seats ?? sub.seats} />
               </label>
               <label>
                 Interval
-                <select name="interval" defaultValue={sp.interval ?? sub.interval}>
+                <select name="interval" defaultValue={qp.interval ?? sub.interval}>
                   <option value="month">month</option>
                   <option value="year">year</option>
                 </select>
@@ -334,7 +399,20 @@ export default async function FirmPage({ params, searchParams }: { params: Promi
         </>
       ) : null}
 
-      <h2>Licence keys</h2>
+      <h2 id="keys">Licence keys</h2>
+      {firm.licenseKeys.length > 1 || isKeyFiltered(kf) ? (
+        <>
+          <form className="row list-tools" method="get" action={`${page}#keys`}>
+            <SearchBox name="kq" value={kf.q} placeholder="Licence id, last 4, installation or version" />
+            <Choice name="kstatus" label="Status" value={kf.status} options={KEY_STATUSES} />
+            <Choice name="kbound" label="Installation" value={kf.bound} options={KEY_BINDINGS} />
+            <Choice name="ksort" label="Sort" value={kf.sort} options={KEY_SORTS} />
+            <Keep sp={sp} keys={except(KEY_PARAMS)} />
+            <Apply />
+          </form>
+          <Shown shown={keys.length} total={firm.licenseKeys.length} filtered={isKeyFiltered(kf)} clearHref={clear(KEY_PARAMS, "keys")} />
+        </>
+      ) : null}
       <div className="table-wrap">
       <table>
         <thead>
@@ -352,14 +430,14 @@ export default async function FirmPage({ params, searchParams }: { params: Promi
           </tr>
         </thead>
         <tbody>
-          {firm.licenseKeys.length === 0 ? (
+          {keys.length === 0 ? (
             <tr>
               <td colSpan={8} className="empty">
-                No licence keys yet.
+                {firm.licenseKeys.length ? "No licence key matches these filters." : "No licence keys yet."}
               </td>
             </tr>
           ) : null}
-          {firm.licenseKeys.map((k) => (
+          {keys.map((k) => (
             <tr key={k.id}>
               <td>
                 <code>{k.id}</code>
@@ -405,9 +483,24 @@ export default async function FirmPage({ params, searchParams }: { params: Promi
         </div>
       ) : null}
 
-      {can(admin.role, "payments:read") ? (
+      {showMoney ? (
         <>
-          <h2>Payments</h2>
+          <h2 id="payments">Payments</h2>
+          {paymentTotal > 1 || isPaymentFiltered(pf) ? (
+            <>
+              <form className="row list-tools" method="get" action={`${page}#payments`}>
+                <SearchBox name="pq" value={pf.q} placeholder="Order or payment id, invoice number" />
+                <Choice name="pstatus" label="Status" value={pf.status} options={PAYMENT_STATUSES} />
+                <Choice name="ppurpose" label="Purpose" value={pf.purpose} options={PAYMENT_PURPOSES} />
+                <Choice name="pinvoiced" label="Invoice" value={pf.invoiced} options={PAYMENT_INVOICED} />
+                <DateRange from={pf.from} to={pf.to} fromName="pfrom" toName="pto" />
+                <Choice name="psort" label="Sort" value={pf.sort} options={PAYMENT_SORTS.filter((o) => o.value !== "firm")} />
+                <Keep sp={sp} keys={except(P_PARAMS)} />
+                <Apply />
+              </form>
+              <Shown shown={payments.length} total={paymentTotal} cap={ROW_CAP} filtered={isPaymentFiltered(pf)} clearHref={clear(P_PARAMS, "payments")} />
+            </>
+          ) : null}
           <div className="table-wrap">
           <table>
             <thead>
@@ -418,17 +511,18 @@ export default async function FirmPage({ params, searchParams }: { params: Promi
                 <th>Status</th>
                 <th>Razorpay order</th>
                 <th>Razorpay payment</th>
+                <th>Invoice</th>
               </tr>
             </thead>
             <tbody>
-              {firm.payments.length === 0 ? (
+              {payments.length === 0 ? (
                 <tr>
-                  <td colSpan={6} className="empty">
-                    No payments yet.
+                  <td colSpan={7} className="empty">
+                    {paymentTotal ? "No payment matches these filters." : "No payments yet."}
                   </td>
                 </tr>
               ) : null}
-              {firm.payments.map((p) => {
+              {payments.map((p) => {
                 const st = paymentStatusBadge(p.status);
                 return (
                 <tr key={p.id}>
@@ -445,13 +539,28 @@ export default async function FirmPage({ params, searchParams }: { params: Promi
                   <td>
                     <code>{p.razorpayPaymentId ?? "-"}</code>
                   </td>
+                  <td className="nowrap">{p.invoice ? <Link href={`/admin/invoices/${p.invoice.id}`}>{p.invoice.number}</Link> : "-"}</td>
                 </tr>
                 );
               })}
             </tbody>
           </table>
           </div>
-          <h2>Invoices</h2>
+          <h2 id="invoices">Invoices</h2>
+          {invoiceTotal > 1 || isInvoiceFiltered(inf) ? (
+            <>
+              <form className="row list-tools" method="get" action={`${page}#invoices`}>
+                <SearchBox name="iq" value={inf.q} placeholder="Invoice number" />
+                <Choice name="ify" label="Financial year" value={inf.fy} options={[{ value: "", label: "Any year" }, ...years.map((y) => ({ value: y.fy, label: y.fy }))]} />
+                <DateRange from={inf.from} to={inf.to} fromName="ifrom" toName="ito" />
+                <Choice name="itax" label="Tax" value={inf.tax} options={INVOICE_TAXES} />
+                <Choice name="isort" label="Sort" value={inf.sort} options={INVOICE_SORTS.filter((o) => o.value !== "customer")} />
+                <Keep sp={sp} keys={except(I_PARAMS)} />
+                <Apply />
+              </form>
+              <Shown shown={invoices.length} total={invoiceTotal} cap={ROW_CAP} filtered={isInvoiceFiltered(inf)} clearHref={clear(I_PARAMS, "invoices")} />
+            </>
+          ) : null}
           <div className="table-wrap">
           <table>
             <thead>
@@ -463,14 +572,14 @@ export default async function FirmPage({ params, searchParams }: { params: Promi
               </tr>
             </thead>
             <tbody>
-              {firm.invoices.length === 0 ? (
+              {invoices.length === 0 ? (
                 <tr>
                   <td colSpan={4} className="empty">
-                    No invoices yet.
+                    {invoiceTotal ? "No invoice matches these filters." : "No invoices yet."}
                   </td>
                 </tr>
               ) : null}
-              {firm.invoices.map((inv) => (
+              {invoices.map((inv) => (
                 <tr key={inv.id}>
                   <td className="nowrap">
                     <Link href={`/admin/invoices/${inv.id}`}>{inv.number}</Link>
@@ -486,7 +595,7 @@ export default async function FirmPage({ params, searchParams }: { params: Promi
         </>
       ) : null}
 
-      <h2>Notifications</h2>
+      <h2 id="notifications">Notifications</h2>
       {can(admin.role, "notifications:write") ? (
         <div className="card">
           <form action={createNotification} className="stack">
@@ -511,6 +620,19 @@ export default async function FirmPage({ params, searchParams }: { params: Promi
           </form>
         </div>
       ) : null}
+      {noteTotal > 1 || isNoteFiltered(nf) ? (
+        <>
+          <form className="row list-tools" method="get" action={`${page}#notifications`} style={{ marginTop: 12 }}>
+            <SearchBox name="nq" value={nf.q} placeholder="Title or message" />
+            <Choice name="nsev" label="Severity" value={nf.severity} options={NOTE_SEVERITIES} />
+            <Choice name="nstate" label="Showing" value={nf.state} options={NOTE_STATES} />
+            <Choice name="nsort" label="Sort" value={nf.sort} options={NOTE_SORTS} />
+            <Keep sp={sp} keys={except(NOTE_PARAMS)} />
+            <Apply />
+          </form>
+          <Shown shown={notifications.length} total={noteTotal} cap={ROW_CAP} filtered={isNoteFiltered(nf)} clearHref={clear(NOTE_PARAMS, "notifications")} />
+        </>
+      ) : null}
       <div className="table-wrap compact">
         <table>
           <thead>
@@ -518,23 +640,35 @@ export default async function FirmPage({ params, searchParams }: { params: Promi
               <th>When</th>
               <th>Severity</th>
               <th>Title</th>
+              <th>Shows until</th>
             </tr>
           </thead>
           <tbody>
-            {firm.notifications.length === 0 ? (
+            {notifications.length === 0 ? (
               <tr>
-                <td colSpan={3} className="empty">
-                  No notifications sent to this firm.
+                <td colSpan={4} className="empty">
+                  {noteTotal ? "No notification matches these filters." : "No notifications sent to this firm."}
                 </td>
               </tr>
             ) : null}
-            {firm.notifications.map((n) => (
+            {notifications.map((n) => (
               <tr key={n.id}>
                 <td className="nowrap">{ist(n.createdAt)}</td>
                 <td>
                   <span className={`badge ${severityTone(n.severity)}`}>{n.severity}</span>
                 </td>
                 <td>{n.title}</td>
+                <td className="nowrap">
+                  {n.expiresAt === null ? (
+                    <span className="muted">no end</span>
+                  ) : n.expiresAt <= now ? (
+                    <>
+                      {ist(n.expiresAt)} <span className="badge">expired</span>
+                    </>
+                  ) : (
+                    ist(n.expiresAt)
+                  )}
+                </td>
               </tr>
             ))}
           </tbody>

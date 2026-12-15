@@ -180,6 +180,13 @@ All notable changes. Versions follow semantic versioning. Dates are IST.
   app and shown once with *Copy all*. Each person created is audited.
 - **Companies are chosen from a dropdown** with a find box, *Choose all* and removable chips, in New user and Edit
   user.
+- **Firm page table filters and sorting (control plane):** Licence keys (search by licence id, last 4,
+  installation or version; active or revoked; bound, not bound, or bound but not seen for 30 days; sort by created
+  or last seen, never-seen keys last), Payments (as the Payments list, plus an Invoice column), Invoices (year,
+  issue dates, kind of tax; number or total) and Notifications (search, severity, still showing or expired, with
+  a new *Shows until* column; most severe first). Each table keeps the others' filters and the seat or plan
+  quote, and the page returns to the table filtered. The payments, invoices and notifications tables now show up to
+  50 rows (was 20, 20 and 10).
 - **Control plane list filters and sorting:** Firms (search by name, email, phone or GSTIN; status, plan, state
   and renewal — paid-until date passed, renews within 30 days, paid for longer, no subscription), Payments
   (search including Razorpay ids and invoice number; status, purpose, invoice issued, created from/to) and their

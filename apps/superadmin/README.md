@@ -107,7 +107,9 @@ or a shared store.
 
 Every admin list has a filter form above it. The forms are plain GET forms, so a filtered list is an
 ordinary address that can be bookmarked or sent to another operator. The line under each form says how many
-rows are shown out of the whole list; *Clear filters* resets the form.
+rows are shown out of the whole list; *Clear filters* resets the form. On a firm's page each table has its own
+form (parameters prefixed `k`, `p`, `i` and `n`); applying one keeps the others and the seat or plan quote,
+and the page returns to that table. A table's form appears once it has more than one row.
 
 | List | Filters | Sort |
 |---|---|---|
@@ -118,10 +120,14 @@ rows are shown out of the whole list; *Clear filters* resets the form.
 | Plans | search (code, name); active or inactive | code, name, seat price, subscriptions |
 | Releases | search (version, notes); channel; status (live, superseded, rolled back) | released |
 | Audit log | search (action, target, admin email); admin or system; action; from/to | time |
+| Firm page: licence keys | search (licence id, last 4, installation id, app version); active or revoked; bound, not bound, or bound but not seen for 30 days | created, last seen |
+| Firm page: payments | as Payments, for this firm | created, amount |
+| Firm page: invoices | as Invoices, for this firm | number, total |
+| Firm page: notifications | search (title, message); severity; still showing or expired | created, most severe first |
 
 Dates are IST calendar days. Only listed values are accepted (`src/lib/list-filters.ts`); anything else in the
 address falls back to the default. Lists still load at most 200 firms or payments, 300 invoices, 100 releases,
-50 webhook events and 500 audit records; when a list reaches its limit the line under the form says so.
+50 webhook events, 500 audit records and 50 rows per table on a firm's page; when a list reaches its limit the line under the form says so.
 
 ## Security
 

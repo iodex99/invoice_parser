@@ -5,6 +5,7 @@ import {
   auditWhere,
   dateParam,
   eventWhere,
+  filterKeys,
   filterReleases,
   firmOrderBy,
   firmWhere,
@@ -12,12 +13,15 @@ import {
   invoiceOrderBy,
   invoiceWhere,
   isFirmFiltered,
+  isKeyFiltered,
   istDayRange,
   istToday,
   parseAuditFilter,
   parseEventFilter,
   parseFirmFilter,
   parseInvoiceFilter,
+  parseKeyFilter,
+  parseNoteFilter,
   parsePaymentFilter,
   parsePlanFilter,
   parseReleaseFilter,
@@ -26,6 +30,9 @@ import {
   pick,
   planOrderBy,
   planWhere,
+  noteOrderBy,
+  noteWhere,
+  prefixed,
 } from "@/lib/list-filters";
 
 describe("query string parsing", () => {
@@ -191,5 +198,56 @@ describe("releases", () => {
     expect(run({ status: "live", sort: "oldest" })).toEqual(["b", "c"]);
     expect(run({ q: "PHONE" })).toEqual(["b"]);
     expect(run({ q: "0.1.0 first" })).toEqual(["a"]);
+  });
+});
+
+describe("firm page tables", () => {
+  it("reads prefixed parameters, so the page's four forms do not collide", () => {
+    const sp = { pstatus: "failed", status: "captured", ify: "2026-27", fy: "2025-26", isort: "total" };
+    expect(parsePaymentFilter(sp, "p").status).toBe("failed");
+    expect(parseInvoiceFilter(sp, "i")).toMatchObject({ fy: "2026-27", sort: "total" });
+    expect(prefixed("p", ["q", "sort"])).toEqual(["pq", "psort"]);
+  });
+
+  const now = new Date("2026-12-15T06:00:00Z");
+  const key = (id: string, created: string, inst?: { seen: string; version?: string }, status = "active") => ({
+    id,
+    last4: id.slice(-4).toUpperCase(),
+    status,
+    createdAt: new Date(created),
+    installation: inst ? { installationId: `inst-${id}`, appVersion: inst.version ?? "0.2.0", lastSeenAt: new Date(inst.seen) } : null,
+  });
+  const keys = [
+    key("lic_aaaa", "2026-01-01T00:00:00Z", { seen: "2026-12-14T00:00:00Z" }),
+    key("lic_bbbb", "2026-02-01T00:00:00Z", { seen: "2026-10-01T00:00:00Z", version: "0.1.0" }),
+    key("lic_cccc", "2026-03-01T00:00:00Z"),
+    key("lic_dddd", "2026-04-01T00:00:00Z", undefined, "revoked"),
+  ];
+  const ids = (sp: Record<string, string>) => filterKeys(keys, parseKeyFilter(sp), now).map((k) => k.id);
+
+  it("filters licence keys by status, installation and text", () => {
+    expect(ids({})).toEqual(["lic_dddd", "lic_cccc", "lic_bbbb", "lic_aaaa"]);
+    expect(ids({ kstatus: "revoked" })).toEqual(["lic_dddd"]);
+    expect(ids({ kbound: "bound" })).toEqual(["lic_bbbb", "lic_aaaa"]);
+    expect(ids({ kbound: "unbound", kstatus: "active" })).toEqual(["lic_cccc"]);
+    expect(ids({ kbound: "quiet" })).toEqual(["lic_bbbb"]);
+    expect(ids({ kq: "0.1.0" })).toEqual(["lic_bbbb"]);
+    expect(ids({ kq: "AAAA" })).toEqual(["lic_aaaa"]);
+    expect(isKeyFiltered(parseKeyFilter({ ksort: "seen" }))).toBe(false);
+  });
+
+  it("sorts by last seen with never-seen keys last either way", () => {
+    expect(ids({ ksort: "seen" })).toEqual(["lic_aaaa", "lic_bbbb", "lic_dddd", "lic_cccc"]);
+    expect(ids({ ksort: "seen_oldest" })).toEqual(["lic_bbbb", "lic_aaaa", "lic_dddd", "lic_cccc"]);
+    expect(ids({ ksort: "oldest" })).toEqual(["lic_aaaa", "lic_bbbb", "lic_cccc", "lic_dddd"]);
+  });
+
+  it("filters notifications by severity and whether they still show", () => {
+    expect(noteWhere(parseNoteFilter({ nsev: "critical", nstate: "current" }), now)).toEqual({
+      AND: [{ severity: "critical" }, { OR: [{ expiresAt: null }, { expiresAt: { gt: now } }] }],
+    });
+    expect(noteWhere(parseNoteFilter({ nstate: "expired" }), now)).toEqual({ AND: [{ expiresAt: { lte: now } }] });
+    expect(noteOrderBy(parseNoteFilter({ nsort: "severity" }))).toEqual([{ severity: "desc" }, { createdAt: "desc" }]);
+    expect(parseNoteFilter({ nsev: "urgent" }).severity).toBe("");
   });
 });

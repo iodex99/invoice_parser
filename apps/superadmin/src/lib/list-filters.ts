@@ -205,15 +205,18 @@ export type InvoiceFilter = {
   sort: (typeof INVOICE_SORTS)[number]["value"];
 };
 
-export function parseInvoiceFilter(sp: Params): InvoiceFilter {
-  const fy = param(sp, "fy");
+export const INVOICE_PARAMS = ["q", "fy", "from", "to", "tax", "sort"] as const;
+
+/** `prefix` names the parameters apart when the list shares a page with others (the firm page uses "i"). */
+export function parseInvoiceFilter(sp: Params, prefix = ""): InvoiceFilter {
+  const fy = param(sp, `${prefix}fy`);
   return {
-    q: textParam(sp, "q"),
+    q: textParam(sp, `${prefix}q`),
     fy: /^\d{4}-\d{2}$/.test(fy) ? fy : "",
-    from: dateParam(sp, "from"),
-    to: dateParam(sp, "to"),
-    tax: pick(sp, "tax", values(INVOICE_TAXES)),
-    sort: pick(sp, "sort", values(INVOICE_SORTS)),
+    from: dateParam(sp, `${prefix}from`),
+    to: dateParam(sp, `${prefix}to`),
+    tax: pick(sp, `${prefix}tax`, values(INVOICE_TAXES)),
+    sort: pick(sp, `${prefix}sort`, values(INVOICE_SORTS)),
   };
 }
 
@@ -297,15 +300,18 @@ export type PaymentFilter = {
   sort: (typeof PAYMENT_SORTS)[number]["value"];
 };
 
-export function parsePaymentFilter(sp: Params): PaymentFilter {
+export const PAYMENT_PARAMS = ["q", "status", "purpose", "invoiced", "from", "to", "sort"] as const;
+
+/** `prefix` names the parameters apart when the list shares a page with others (the firm page uses "p"). */
+export function parsePaymentFilter(sp: Params, prefix = ""): PaymentFilter {
   return {
-    q: textParam(sp, "q"),
-    status: pick(sp, "status", values(PAYMENT_STATUSES)),
-    purpose: pick(sp, "purpose", values(PAYMENT_PURPOSES)),
-    invoiced: pick(sp, "invoiced", values(PAYMENT_INVOICED)),
-    from: dateParam(sp, "from"),
-    to: dateParam(sp, "to"),
-    sort: pick(sp, "sort", values(PAYMENT_SORTS)),
+    q: textParam(sp, `${prefix}q`),
+    status: pick(sp, `${prefix}status`, values(PAYMENT_STATUSES)),
+    purpose: pick(sp, `${prefix}purpose`, values(PAYMENT_PURPOSES)),
+    invoiced: pick(sp, `${prefix}invoiced`, values(PAYMENT_INVOICED)),
+    from: dateParam(sp, `${prefix}from`),
+    to: dateParam(sp, `${prefix}to`),
+    sort: pick(sp, `${prefix}sort`, values(PAYMENT_SORTS)),
   };
 }
 
@@ -559,6 +565,161 @@ export function filterReleases<T extends ReleaseRow>(rows: readonly T[], statusO
   });
   const dir = f.sort === "oldest" ? 1 : -1;
   return out.sort((a, b) => dir * (a.releasedAt.getTime() - b.releasedAt.getTime()));
+}
+
+/** Parameter names with a prefix: `prefixed("p", ["q", "sort"])` is `["pq", "psort"]`. */
+export function prefixed(prefix: string, keys: readonly string[]): string[] {
+  return keys.map((k) => `${prefix}${k}`);
+}
+
+// ------------------------------------------------------------------------------------------------ firm page: licence keys
+// A firm has a handful of keys, all loaded, so this list is filtered in memory. Parameters start with "k".
+
+export const KEY_PARAMS = ["kq", "kstatus", "kbound", "ksort"] as const;
+
+export const KEY_STATUSES = [
+  { value: "", label: "Any status" },
+  { value: "active", label: "Active" },
+  { value: "revoked", label: "Revoked" },
+] as const satisfies readonly Option<string>[];
+
+export const KEY_BINDINGS = [
+  { value: "", label: "Any" },
+  { value: "bound", label: "Bound to an installation" },
+  { value: "unbound", label: "Not bound" },
+  { value: "quiet", label: "Bound, not seen for 30 days" },
+] as const satisfies readonly Option<string>[];
+
+export const KEY_SORTS = [
+  { value: "newest", label: "Newest key first" },
+  { value: "oldest", label: "Oldest key first" },
+  { value: "seen", label: "Seen most recently first" },
+  { value: "seen_oldest", label: "Longest since seen first" },
+] as const satisfies readonly Option<string>[];
+
+export const KEY_QUIET_DAYS = 30;
+
+export type KeyFilter = {
+  q: string;
+  status: (typeof KEY_STATUSES)[number]["value"];
+  bound: (typeof KEY_BINDINGS)[number]["value"];
+  sort: (typeof KEY_SORTS)[number]["value"];
+};
+
+export function parseKeyFilter(sp: Params): KeyFilter {
+  return {
+    q: textParam(sp, "kq"),
+    status: pick(sp, "kstatus", values(KEY_STATUSES)),
+    bound: pick(sp, "kbound", values(KEY_BINDINGS)),
+    sort: pick(sp, "ksort", values(KEY_SORTS)),
+  };
+}
+
+export function isKeyFiltered(f: KeyFilter): boolean {
+  return Boolean(f.q || f.status || f.bound);
+}
+
+type KeyRow = {
+  id: string;
+  last4: string;
+  status: string;
+  createdAt: Date;
+  installation: { installationId: string; appVersion: string; lastSeenAt: Date } | null;
+};
+
+/** Licence keys matching the filter. Unbound keys have never been seen, so they go last in either "seen" order. */
+export function filterKeys<T extends KeyRow>(rows: readonly T[], f: KeyFilter, now: Date = new Date()): T[] {
+  const ws = words(f.q.toLowerCase());
+  const quietBefore = now.getTime() - KEY_QUIET_DAYS * 86_400_000;
+  const out = rows.filter((k) => {
+    if (f.status && k.status !== f.status) return false;
+    const inst = k.installation;
+    if (f.bound === "bound" && !inst) return false;
+    if (f.bound === "unbound" && inst) return false;
+    if (f.bound === "quiet" && !(inst && inst.lastSeenAt.getTime() < quietBefore)) return false;
+    const hay = `${k.id} ${k.last4} ${inst?.installationId ?? ""} ${inst?.appVersion ?? ""}`.toLowerCase();
+    return ws.every((w) => hay.includes(w));
+  });
+  const created = (a: T, b: T) => b.createdAt.getTime() - a.createdAt.getTime();
+  const seen = (dir: 1 | -1) => (a: T, b: T) => {
+    const x = a.installation?.lastSeenAt.getTime();
+    const y = b.installation?.lastSeenAt.getTime();
+    if (x === undefined || y === undefined) return x === y ? created(a, b) : x === undefined ? 1 : -1;
+    return x === y ? created(a, b) : dir * (y - x);
+  };
+  switch (f.sort) {
+    case "newest":
+      return out.sort(created);
+    case "oldest":
+      return out.sort((a, b) => -created(a, b));
+    case "seen":
+      return out.sort(seen(1));
+    case "seen_oldest":
+      return out.sort(seen(-1));
+  }
+}
+
+// ------------------------------------------------------------------------------------------------ firm page: notifications
+// Parameters start with "n".
+
+export const NOTE_PARAMS = ["nq", "nsev", "nstate", "nsort"] as const;
+
+export const NOTE_SEVERITIES = [
+  { value: "", label: "Any severity" },
+  { value: "info", label: "Info" },
+  { value: "warning", label: "Warning" },
+  { value: "critical", label: "Critical" },
+] as const satisfies readonly Option<string>[];
+
+export const NOTE_STATES = [
+  { value: "", label: "Showing or expired" },
+  { value: "current", label: "Still showing" },
+  { value: "expired", label: "Expired" },
+] as const satisfies readonly Option<string>[];
+
+export const NOTE_SORTS = [
+  { value: "newest", label: "Newest first" },
+  { value: "oldest", label: "Oldest first" },
+  { value: "severity", label: "Most severe first" },
+] as const satisfies readonly Option<string>[];
+
+export type NoteFilter = {
+  q: string;
+  severity: (typeof NOTE_SEVERITIES)[number]["value"];
+  state: (typeof NOTE_STATES)[number]["value"];
+  sort: (typeof NOTE_SORTS)[number]["value"];
+};
+
+export function parseNoteFilter(sp: Params): NoteFilter {
+  return {
+    q: textParam(sp, "nq"),
+    severity: pick(sp, "nsev", values(NOTE_SEVERITIES)),
+    state: pick(sp, "nstate", values(NOTE_STATES)),
+    sort: pick(sp, "nsort", values(NOTE_SORTS)),
+  };
+}
+
+export function isNoteFiltered(f: NoteFilter): boolean {
+  return Boolean(f.q || f.severity || f.state);
+}
+
+/** A notification without an expiry keeps showing. */
+export function noteWhere(f: NoteFilter, now: Date): Prisma.NotificationWhereInput {
+  const and: Prisma.NotificationWhereInput[] = [];
+  for (const w of words(f.q)) {
+    and.push({ OR: [{ title: { contains: w, mode: "insensitive" } }, { body: { contains: w, mode: "insensitive" } }] });
+  }
+  if (f.severity) and.push({ severity: f.severity });
+  if (f.state === "current") and.push({ OR: [{ expiresAt: null }, { expiresAt: { gt: now } }] });
+  else if (f.state === "expired") and.push({ expiresAt: { lte: now } });
+  return and.length ? { AND: and } : {};
+}
+
+/** Severity sorts by the enum's order (info, warning, critical), so descending puts critical first. */
+export function noteOrderBy(f: NoteFilter): Prisma.NotificationOrderByWithRelationInput[] {
+  if (f.sort === "oldest") return [{ createdAt: "asc" }, { id: "asc" }];
+  if (f.sort === "severity") return [{ severity: "desc" }, { createdAt: "desc" }];
+  return [{ createdAt: "desc" }, { id: "asc" }];
 }
 
 /** Today's date in India, for the renewal filters. */
