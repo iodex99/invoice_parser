@@ -217,6 +217,10 @@ model Payment {
   failureCode       String?
   createdById       String?
   createdAt         DateTime       @default(now())
+  /// When the checkout callback was verified (null on orders from before this was recorded).
+  authorizedAt      DateTime?
+  /// When the latest failed attempt was reported (null on orders from before this was recorded).
+  failedAt          DateTime?
   capturedAt        DateTime?
   invoice           Invoice?
 

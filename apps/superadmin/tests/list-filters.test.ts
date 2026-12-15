@@ -11,6 +11,9 @@ import {
   filterAttention,
   filterInvoiceLines,
   filterKeys,
+  filterTimeline,
+  isTimelineFiltered,
+  orderTimeline,
   filterReleases,
   firmOrderBy,
   firmWhere,
@@ -29,6 +32,7 @@ import {
   parseEventFilter,
   parseFirmFilter,
   parseHistoryFilter,
+  parseTimelineFilter,
   parseInvoiceFilter,
   parseKeyFilter,
   parseLineFilter,
@@ -373,5 +377,44 @@ describe("pay page: the firm's payments", () => {
       to: "",
       sort: "newest",
     });
+  });
+});
+
+describe("pay page order timeline", () => {
+  const at = (iso: string) => new Date(iso);
+  const order = {
+    status: "captured" as const,
+    createdAt: at("2026-12-01T05:00:00Z"),
+    authorizedAt: null,
+    failedAt: at("2026-12-01T05:10:00Z"),
+    capturedAt: at("2026-12-01T05:20:00Z"),
+    invoice: { number: "OM/2026-27/0007", createdAt: at("2026-12-01T05:21:00Z") },
+  };
+
+  it("lists only what happened, with no made-up times", () => {
+    const events = orderTimeline(order);
+    expect(events.map((e) => e.kind)).toEqual(["created", "failed", "captured", "invoice"]);
+    expect(events.find((e) => e.kind === "invoice")?.detail).toBe("OM/2026-27/0007");
+    const open = orderTimeline({ ...order, status: "created", failedAt: null, capturedAt: null, invoice: null });
+    expect(open.map((e) => e.kind)).toEqual(["created"]);
+    // An order from before the times were recorded still shows its step, without a time.
+    const old = orderTimeline({ ...order, status: "authorized", failedAt: null, capturedAt: null, invoice: null });
+    expect(old.map((e) => [e.kind, e.at])).toEqual([["created", order.createdAt], ["authorized", null]]);
+  });
+
+  it("filters, sorts, and keeps an event without a time next to the one before it", () => {
+    const events = orderTimeline({ ...order, failedAt: null, status: "captured" });
+    const withGap = [...events.slice(0, 1), { kind: "failed" as const, at: null, label: "x" }, ...events.slice(1)];
+    expect(filterTimeline(withGap, parseTimelineFilter({})).map((e) => e.kind)).toEqual(["created", "failed", "captured", "invoice"]);
+    expect(filterTimeline(withGap, parseTimelineFilter({ tsort: "newest" })).map((e) => e.kind)).toEqual(["invoice", "captured", "failed", "created"]);
+    expect(filterTimeline(withGap, parseTimelineFilter({ tshow: "payment" })).map((e) => e.kind)).toEqual(["created", "failed", "captured"]);
+    expect(filterTimeline(withGap, parseTimelineFilter({ tshow: "problems" })).map((e) => e.kind)).toEqual(["failed"]);
+    expect(filterTimeline(withGap, parseTimelineFilter({ tshow: "invoice" })).map((e) => e.kind)).toEqual(["invoice"]);
+  });
+
+  it("ignores unknown values", () => {
+    const f = parseTimelineFilter({ tshow: "everything", tsort: "sideways" });
+    expect(f).toEqual({ show: "", sort: "oldest" });
+    expect(isTimelineFiltered(f)).toBe(false);
   });
 });

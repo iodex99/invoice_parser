@@ -51,10 +51,10 @@ class PrismaWebhookTx implements WebhookTx {
     return r.count === 1;
   }
 
-  async markPaymentFailed(paymentId: string, razorpayPaymentId: string, failureCode: string | null): Promise<void> {
+  async markPaymentFailed(paymentId: string, razorpayPaymentId: string, failureCode: string | null, at: Date): Promise<void> {
     await this.tx.payment.updateMany({
       where: { id: paymentId, status: { not: "captured" } },
-      data: { status: "failed", razorpayPaymentId, failureCode: failureCode?.slice(0, 100) ?? null },
+      data: { status: "failed", razorpayPaymentId, failureCode: failureCode?.slice(0, 100) ?? null, failedAt: at },
     });
   }
 

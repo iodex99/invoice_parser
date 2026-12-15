@@ -180,6 +180,12 @@ All notable changes. Versions follow semantic versioning. Dates are IST.
   app and shown once with *Copy all*. Each person created is audited.
 - **Companies are chosen from a dropdown** with a find box, *Choose all* and removable chips, in New user and Edit
   user.
+- **Pay page order timeline with filters and sorting:** the checkout page shows what has happened to the order
+  (created, completed in Razorpay checkout, latest failed attempt, payment received, tax invoice issued) with a
+  *Show* filter (everything, payment steps, failed attempts, tax invoice) and oldest or newest first. Two new
+  payment columns, `authorizedAt` and `failedAt` (migration `20261215000000_payment_event_times`), record the
+  checkout callback and the latest failure; orders from before them show the step with "time not recorded"
+  rather than an invented time. No failure codes or Razorpay ids are shown.
 - **Pay page payment history with filters and sorting:** the checkout page lists the firm's payments (date,
   purpose, status, amount and invoice number only; this order is marked) with an invoice-number search, status
   and purpose filters and newest, oldest or amount order. Because a checkout link is a bearer link, it never

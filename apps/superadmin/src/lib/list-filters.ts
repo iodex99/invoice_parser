@@ -380,6 +380,77 @@ export function historyWhere(firmId: string, f: PaymentFilter): Prisma.PaymentWh
   return { AND: and };
 }
 
+// ------------------------------------------------------------------------------------------------ pay page: order timeline
+// What happened to the one order the link is for. Times are the ones stored; an event whose time was not recorded
+// (orders from before authorizedAt and failedAt existed) has none and is never given a made-up one. Parameters
+// start with "t".
+
+export const TIMELINE_PARAMS = ["tshow", "tsort"] as const;
+
+export type TimelineKind = "created" | "authorized" | "failed" | "captured" | "invoice";
+export type TimelineEvent = { kind: TimelineKind; at: Date | null; label: string; detail?: string };
+
+export const TIMELINE_SHOWS = [
+  { value: "", label: "Everything" },
+  { value: "payment", label: "Payment steps" },
+  { value: "problems", label: "Failed attempts" },
+  { value: "invoice", label: "Tax invoice" },
+] as const satisfies readonly Option<string>[];
+
+export const TIMELINE_SORTS = [
+  { value: "oldest", label: "Oldest first" },
+  { value: "newest", label: "Newest first" },
+] as const satisfies readonly Option<string>[];
+
+export type TimelineFilter = { show: (typeof TIMELINE_SHOWS)[number]["value"]; sort: (typeof TIMELINE_SORTS)[number]["value"] };
+
+export function parseTimelineFilter(sp: Params): TimelineFilter {
+  return { show: pick(sp, "tshow", values(TIMELINE_SHOWS)), sort: pick(sp, "tsort", values(TIMELINE_SORTS)) };
+}
+
+export function isTimelineFiltered(f: TimelineFilter): boolean {
+  return Boolean(f.show);
+}
+
+type OrderRow = {
+  status: "created" | "authorized" | "captured" | "failed";
+  createdAt: Date;
+  authorizedAt: Date | null;
+  failedAt: Date | null;
+  capturedAt: Date | null;
+  invoice: { number: string; createdAt: Date } | null;
+};
+
+/** The order's events in the order they happen. A status reached without a stored time still appears, without one. */
+export function orderTimeline(o: OrderRow): TimelineEvent[] {
+  const out: TimelineEvent[] = [{ kind: "created", at: o.createdAt, label: "Order created" }];
+  if (o.authorizedAt || o.status === "authorized") {
+    out.push({ kind: "authorized", at: o.authorizedAt, label: "Payment completed in Razorpay checkout", detail: "awaiting confirmation from Razorpay" });
+  }
+  if (o.failedAt || o.status === "failed") out.push({ kind: "failed", at: o.failedAt, label: "Payment attempt failed", detail: "latest failed attempt" });
+  if (o.capturedAt || o.status === "captured") out.push({ kind: "captured", at: o.capturedAt, label: "Payment received" });
+  if (o.invoice) out.push({ kind: "invoice", at: o.invoice.createdAt, label: "Tax invoice issued", detail: o.invoice.number });
+  return out;
+}
+
+/**
+ * Filters and orders the events. Each event sorts by its own time; one without a stored time sorts just after the
+ * event before it, so the order stays right without inventing a time.
+ */
+export function filterTimeline(events: readonly TimelineEvent[], f: TimelineFilter): TimelineEvent[] {
+  let last = 0;
+  const keyed = events.map((e, i) => {
+    if (e.at) last = e.at.getTime();
+    return { e, t: e.at ? e.at.getTime() : last, i };
+  });
+  const keep = keyed.filter(({ e }) =>
+    f.show === "payment" ? e.kind !== "invoice" : f.show === "problems" ? e.kind === "failed" : f.show === "invoice" ? e.kind === "invoice" : true,
+  );
+  keep.sort((a, b) => a.t - b.t || a.i - b.i);
+  if (f.sort === "newest") keep.reverse();
+  return keep.map((k) => k.e);
+}
+
 // ------------------------------------------------------------------------------------------------ webhook events
 // These share the payments page, so their parameters start with "e" to keep the two forms apart.
 

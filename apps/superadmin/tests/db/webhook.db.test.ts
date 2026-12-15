@@ -67,11 +67,12 @@ describe.skipIf(!url)("Razorpay webhook with PostgreSQL", () => {
     return { firmId: firm.id, amount: breakdown.totalPaise };
   }
 
-  function deliver(eventId: string, order: string, payment: string, amount: number) {
+  function deliver(eventId: string, order: string, payment: string, amount: number, event = "payment.captured") {
+    const status = event === "payment.failed" ? "failed" : "captured";
     const raw = new TextEncoder().encode(
       JSON.stringify({
-        event: "payment.captured",
-        payload: { payment: { entity: { id: payment, order_id: order, amount, currency: "INR", status: "captured" } } },
+        event,
+        payload: { payment: { entity: { id: payment, order_id: order, amount, currency: "INR", status } } },
       }),
     );
     return handleRazorpayWebhook(
@@ -102,6 +103,17 @@ describe.skipIf(!url)("Razorpay webhook with PostgreSQL", () => {
     expect(await db.invoice.count()).toBe(1);
     const again = await db.subscription.findUniqueOrThrow({ where: { firmId } });
     expect(again.currentPeriodEnd.toISOString().slice(0, 10)).toBe("2027-01-01");
+  });
+
+  it("records when a payment was captured and when an attempt failed, for the pay page timeline", async () => {
+    const { amount } = await seed(["order_DB0030"]);
+    expect((await deliver("evt_db_30", "order_DB0030", "pay_DB0030", amount, "payment.failed")).body.outcome).toBe("failed");
+    const failed = await db.payment.findFirstOrThrow();
+    expect(failed).toMatchObject({ status: "failed", failedAt: NOW, capturedAt: null });
+    expect((await deliver("evt_db_31", "order_DB0030", "pay_DB0031", amount)).body.outcome).toBe("captured");
+    const paid = await db.payment.findFirstOrThrow();
+    // the failed attempt keeps its time once a later attempt succeeds
+    expect(paid).toMatchObject({ status: "captured", failedAt: NOW, capturedAt: NOW });
   });
 
   it("rejects an amount that does not match the order", async () => {

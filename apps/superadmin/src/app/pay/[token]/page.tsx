@@ -14,14 +14,21 @@ import {
   LINE_SORTS,
   PAYMENT_PURPOSES,
   PAYMENT_STATUSES,
+  TIMELINE_PARAMS,
+  TIMELINE_SHOWS,
+  TIMELINE_SORTS,
   filterInvoiceLines,
+  filterTimeline,
   historyWhere,
   hrefKeeping,
   isLineFiltered,
   isPaymentFiltered,
+  isTimelineFiltered,
+  orderTimeline,
   lineSubtotal,
   parseHistoryFilter,
   parseLineFilter,
+  parseTimelineFilter,
   paymentOrderBy,
   prefixed,
   type Params,
@@ -34,12 +41,14 @@ export const dynamic = "force-dynamic";
 
 const HISTORY_CAP = 50;
 const LINE_PARAMS = prefixed("l", LINE_KEYS);
+/** The page's three forms (lines, timeline, history) each keep the other two's settings. */
+const others = (own: readonly string[]) => [...LINE_PARAMS, ...TIMELINE_PARAMS, ...HISTORY_PARAMS].filter((k) => !own.includes(k));
 
 /** Public checkout page for one Razorpay order, reached via the unguessable link created by an admin. */
 export default async function PayPage({ params, searchParams }: { params: Promise<{ token: string }>; searchParams: Promise<Params> }) {
   const { token } = await params;
   if (!/^[A-Za-z0-9_-]{43}$/.test(token)) notFound();
-  const payment = await prisma.payment.findUnique({ where: { payTokenHash: sha256Hex(token) }, include: { firm: true } });
+  const payment = await prisma.payment.findUnique({ where: { payTokenHash: sha256Hex(token) }, include: { firm: true, invoice: { select: { number: true, createdAt: true } } } });
   if (!payment) notFound();
   const nonce = (await headers()).get("x-nonce") ?? undefined;
   const rzp = loadRazorpayConfig();
@@ -53,6 +62,9 @@ export default async function PayPage({ params, searchParams }: { params: Promis
   const shown = filterInvoiceLines(b.lines, lf);
   const many = b.lines.length > 1;
   const page = `/pay/${token}`;
+  const tf = parseTimelineFilter(sp);
+  const events = orderTimeline(payment);
+  const shownEvents = filterTimeline(events, tf);
   // The firm's payments: date, purpose, amount, status and invoice number only (this page is reached by a link).
   const hf = parseHistoryFilter(sp);
   const historyFiltered = isPaymentFiltered(hf);
@@ -80,10 +92,10 @@ export default async function PayPage({ params, searchParams }: { params: Promis
               <Search name="lq" value={lf.q} label="Find a line" />
               <Choice name="lkind" label="Lines" value={lf.kind} options={LINE_KINDS} />
               <Choice name="lsort" label="Sort" value={lf.sort} options={LINE_SORTS} />
-              <Keep sp={sp} keys={HISTORY_PARAMS} />
+              <Keep sp={sp} keys={others(LINE_PARAMS)} />
               <Apply />
             </form>
-            <Shown shown={shown.length} total={b.lines.length} filtered={filtered} clearHref={`${hrefKeeping(page, sp, HISTORY_PARAMS)}#lines`} />
+            <Shown shown={shown.length} total={b.lines.length} filtered={filtered} clearHref={`${hrefKeeping(page, sp, others(LINE_PARAMS))}#lines`} />
           </div>
         ) : null}
         <div className="table-wrap compact">
@@ -158,6 +170,40 @@ export default async function PayPage({ params, searchParams }: { params: Promis
           />
         )}
       </div>
+      <h2 id="timeline">This order</h2>
+      {events.length > 1 ? (
+        <>
+          <form className="row list-tools" method="get" action={`${page}#timeline`}>
+            <Choice name="tshow" label="Show" value={tf.show} options={TIMELINE_SHOWS} />
+            <Choice name="tsort" label="Sort" value={tf.sort} options={TIMELINE_SORTS} />
+            <Keep sp={sp} keys={others(TIMELINE_PARAMS)} />
+            <Apply />
+          </form>
+          <Shown shown={shownEvents.length} total={events.length} filtered={isTimelineFiltered(tf)} clearHref={`${hrefKeeping(page, sp, others(TIMELINE_PARAMS))}#timeline`} />
+        </>
+      ) : null}
+      <div className="table-wrap compact">
+        <table>
+          <tbody>
+            {shownEvents.length === 0 ? (
+              <tr>
+                <td colSpan={2} className="empty">
+                  Nothing of this kind has happened to this order.
+                </td>
+              </tr>
+            ) : null}
+            {shownEvents.map((e) => (
+              <tr key={e.kind}>
+                <td className="nowrap">{e.at ? ist(e.at) : <span className="muted">time not recorded</span>}</td>
+                <td>
+                  {e.kind === "failed" ? <span className="badge bad">failed</span> : null} {e.label}
+                  {e.detail ? <div className="muted">{e.detail}</div> : null}
+                </td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      </div>
       <h2 id="history">Payments by this firm</h2>
       {historyTotal > 1 ? (
         <>
@@ -166,10 +212,10 @@ export default async function PayPage({ params, searchParams }: { params: Promis
             <Choice name="hstatus" label="Status" value={hf.status} options={PAYMENT_STATUSES} />
             <Choice name="hpurpose" label="Purpose" value={hf.purpose} options={PAYMENT_PURPOSES} />
             <Choice name="hsort" label="Sort" value={hf.sort} options={HISTORY_SORTS} />
-            <Keep sp={sp} keys={LINE_PARAMS} />
+            <Keep sp={sp} keys={others(HISTORY_PARAMS)} />
             <Apply />
           </form>
-          <Shown shown={history.length} total={historyTotal} cap={HISTORY_CAP} filtered={historyFiltered} clearHref={`${hrefKeeping(page, sp, LINE_PARAMS)}#history`} />
+          <Shown shown={history.length} total={historyTotal} cap={HISTORY_CAP} filtered={historyFiltered} clearHref={`${hrefKeeping(page, sp, others(HISTORY_PARAMS))}#history`} />
         </>
       ) : null}
       <div className="table-wrap compact">

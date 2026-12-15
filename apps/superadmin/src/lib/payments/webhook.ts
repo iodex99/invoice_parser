@@ -31,8 +31,8 @@ export interface WebhookTx {
   findPaymentByOrderId(orderId: string): Promise<PaymentRecord | null>;
   /** Transitions the payment to captured. Returns false if it was already captured (no-op). */
   markPaymentCaptured(paymentId: string, razorpayPaymentId: string, at: Date): Promise<boolean>;
-  /** Marks the payment failed unless it is already captured. */
-  markPaymentFailed(paymentId: string, razorpayPaymentId: string, failureCode: string | null): Promise<void>;
+  /** Marks the payment failed unless it is already captured, recording when the failure was reported. */
+  markPaymentFailed(paymentId: string, razorpayPaymentId: string, failureCode: string | null, at: Date): Promise<void>;
   /** Applies the purchase to the subscription and issues the invoice. */
   fulfil(paymentId: string, at: Date): Promise<void>;
 }
@@ -148,7 +148,7 @@ async function processEvent(evt: z.infer<typeof webhookSchema>, tx: WebhookTx, n
       const rec = await tx.findPaymentByOrderId(payment.order_id);
       if (!rec) return "unknown_order";
       if (rec.status === "captured") return "already_captured";
-      await tx.markPaymentFailed(rec.id, payment.id, payment.error_code ?? null);
+      await tx.markPaymentFailed(rec.id, payment.id, payment.error_code ?? null, now);
       return "failed";
     }
     default:

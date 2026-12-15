@@ -36,7 +36,7 @@ export async function POST(req: Request): Promise<Response> {
   if (!valid) return apiError(400, "invalid_signature");
   await prisma.payment.updateMany({
     where: { id: payment.id, status: { in: ["created", "failed"] } },
-    data: { status: "authorized", razorpayPaymentId: b.razorpay_payment_id },
+    data: { status: "authorized", razorpayPaymentId: b.razorpay_payment_id, authorizedAt: new Date() },
   });
   return json({ status: "verified" });
 }
