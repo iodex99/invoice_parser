@@ -180,6 +180,10 @@ All notable changes. Versions follow semantic versioning. Dates are IST.
   app and shown once with *Copy all*. Each person created is audited.
 - **Companies are chosen from a dropdown** with a find box, *Choose all* and removable chips, in New user and Edit
   user.
+- **Invoice line filters and sorting (control plane):** on a tax invoice's page — search by description or SAC,
+  charges or credits, SAC (when there is more than one) and sorting by total or description. Lines keep their
+  invoice numbers (new *#* column); a *Lines shown* row totals the visible lines under the unchanged invoice
+  total; printing always gives the complete invoice in its original order, without the filter bar.
 - **Dashboard filters and sorting (control plane):** *Needs attention* — search, severity (urgent, check,
   upcoming), reason with counts (term ended, suspended, payment overdue, renewal due, installation not seen) and
   sorting by urgency, earliest date or firm; *Notifications to all firms* — search, severity, still showing or

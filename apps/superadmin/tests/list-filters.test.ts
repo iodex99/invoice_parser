@@ -1,5 +1,6 @@
 /** Filters and sort orders of the admin lists: only listed values get through, and each turns into the right query. */
 import { describe, expect, it } from "vitest";
+import { computeGstInvoice } from "@invoice-parser/billing-engine";
 import type { AttentionItem, AttentionKind } from "@/lib/attention";
 import {
   attentionCounts,
@@ -8,6 +9,7 @@ import {
   dateParam,
   eventWhere,
   filterAttention,
+  filterInvoiceLines,
   filterKeys,
   filterReleases,
   firmOrderBy,
@@ -17,6 +19,8 @@ import {
   invoiceWhere,
   isFirmFiltered,
   isKeyFiltered,
+  isLineFiltered,
+  lineSubtotal,
   istDayRange,
   istToday,
   parseAttentionFilter,
@@ -25,6 +29,7 @@ import {
   parseFirmFilter,
   parseInvoiceFilter,
   parseKeyFilter,
+  parseLineFilter,
   parseNoteFilter,
   parsePaymentFilter,
   parsePlanFilter,
@@ -290,5 +295,46 @@ describe("dashboard: needs attention", () => {
 
   it("counts each reason for the option labels", () => {
     expect(attentionCounts(items)).toEqual({ "": 4, ended: 1, suspended: 1, quiet: 1, renewal: 1 });
+  });
+});
+
+describe("invoice line items", () => {
+  const b = computeGstInvoice(
+    [
+      { description: "Professional plan, 3 seats", taxablePaise: 300_000 },
+      { description: "Base fee", taxablePaise: 80_000, sac: "998399" },
+      { description: "Credit: unused days", taxablePaise: -30_000 },
+    ],
+    { supplierStateCode: "27", customerStateCode: "27" },
+  );
+  const sacs = [...new Set(b.lines.map((l) => l.sac))];
+  const run = (sp: Record<string, string>) => filterInvoiceLines(b.lines, parseLineFilter(sp, sacs)).map((r) => r.n);
+
+  it("keeps the invoice order and line numbers by default", () => {
+    expect(run({})).toEqual([1, 2, 3]);
+    expect(isLineFiltered(parseLineFilter({ lsort: "total" }, sacs))).toBe(false);
+  });
+
+  it("filters charges, credits, SAC and text", () => {
+    expect(run({ lkind: "credit" })).toEqual([3]);
+    expect(run({ lkind: "charge" })).toEqual([1, 2]);
+    expect(run({ lsac: "998399" })).toEqual([2]);
+    expect(parseLineFilter({ lsac: "000000" }, sacs).sac).toBe("");
+    expect(run({ lq: "SEATS" })).toEqual([1]);
+    expect(run({ lq: "nothing" })).toEqual([]);
+  });
+
+  it("sorts by total or description", () => {
+    expect(run({ lsort: "total_desc" })).toEqual([1, 2, 3]);
+    expect(run({ lsort: "total" })).toEqual([3, 2, 1]);
+    expect(run({ lsort: "description" })).toEqual([2, 3, 1]);
+  });
+
+  it("subtotals the lines shown in integer paise, matching the invoice when all are shown", () => {
+    const all = lineSubtotal(b.lines);
+    expect(all).toEqual({ taxablePaise: b.taxablePaise, cgstPaise: b.cgstPaise, sgstPaise: b.sgstPaise, igstPaise: b.igstPaise, totalPaise: b.totalPaise });
+    const charges = lineSubtotal(filterInvoiceLines(b.lines, parseLineFilter({ lkind: "charge" }, sacs)).map((r) => r.line));
+    expect(charges.taxablePaise).toBe(380_000);
+    expect(Number.isInteger(charges.cgstPaise)).toBe(true);
   });
 });

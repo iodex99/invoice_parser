@@ -5,7 +5,7 @@
  * hand-edited URL can never reach an unexpected column.
  */
 import type { Prisma } from "@prisma/client";
-import { addDays, istDateStart, isIstDate, toIstDate, type IstDate } from "@invoice-parser/billing-engine";
+import { addDays, istDateStart, isIstDate, sumPaise, toIstDate, type InvoiceLine, type IstDate, type Paise } from "@invoice-parser/billing-engine";
 import type { AttentionItem } from "@/lib/attention";
 import { istToDbDate } from "@/lib/ist";
 
@@ -790,6 +790,71 @@ export function filterAttention(items: readonly AttentionItem[], f: AttentionFil
   if (f.sort === "date") out.sort((a, b) => a.date.localeCompare(b.date));
   else if (f.sort === "firm") out.sort((a, b) => a.firmName.localeCompare(b.firmName));
   return out;
+}
+
+// ------------------------------------------------------------------------------------------------ invoice page: line items
+// An issued invoice never changes; these only choose which of its lines to show and in what order. Parameters start
+// with "l".
+
+export const LINE_PARAMS = ["lq", "lkind", "lsac", "lsort"] as const;
+
+export const LINE_KINDS = [
+  { value: "", label: "All lines" },
+  { value: "charge", label: "Charges" },
+  { value: "credit", label: "Credits and adjustments" },
+] as const satisfies readonly Option<string>[];
+
+export const LINE_SORTS = [
+  { value: "invoice", label: "As on the invoice" },
+  { value: "total_desc", label: "Largest total first" },
+  { value: "total", label: "Smallest total first" },
+  { value: "description", label: "Description, A to Z" },
+] as const satisfies readonly Option<string>[];
+
+export type LineFilter = {
+  q: string;
+  kind: (typeof LINE_KINDS)[number]["value"];
+  sac: string;
+  sort: (typeof LINE_SORTS)[number]["value"];
+};
+
+/** `sacs` are the SAC codes on this invoice. */
+export function parseLineFilter(sp: Params, sacs: readonly string[]): LineFilter {
+  const sac = param(sp, "lsac");
+  return {
+    q: textParam(sp, "lq"),
+    kind: pick(sp, "lkind", values(LINE_KINDS)),
+    sac: sacs.includes(sac) ? sac : "",
+    sort: pick(sp, "lsort", values(LINE_SORTS)),
+  };
+}
+
+export function isLineFiltered(f: LineFilter): boolean {
+  return Boolean(f.q || f.kind || f.sac);
+}
+
+/** The lines to show, each with its line number on the invoice (from 1). Credits have a negative taxable value. */
+export function filterInvoiceLines(lines: readonly InvoiceLine[], f: LineFilter): { line: InvoiceLine; n: number }[] {
+  const ws = words(f.q.toLowerCase());
+  const out = lines
+    .map((line, i) => ({ line, n: i + 1 }))
+    .filter(({ line }) => {
+      if (f.kind === "charge" && line.taxablePaise < 0) return false;
+      if (f.kind === "credit" && line.taxablePaise >= 0) return false;
+      if (f.sac && line.sac !== f.sac) return false;
+      const hay = `${line.description} ${line.sac}`.toLowerCase();
+      return ws.every((w) => hay.includes(w));
+    });
+  if (f.sort === "total_desc") out.sort((a, b) => b.line.totalPaise - a.line.totalPaise || a.n - b.n);
+  else if (f.sort === "total") out.sort((a, b) => a.line.totalPaise - b.line.totalPaise || a.n - b.n);
+  else if (f.sort === "description") out.sort((a, b) => a.line.description.localeCompare(b.line.description) || a.n - b.n);
+  return out;
+}
+
+/** Column totals of the lines shown, in integer paise. */
+export function lineSubtotal(lines: readonly InvoiceLine[]): Record<"taxablePaise" | "cgstPaise" | "sgstPaise" | "igstPaise" | "totalPaise", Paise> {
+  const col = (k: keyof InvoiceLine) => sumPaise(lines.map((l) => l[k] as Paise), k);
+  return { taxablePaise: col("taxablePaise"), cgstPaise: col("cgstPaise"), sgstPaise: col("sgstPaise"), igstPaise: col("igstPaise"), totalPaise: col("totalPaise") };
 }
 
 /** Today's date in India, for the renewal filters. */

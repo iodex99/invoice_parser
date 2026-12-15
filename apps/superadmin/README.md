@@ -109,7 +109,9 @@ Every admin list has a filter form above it. The forms are plain GET forms, so a
 ordinary address that can be bookmarked or sent to another operator. The line under each form says how many
 rows are shown out of the whole list; *Clear filters* resets the form. On a firm's page each table has its own
 form (parameters prefixed `k`, `p`, `i` and `n`); applying one keeps the others and the seat or plan quote,
-and the page returns to that table. A table's form appears once it has more than one row.
+and the page returns to that table. A table's form appears once it has more than one row. On an invoice's page the
+filters only change what is shown: each line keeps its number, a *Lines shown* row adds up the visible lines in
+integer paise under the invoice total, and printing always gives the whole invoice in its own order.
 
 | List | Filters | Sort |
 |---|---|---|
@@ -122,6 +124,7 @@ and the page returns to that table. A table's form appears once it has more than
 | Audit log | search (action, target, admin email); admin or system; action; from/to | time |
 | Dashboard: needs attention | search (firm, text); urgent, check or upcoming; reason (term ended, suspended, payment overdue, renewal due, installation not seen; each with its count) | most urgent, earliest date (term end or last seen), firm |
 | Dashboard: notifications to all firms | search (title, message); severity; still showing or expired | created, most severe first |
+| Invoice page: line items | search (description, SAC); charges or credits; SAC (when the invoice has more than one) | as on the invoice, total, description |
 | Firm page: licence keys | search (licence id, last 4, installation id, app version); active or revoked; bound, not bound, or bound but not seen for 30 days | created, last seen |
 | Firm page: payments | as Payments, for this firm | created, amount |
 | Firm page: invoices | as Invoices, for this firm | number, total |
