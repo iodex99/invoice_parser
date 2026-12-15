@@ -1,10 +1,13 @@
 /** Filters and sort orders of the admin lists: only listed values get through, and each turns into the right query. */
 import { describe, expect, it } from "vitest";
+import type { AttentionItem, AttentionKind } from "@/lib/attention";
 import {
+  attentionCounts,
   auditOrderBy,
   auditWhere,
   dateParam,
   eventWhere,
+  filterAttention,
   filterKeys,
   filterReleases,
   firmOrderBy,
@@ -16,6 +19,7 @@ import {
   isKeyFiltered,
   istDayRange,
   istToday,
+  parseAttentionFilter,
   parseAuditFilter,
   parseEventFilter,
   parseFirmFilter,
@@ -249,5 +253,42 @@ describe("firm page tables", () => {
     expect(noteWhere(parseNoteFilter({ nstate: "expired" }), now)).toEqual({ AND: [{ expiresAt: { lte: now } }] });
     expect(noteOrderBy(parseNoteFilter({ nsort: "severity" }))).toEqual([{ severity: "desc" }, { createdAt: "desc" }]);
     expect(parseNoteFilter({ nsev: "urgent" }).severity).toBe("");
+  });
+});
+
+describe("dashboard: needs attention", () => {
+  const item = (firmName: string, severity: "critical" | "warning" | "info", kind: AttentionKind, date: string, text: string): AttentionItem => ({
+    firmId: firmName.toLowerCase(),
+    firmName,
+    severity,
+    kind,
+    date,
+    text,
+  });
+  // as attentionItems returns them: most urgent first, then firm
+  const items = [
+    item("Beta", "critical", "ended", "2026-12-07", "Term ended today (07-12-2026)."),
+    item("Gamma", "critical", "suspended", "2027-01-01", "Subscription suspended: the app is read-only."),
+    item("Alpha", "warning", "quiet", "2026-10-20", "Installation not seen for 48 days (version 0.1.0)."),
+    item("Alpha", "info", "renewal", "2026-12-15", "Renewal due in 8 days (15-12-2026)."),
+  ];
+  const run = (sp: Record<string, string>) => filterAttention(items, parseAttentionFilter(sp)).map((i) => `${i.firmName}:${i.kind}`);
+
+  it("filters by severity, reason and text", () => {
+    expect(run({})).toEqual(["Beta:ended", "Gamma:suspended", "Alpha:quiet", "Alpha:renewal"]);
+    expect(run({ asev: "critical" })).toEqual(["Beta:ended", "Gamma:suspended"]);
+    expect(run({ akind: "quiet" })).toEqual(["Alpha:quiet"]);
+    expect(run({ aq: "alpha renewal" })).toEqual(["Alpha:renewal"]);
+    expect(run({ akind: "overdue" })).toEqual([]);
+    expect(parseAttentionFilter({ akind: "deleted", asort: "x" })).toMatchObject({ kind: "", sort: "urgent" });
+  });
+
+  it("sorts by date or firm, keeping urgency as the tie-break", () => {
+    expect(run({ asort: "date" })).toEqual(["Alpha:quiet", "Beta:ended", "Alpha:renewal", "Gamma:suspended"]);
+    expect(run({ asort: "firm" })).toEqual(["Alpha:quiet", "Alpha:renewal", "Beta:ended", "Gamma:suspended"]);
+  });
+
+  it("counts each reason for the option labels", () => {
+    expect(attentionCounts(items)).toEqual({ "": 4, ended: 1, suspended: 1, quiet: 1, renewal: 1 });
   });
 });

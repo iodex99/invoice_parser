@@ -34,6 +34,14 @@ describe("dashboard attention list", () => {
     expect(items[2]!.text).toContain("5 days ago");
     expect(items[3]!.text).toContain("not seen for 48 days");
     expect(items[5]!.text).toBe("Renewal due in 8 days (15-12-2026).");
+    expect(items.map((i) => [i.kind, i.date])).toEqual([
+      ["ended", "2026-12-07"],
+      ["suspended", "2027-01-01"],
+      ["ended", "2026-12-02"],
+      ["quiet", "2026-10-20"],
+      ["overdue", "2026-12-30"],
+      ["renewal", "2026-12-15"],
+    ]);
   });
 
   it("is empty when everything is in order", () => {

@@ -120,6 +120,8 @@ and the page returns to that table. A table's form appears once it has more than
 | Plans | search (code, name); active or inactive | code, name, seat price, subscriptions |
 | Releases | search (version, notes); channel; status (live, superseded, rolled back) | released |
 | Audit log | search (action, target, admin email); admin or system; action; from/to | time |
+| Dashboard: needs attention | search (firm, text); urgent, check or upcoming; reason (term ended, suspended, payment overdue, renewal due, installation not seen; each with its count) | most urgent, earliest date (term end or last seen), firm |
+| Dashboard: notifications to all firms | search (title, message); severity; still showing or expired | created, most severe first |
 | Firm page: licence keys | search (licence id, last 4, installation id, app version); active or revoked; bound, not bound, or bound but not seen for 30 days | created, last seen |
 | Firm page: payments | as Payments, for this firm | created, amount |
 | Firm page: invoices | as Invoices, for this firm | number, total |
@@ -127,7 +129,7 @@ and the page returns to that table. A table's form appears once it has more than
 
 Dates are IST calendar days. Only listed values are accepted (`src/lib/list-filters.ts`); anything else in the
 address falls back to the default. Lists still load at most 200 firms or payments, 300 invoices, 100 releases,
-50 webhook events, 500 audit records and 50 rows per table on a firm's page; when a list reaches its limit the line under the form says so.
+50 webhook events, 500 audit records, 50 notifications on the dashboard and 50 rows per table on a firm's page; when a list reaches its limit the line under the form says so.
 
 ## Security
 

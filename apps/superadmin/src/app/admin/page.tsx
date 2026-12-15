@@ -5,7 +5,30 @@ import { prisma } from "@/lib/db";
 import { loadAttention, QUIET_AFTER_DAYS, RENEWAL_WINDOW_DAYS } from "@/lib/attention";
 import { ist } from "@/lib/format";
 import { severityTone } from "@/lib/labels";
+import {
+  ATTENTION_KINDS,
+  ATTENTION_PARAMS,
+  ATTENTION_SEVERITIES,
+  ATTENTION_SORTS,
+  NOTE_PARAMS,
+  NOTE_SEVERITIES,
+  NOTE_SORTS,
+  NOTE_STATES,
+  attentionCounts,
+  filterAttention,
+  hrefKeeping,
+  isAttentionFiltered,
+  isNoteFiltered,
+  noteOrderBy,
+  noteWhere,
+  parseAttentionFilter,
+  parseNoteFilter,
+  type Params,
+} from "@/lib/list-filters";
 import { createNotification } from "./actions";
+import { Apply, Choice, Keep, Search, Shown } from "./list-tools";
+
+const NOTE_CAP = 50;
 
 function Stat({ icon, label, children }: { icon: string; label: string; children: ReactNode }) {
   return (
@@ -32,16 +55,24 @@ function Stat({ icon, label, children }: { icon: string; label: string; children
   );
 }
 
-export default async function Dashboard() {
+export default async function Dashboard({ searchParams }: { searchParams: Promise<Params> }) {
   await requirePageAdmin("firms:read");
-  const [firms, activeSubs, installations, pendingPayments, notifications, attention] = await Promise.all([
+  const sp = await searchParams;
+  const now = new Date();
+  const af = parseAttentionFilter(sp);
+  const nf = parseNoteFilter(sp);
+  const [firms, activeSubs, installations, pendingPayments, notifications, noteTotal, attention] = await Promise.all([
     prisma.firm.count(),
     prisma.subscription.count({ where: { status: "active" } }),
     prisma.installation.count({ where: { licenseKeyId: { not: null } } }),
     prisma.payment.count({ where: { status: { in: ["created", "authorized"] } } }),
-    prisma.notification.findMany({ where: { firmId: null }, orderBy: { createdAt: "desc" }, take: 10 }),
-    loadAttention(prisma, new Date()),
+    prisma.notification.findMany({ where: { AND: [{ firmId: null }, noteWhere(nf, now)] }, orderBy: noteOrderBy(nf), take: NOTE_CAP }),
+    prisma.notification.count({ where: { firmId: null } }),
+    loadAttention(prisma, now),
   ]);
+  const shownAttention = filterAttention(attention, af);
+  const kindCounts = attentionCounts(attention);
+  const clear = (keep: readonly string[], anchor: string) => `${hrefKeeping("/admin", sp, keep)}#${anchor}`;
   return (
     <>
       <h1>Dashboard</h1>
@@ -59,7 +90,28 @@ export default async function Dashboard() {
           {pendingPayments}
         </Stat>
       </div>
-      <h2>Needs attention</h2>
+      <h2 id="attention">Needs attention</h2>
+      {attention.length > 1 ? (
+        <>
+          <form className="row list-tools" method="get" action="/admin#attention">
+            <Search name="aq" value={af.q} placeholder="Firm or text" />
+            <Choice name="asev" label="Severity" value={af.severity} options={ATTENTION_SEVERITIES} />
+            <Choice
+              name="akind"
+              label="Reason"
+              value={af.kind}
+              options={ATTENTION_KINDS.filter((k) => k.value === "" || k.value === af.kind || kindCounts[k.value]).map((k) => ({
+                value: k.value,
+                label: `${k.label} (${kindCounts[k.value] ?? 0})`,
+              }))}
+            />
+            <Choice name="asort" label="Sort" value={af.sort} options={ATTENTION_SORTS} />
+            <Keep sp={sp} keys={NOTE_PARAMS} />
+            <Apply />
+          </form>
+          <Shown shown={shownAttention.length} total={attention.length} filtered={isAttentionFiltered(af)} clearHref={clear(NOTE_PARAMS, "attention")} />
+        </>
+      ) : null}
       {attention.length === 0 ? (
         <div className="card muted">
           Nothing needs attention: no renewals due in the next {RENEWAL_WINDOW_DAYS} days, no overdue or suspended
@@ -69,7 +121,14 @@ export default async function Dashboard() {
         <div className="table-wrap compact">
         <table className="attention">
           <tbody>
-            {attention.map((a, i) => (
+            {shownAttention.length === 0 ? (
+              <tr>
+                <td colSpan={3} className="empty">
+                  Nothing that needs attention matches these filters.
+                </td>
+              </tr>
+            ) : null}
+            {shownAttention.map((a, i) => (
               <tr key={`${a.firmId}-${i}`}>
                 <td className="sev">
                   <span className={`badge ${a.severity === "critical" ? "bad" : a.severity === "warning" ? "warn" : ""}`}>
@@ -86,7 +145,7 @@ export default async function Dashboard() {
         </table>
         </div>
       )}
-      <h2>Notifications to all firms</h2>
+      <h2 id="notifications">Notifications to all firms</h2>
       <div className="card">
         <form action={createNotification} className="stack">
           <input type="hidden" name="firmId" value="" />
@@ -109,6 +168,19 @@ export default async function Dashboard() {
           <button type="submit">Post to all firms</button>
         </form>
       </div>
+      {noteTotal > 1 || isNoteFiltered(nf) ? (
+        <>
+          <form className="row list-tools" method="get" action="/admin#notifications" style={{ marginTop: 12 }}>
+            <Search name="nq" value={nf.q} placeholder="Title or message" />
+            <Choice name="nsev" label="Severity" value={nf.severity} options={NOTE_SEVERITIES} />
+            <Choice name="nstate" label="Showing" value={nf.state} options={NOTE_STATES} />
+            <Choice name="nsort" label="Sort" value={nf.sort} options={NOTE_SORTS} />
+            <Keep sp={sp} keys={ATTENTION_PARAMS} />
+            <Apply />
+          </form>
+          <Shown shown={notifications.length} total={noteTotal} cap={NOTE_CAP} filtered={isNoteFiltered(nf)} clearHref={clear(ATTENTION_PARAMS, "notifications")} />
+        </>
+      ) : null}
       <div className="table-wrap compact">
         <table>
           <thead>
@@ -116,13 +188,14 @@ export default async function Dashboard() {
               <th>When</th>
               <th>Severity</th>
               <th>Title</th>
+              <th>Shows until</th>
             </tr>
           </thead>
           <tbody>
             {notifications.length === 0 ? (
               <tr>
-                <td colSpan={3} className="empty">
-                  No notifications to all firms yet.
+                <td colSpan={4} className="empty">
+                  {noteTotal ? "No notification matches these filters." : "No notifications to all firms yet."}
                 </td>
               </tr>
             ) : null}
@@ -133,6 +206,17 @@ export default async function Dashboard() {
                   <span className={`badge ${severityTone(n.severity)}`}>{n.severity}</span>
                 </td>
                 <td>{n.title}</td>
+                <td className="nowrap">
+                  {n.expiresAt === null ? (
+                    <span className="muted">no end</span>
+                  ) : n.expiresAt <= now ? (
+                    <>
+                      {ist(n.expiresAt)} <span className="badge">expired</span>
+                    </>
+                  ) : (
+                    ist(n.expiresAt)
+                  )}
+                </td>
               </tr>
             ))}
           </tbody>

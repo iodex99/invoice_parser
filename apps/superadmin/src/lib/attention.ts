@@ -3,10 +3,15 @@ import type { PrismaClient } from "@prisma/client";
 import { dbDateToIst, istDateDisplay } from "./ist";
 
 /** What an operator should look at today: renewals due, lapsed or suspended firms, installations gone quiet. */
+export type AttentionKind = "suspended" | "ended" | "overdue" | "renewal" | "quiet";
+
 export interface AttentionItem {
   firmId: string;
   firmName: string;
   severity: "critical" | "warning" | "info";
+  kind: AttentionKind;
+  /** The date the item is about: the end of the paid term, or the day the installation was last seen. */
+  date: IstDate;
   text: string;
 }
 
@@ -41,27 +46,32 @@ export function attentionItems(subs: SubRow[], installs: InstallRow[], now: Date
     const left = daysBetween(today, end);
     const shown = istDateDisplay(end);
     if (s.status === "suspended") {
-      out.push({ firmId: s.firmId, firmName: s.firmName, severity: "critical", text: "Subscription suspended: the app is read-only." });
+      out.push({ firmId: s.firmId, firmName: s.firmName, severity: "critical", kind: "suspended", date: end, text: "Subscription suspended: the app is read-only." });
     } else if (left <= 0) {
       out.push({
         firmId: s.firmId,
         firmName: s.firmName,
         severity: "critical",
+        kind: "ended",
+        date: end,
         text: `Term ended ${left === 0 ? "today" : `${plural(-left, "day")} ago`} (${shown}); the app is in grace or read-only.`,
       });
     } else if (s.status === "past_due") {
-      out.push({ firmId: s.firmId, firmName: s.firmName, severity: "warning", text: `Payment overdue; term ends ${shown}.` });
+      out.push({ firmId: s.firmId, firmName: s.firmName, severity: "warning", kind: "overdue", date: end, text: `Payment overdue; term ends ${shown}.` });
     } else if (end <= addDays(today, RENEWAL_WINDOW_DAYS)) {
-      out.push({ firmId: s.firmId, firmName: s.firmName, severity: "info", text: `Renewal due in ${plural(left, "day")} (${shown}).` });
+      out.push({ firmId: s.firmId, firmName: s.firmName, severity: "info", kind: "renewal", date: end, text: `Renewal due in ${plural(left, "day")} (${shown}).` });
     }
   }
   for (const i of installs) {
-    const quiet = daysBetween(toIstDate(i.lastSeenAt), today);
+    const seen = toIstDate(i.lastSeenAt);
+    const quiet = daysBetween(seen, today);
     if (quiet >= QUIET_AFTER_DAYS) {
       out.push({
         firmId: i.firmId,
         firmName: i.firmName,
         severity: "warning",
+        kind: "quiet",
+        date: seen,
         text: `Installation not seen for ${plural(quiet, "day")} (version ${i.appVersion}). Licence refresh may be blocked.`,
       });
     }

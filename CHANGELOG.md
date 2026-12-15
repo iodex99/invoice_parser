@@ -180,6 +180,10 @@ All notable changes. Versions follow semantic versioning. Dates are IST.
   app and shown once with *Copy all*. Each person created is audited.
 - **Companies are chosen from a dropdown** with a find box, *Choose all* and removable chips, in New user and Edit
   user.
+- **Dashboard filters and sorting (control plane):** *Needs attention* — search, severity (urgent, check,
+  upcoming), reason with counts (term ended, suspended, payment overdue, renewal due, installation not seen) and
+  sorting by urgency, earliest date or firm; *Notifications to all firms* — search, severity, still showing or
+  expired, newest/oldest or most severe first, a new *Shows until* column, and up to 50 rows (was 10).
 - **Firm page table filters and sorting (control plane):** Licence keys (search by licence id, last 4,
   installation or version; active or revoked; bound, not bound, or bound but not seen for 30 days; sort by created
   or last seen, never-seen keys last), Payments (as the Payments list, plus an Invoice column), Invoices (year,

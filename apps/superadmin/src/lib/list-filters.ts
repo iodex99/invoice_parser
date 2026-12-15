@@ -6,6 +6,7 @@
  */
 import type { Prisma } from "@prisma/client";
 import { addDays, istDateStart, isIstDate, toIstDate, type IstDate } from "@invoice-parser/billing-engine";
+import type { AttentionItem } from "@/lib/attention";
 import { istToDbDate } from "@/lib/ist";
 
 /** What Next.js passes as `searchParams`. */
@@ -720,6 +721,75 @@ export function noteOrderBy(f: NoteFilter): Prisma.NotificationOrderByWithRelati
   if (f.sort === "oldest") return [{ createdAt: "asc" }, { id: "asc" }];
   if (f.sort === "severity") return [{ severity: "desc" }, { createdAt: "desc" }];
   return [{ createdAt: "desc" }, { id: "asc" }];
+}
+
+// ------------------------------------------------------------------------------------------------ dashboard: needs attention
+// Built in memory from a bounded query (src/lib/attention.ts). Parameters start with "a". The dashboard's
+// "Notifications to all firms" uses the notification filters above.
+
+export const ATTENTION_PARAMS = ["aq", "asev", "akind", "asort"] as const;
+
+export const ATTENTION_SEVERITIES = [
+  { value: "", label: "Any" },
+  { value: "critical", label: "Urgent" },
+  { value: "warning", label: "Check" },
+  { value: "info", label: "Upcoming" },
+] as const satisfies readonly Option<string>[];
+
+export const ATTENTION_KINDS = [
+  { value: "", label: "Any reason" },
+  { value: "suspended", label: "Subscription suspended" },
+  { value: "ended", label: "Term ended" },
+  { value: "overdue", label: "Payment overdue" },
+  { value: "renewal", label: "Renewal due" },
+  { value: "quiet", label: "Installation not seen" },
+] as const satisfies readonly Option<string>[];
+
+export const ATTENTION_SORTS = [
+  { value: "urgent", label: "Most urgent first" },
+  { value: "date", label: "Earliest date first" },
+  { value: "firm", label: "Firm, A to Z" },
+] as const satisfies readonly Option<string>[];
+
+export type AttentionFilter = {
+  q: string;
+  severity: (typeof ATTENTION_SEVERITIES)[number]["value"];
+  kind: (typeof ATTENTION_KINDS)[number]["value"];
+  sort: (typeof ATTENTION_SORTS)[number]["value"];
+};
+
+export function parseAttentionFilter(sp: Params): AttentionFilter {
+  return {
+    q: textParam(sp, "aq"),
+    severity: pick(sp, "asev", values(ATTENTION_SEVERITIES)),
+    kind: pick(sp, "akind", values(ATTENTION_KINDS)),
+    sort: pick(sp, "asort", values(ATTENTION_SORTS)),
+  };
+}
+
+export function isAttentionFiltered(f: AttentionFilter): boolean {
+  return Boolean(f.q || f.severity || f.kind);
+}
+
+/** How many items there are of each reason ("" counts all), for the option labels. */
+export function attentionCounts(items: readonly AttentionItem[]): Record<string, number> {
+  const out: Record<string, number> = { "": items.length };
+  for (const i of items) out[i.kind] = (out[i.kind] ?? 0) + 1;
+  return out;
+}
+
+/** Items arrive most urgent first; the other orders keep that as the tie-break (the sort is stable). */
+export function filterAttention(items: readonly AttentionItem[], f: AttentionFilter): AttentionItem[] {
+  const ws = words(f.q.toLowerCase());
+  const out = items.filter(
+    (i) =>
+      (!f.severity || i.severity === f.severity) &&
+      (!f.kind || i.kind === f.kind) &&
+      ws.every((w) => `${i.firmName} ${i.text}`.toLowerCase().includes(w)),
+  );
+  if (f.sort === "date") out.sort((a, b) => a.date.localeCompare(b.date));
+  else if (f.sort === "firm") out.sort((a, b) => a.firmName.localeCompare(b.firmName));
+  return out;
 }
 
 /** Today's date in India, for the renewal filters. */
