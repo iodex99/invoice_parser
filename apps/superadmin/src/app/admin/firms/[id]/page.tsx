@@ -1,6 +1,6 @@
 import Link from "next/link";
 import { notFound } from "next/navigation";
-import { toIstDate, type InvoiceBreakdown } from "@invoice-parser/billing-engine";
+import { toIstDate } from "@invoice-parser/billing-engine";
 import { requirePageAdmin } from "@/lib/auth/session";
 import { can } from "@/lib/auth/roles";
 import { quotePlanChange, quoteRenewal, quoteSeatChange, type Quote } from "@/lib/billing";
@@ -17,6 +17,7 @@ import {
   KEY_PARAMS,
   KEY_SORTS,
   KEY_STATUSES,
+  LINE_KEYS,
   NOTE_PARAMS,
   NOTE_SEVERITIES,
   NOTE_SORTS,
@@ -58,58 +59,24 @@ import {
   updatePricing,
 } from "../../actions";
 import { Apply, Choice, DateRange, Keep, Search as SearchBox, Shown } from "../../list-tools";
+import { LineItems } from "../../line-items";
 import { LicenseKeyForm, OrderForm, StartSubscriptionForm } from "./client-forms";
 
 /** Each table on this page has its own filter form; the parameters of one are kept when another is applied. */
 const QUOTE_PARAMS = ["seats", "plan", "interval"] as const;
 const P_PARAMS = prefixed("p", PAYMENT_PARAMS);
 const I_PARAMS = prefixed("i", INVOICE_PARAMS);
-const ALL_PARAMS = [...QUOTE_PARAMS, ...KEY_PARAMS, ...P_PARAMS, ...I_PARAMS, ...NOTE_PARAMS];
+/** Line filters of the three quote previews: renewal "r", seat change "s", plan change "c". */
+const QUOTE_LINE_PARAMS = ["r", "s", "c"].flatMap((x) => prefixed(x, LINE_KEYS));
+const ALL_PARAMS = [...QUOTE_PARAMS, ...QUOTE_LINE_PARAMS, ...KEY_PARAMS, ...P_PARAMS, ...I_PARAMS, ...NOTE_PARAMS];
 const except = (own: readonly string[]) => ALL_PARAMS.filter((k) => !own.includes(k));
 const ROW_CAP = 50;
 
-function Breakdown({ b }: { b: InvoiceBreakdown }) {
-  return (
-    <div className="table-wrap">
-    <table>
-      <thead>
-        <tr>
-          <th>Line</th>
-          <th className="num">Taxable</th>
-          <th className="num">CGST</th>
-          <th className="num">SGST</th>
-          <th className="num">IGST</th>
-          <th className="num">Total</th>
-        </tr>
-      </thead>
-      <tbody>
-        {b.lines.map((l, i) => (
-          <tr key={i}>
-            <td>{l.description}</td>
-            <td className="num">{inr(l.taxablePaise)}</td>
-            <td className="num">{inr(l.cgstPaise)}</td>
-            <td className="num">{inr(l.sgstPaise)}</td>
-            <td className="num">{inr(l.igstPaise)}</td>
-            <td className="num">{inr(l.totalPaise)}</td>
-          </tr>
-        ))}
-      </tbody>
-      <tfoot>
-        <tr>
-          <th scope="row">Total ({b.supplyType === "intra_state" ? "intra-state: CGST + SGST" : "inter-state: IGST"})</th>
-          <td className="num">{inr(b.taxablePaise)}</td>
-          <td className="num">{inr(b.cgstPaise)}</td>
-          <td className="num">{inr(b.sgstPaise)}</td>
-          <td className="num">{inr(b.igstPaise)}</td>
-          <td className="num">{inr(b.totalPaise)}</td>
-        </tr>
-      </tfoot>
-    </table>
-    </div>
-  );
-}
+/** Where a quote preview sits on the page, so its line filters can name their parameters and return to it. */
+type QuoteSpot = { sp: Params; page: string; prefix: string; anchor: string };
 
-function QuoteView({ quote }: { quote: Quote }) {
+function QuoteView({ quote, at }: { quote: Quote; at: QuoteSpot }) {
+  const b = quote.breakdown;
   return (
     <>
       {quote.explanation.map((e, i) => (
@@ -117,7 +84,18 @@ function QuoteView({ quote }: { quote: Quote }) {
           {e}
         </div>
       ))}
-      {quote.breakdown ? <Breakdown b={quote.breakdown} /> : null}
+      {b ? (
+        <LineItems
+          lines={b.lines}
+          total={b}
+          totalNote={b.supplyType === "intra_state" ? "intra-state: CGST + SGST" : "inter-state: IGST"}
+          sp={at.sp}
+          prefix={at.prefix}
+          page={at.page}
+          anchor={at.anchor}
+          keep={ALL_PARAMS}
+        />
+      ) : null}
     </>
   );
 }
@@ -275,7 +253,7 @@ export default async function FirmPage({ params, searchParams }: { params: Promi
         <>
           <h2>Renewal</h2>
           <div className="card">
-            {renewalQuote ? <QuoteView quote={renewalQuote} /> : null}
+            {renewalQuote ? <QuoteView quote={renewalQuote} at={{ sp, page, prefix: "r", anchor: "renewal-lines" }} /> : null}
             <OrderForm firmId={firm.id} purpose="renewal" label="Create Razorpay renewal order" />
           </div>
 
@@ -294,7 +272,7 @@ export default async function FirmPage({ params, searchParams }: { params: Promi
             {quoteError ? <div className="error">{quoteError}</div> : null}
             {seatQuote ? (
               <>
-                <QuoteView quote={seatQuote} />
+                <QuoteView quote={seatQuote} at={{ sp, page, prefix: "s", anchor: "seat-lines" }} />
                 {seatQuote.intent ? (
                   <OrderForm firmId={firm.id} purpose="seat_increase" seats={Number(qp.seats)} label="Create Razorpay order for the extra seats" />
                 ) : null}
@@ -340,7 +318,7 @@ export default async function FirmPage({ params, searchParams }: { params: Promi
             </form>
             {planQuote ? (
               <>
-                <QuoteView quote={planQuote} />
+                <QuoteView quote={planQuote} at={{ sp, page, prefix: "c", anchor: "plan-lines" }} />
                 {planQuote.intent ? (
                   <OrderForm
                     firmId={firm.id}

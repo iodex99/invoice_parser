@@ -792,11 +792,11 @@ export function filterAttention(items: readonly AttentionItem[], f: AttentionFil
   return out;
 }
 
-// ------------------------------------------------------------------------------------------------ invoice page: line items
-// An issued invoice never changes; these only choose which of its lines to show and in what order. Parameters start
-// with "l".
+// ------------------------------------------------------------------------------------------------ invoice line items
+// An issued invoice never changes; these only choose which of its lines to show and in what order. The invoice page
+// uses the prefix "l"; the quote previews on a firm's page use one prefix each.
 
-export const LINE_PARAMS = ["lq", "lkind", "lsac", "lsort"] as const;
+export const LINE_KEYS = ["q", "kind", "sac", "sort"] as const;
 
 export const LINE_KINDS = [
   { value: "", label: "All lines" },
@@ -819,13 +819,13 @@ export type LineFilter = {
 };
 
 /** `sacs` are the SAC codes on this invoice. */
-export function parseLineFilter(sp: Params, sacs: readonly string[]): LineFilter {
-  const sac = param(sp, "lsac");
+export function parseLineFilter(sp: Params, sacs: readonly string[], prefix = "l"): LineFilter {
+  const sac = param(sp, `${prefix}sac`);
   return {
-    q: textParam(sp, "lq"),
-    kind: pick(sp, "lkind", values(LINE_KINDS)),
+    q: textParam(sp, `${prefix}q`),
+    kind: pick(sp, `${prefix}kind`, values(LINE_KINDS)),
     sac: sacs.includes(sac) ? sac : "",
-    sort: pick(sp, "lsort", values(LINE_SORTS)),
+    sort: pick(sp, `${prefix}sort`, values(LINE_SORTS)),
   };
 }
 

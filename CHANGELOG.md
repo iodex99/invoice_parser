@@ -180,6 +180,10 @@ All notable changes. Versions follow semantic versioning. Dates are IST.
   app and shown once with *Copy all*. Each person created is audited.
 - **Companies are chosen from a dropdown** with a find box, *Choose all* and removable chips, in New user and Edit
   user.
+- **Quote breakdown filters and sorting (control plane):** the GST breakdowns previewed on a firm's page
+  (Renewal, Change seats, Change plan) use the same line table as a tax invoice, with the same search, charges or
+  credits, SAC and sorting, a *#* and *SAC* column and a *Lines shown* subtotal. Filtering keeps the seat or plan
+  quote being previewed. Sections reached by a filter form now stop below the sticky header.
 - **Invoice line filters and sorting (control plane):** on a tax invoice's page — search by description or SAC,
   charges or credits, SAC (when there is more than one) and sorting by total or description. Lines keep their
   invoice numbers (new *#* column); a *Lines shown* row totals the visible lines under the unchanged invoice

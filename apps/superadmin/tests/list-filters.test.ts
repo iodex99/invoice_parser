@@ -324,6 +324,13 @@ describe("invoice line items", () => {
     expect(run({ lq: "nothing" })).toEqual([]);
   });
 
+  it("reads each quote preview's own prefixed parameters", () => {
+    const sp = { ckind: "credit", lkind: "charge", rsort: "total" };
+    expect(parseLineFilter(sp, sacs, "c").kind).toBe("credit");
+    expect(parseLineFilter(sp, sacs).kind).toBe("charge");
+    expect(parseLineFilter(sp, sacs, "r")).toMatchObject({ kind: "", sort: "total" });
+  });
+
   it("sorts by total or description", () => {
     expect(run({ lsort: "total_desc" })).toEqual([1, 2, 3]);
     expect(run({ lsort: "total" })).toEqual([3, 2, 1]);
