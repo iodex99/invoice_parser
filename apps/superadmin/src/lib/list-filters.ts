@@ -380,6 +380,66 @@ export function historyWhere(firmId: string, f: PaymentFilter): Prisma.PaymentWh
   return { AND: and };
 }
 
+// ------------------------------------------------------------------------------------------------ pay page: receipts
+// The firm's tax invoices on the checkout page, which is reached by a bearer link: number, date, purpose and
+// amounts only (no addresses, GSTINs or Razorpay ids), and the search matches invoice numbers only. Parameters
+// start with "r".
+
+export const RECEIPT_PARAMS = prefixed("r", ["q", "purpose", "from", "to", "sort"]);
+
+export const RECEIPT_SORTS = [
+  { value: "newest", label: "Newest first" },
+  { value: "oldest", label: "Oldest first" },
+  { value: "total_desc", label: "Largest total first" },
+  { value: "total", label: "Smallest total first" },
+] as const satisfies readonly Option<string>[];
+
+export type ReceiptFilter = {
+  q: string;
+  purpose: (typeof PAYMENT_PURPOSES)[number]["value"];
+  from: IstDate | "";
+  to: IstDate | "";
+  sort: (typeof RECEIPT_SORTS)[number]["value"];
+};
+
+export function parseReceiptFilter(sp: Params): ReceiptFilter {
+  return {
+    q: textParam(sp, "rq"),
+    purpose: pick(sp, "rpurpose", values(PAYMENT_PURPOSES)),
+    from: dateParam(sp, "rfrom"),
+    to: dateParam(sp, "rto"),
+    sort: pick(sp, "rsort", values(RECEIPT_SORTS)),
+  };
+}
+
+export function isReceiptFiltered(f: ReceiptFilter): boolean {
+  return Boolean(f.q || f.purpose || f.from || f.to);
+}
+
+/** Always limited to the one firm the pay link belongs to. */
+export function receiptWhere(firmId: string, f: ReceiptFilter): Prisma.InvoiceWhereInput {
+  const and: Prisma.InvoiceWhereInput[] = [{ firmId }];
+  for (const w of words(f.q)) and.push({ number: { contains: w, mode: "insensitive" } });
+  if (f.purpose) and.push({ payment: { is: { purpose: f.purpose } } });
+  const range = dbDateRange(f.from, f.to);
+  if (range) and.push({ issueDate: range });
+  return { AND: and };
+}
+
+export function receiptOrderBy(f: ReceiptFilter): Prisma.InvoiceOrderByWithRelationInput[] {
+  const newest: Prisma.InvoiceOrderByWithRelationInput[] = [{ fy: "desc" }, { sequence: "desc" }];
+  switch (f.sort) {
+    case "newest":
+      return newest;
+    case "oldest":
+      return [{ fy: "asc" }, { sequence: "asc" }];
+    case "total_desc":
+      return [{ totalPaise: "desc" }, ...newest];
+    case "total":
+      return [{ totalPaise: "asc" }, ...newest];
+  }
+}
+
 // ------------------------------------------------------------------------------------------------ pay page: order timeline
 // What happened to the one order the link is for. Times are the ones stored; an event whose time was not recorded
 // (orders from before authorizedAt and failedAt existed) has none and is never given a made-up one. Parameters

@@ -17,8 +17,9 @@ PostgreSQL, zod, `@invoice-parser/billing-engine` (workspace package) for all mo
 * Payments store only Razorpay ids, amounts, status and Razorpay's short error code, never card, UPI or bank
   details. Webhook payloads are stored only as a sha256 hash.
 * A checkout link (`/pay/<token>`) is a bearer link: whoever holds it sees that order and the firm's payment
-  list, limited to date, purpose, amount, status and invoice number, and that order's timeline (times of each step
-  and the invoice number). It never shows Razorpay ids, failure codes
+  list, limited to date, purpose, amount, status and invoice number, that order's timeline (times of each step
+  and the invoice number), and the firm's receipts, limited to invoice number, issue date, purpose, total and GST
+  (no addresses or GSTINs). It never shows Razorpay ids, failure codes
   or other firms, and its search matches invoice numbers only.
 * Licence keys are stored as `sha256(normalised key)` plus the last 4 characters. The plaintext appears once,
   when it is created.
@@ -130,6 +131,7 @@ integer paise under the invoice total, and printing always gives the whole invoi
 | Dashboard: notifications to all firms | search (title, message); severity; still showing or expired | created, most severe first |
 | Invoice page: line items | search (description, SAC); charges or credits; SAC (when the invoice has more than one) | as on the invoice, total, description |
 | Pay page (public checkout): this order's timeline | show everything, payment steps, failed attempts or the tax invoice (shown when the order has more than one event); a step from before `authorizedAt`/`failedAt` were recorded shows "time not recorded" | oldest, newest |
+| Pay page (public checkout): receipts (the firm's tax invoices) | invoice number; purpose; issue date from/to (shown when the firm has more than one invoice; up to 50 rows) | newest, oldest, largest or smallest total |
 | Pay page (public checkout): payments by this firm | invoice number; status; purpose (shown when the firm has more than one payment; up to 50 rows) | newest, oldest, amount |
 | Pay page (public checkout): order lines | find a line; charges or credits (shown when the order has more than one line); the tax rows and *Total payable* always cover the whole order | as on the invoice, total, description |
 | Firm page: quote previews (renewal, change seats, change plan) | the same line filters, one set per preview (parameters prefixed `r`, `s` and `c`); the quote being previewed is kept | as on the invoice, total, description |

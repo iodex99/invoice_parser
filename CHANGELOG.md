@@ -180,6 +180,11 @@ All notable changes. Versions follow semantic versioning. Dates are IST.
   app and shown once with *Copy all*. Each person created is audited.
 - **Companies are chosen from a dropdown** with a find box, *Choose all* and removable chips, in New user and Edit
   user.
+- **Pay page receipts with filters and sorting:** the checkout page lists the firm's tax invoices (date, invoice
+  number, purpose, total and GST only; this order's is marked) with an invoice-number search, a purpose filter, a
+  date range and newest, oldest or total order. As with the payment history, it shows no addresses, GSTINs or
+  Razorpay ids, and the search matches invoice numbers only. Each filter bar on the page also stays visible while
+  a filter is set, so a link carrying one can always be cleared.
 - **Pay page order timeline with filters and sorting:** the checkout page shows what has happened to the order
   (created, completed in Razorpay checkout, latest failed attempt, payment received, tax invoice issued) with a
   *Show* filter (everything, payment steps, failed attempts, tax invoice) and oldest or newest first. Two new

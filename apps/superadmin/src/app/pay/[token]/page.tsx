@@ -4,6 +4,7 @@ import type { InvoiceBreakdown } from "@invoice-parser/billing-engine";
 import { loadRazorpayConfig } from "@/lib/config";
 import { prisma } from "@/lib/db";
 import { inr, ist } from "@/lib/format";
+import { dbDateDisplay } from "@/lib/ist";
 import { paymentStatusBadge, purposeLabel } from "@/lib/labels";
 import { sha256Hex } from "@/lib/license-key";
 import {
@@ -14,6 +15,8 @@ import {
   LINE_SORTS,
   PAYMENT_PURPOSES,
   PAYMENT_STATUSES,
+  RECEIPT_PARAMS,
+  RECEIPT_SORTS,
   TIMELINE_PARAMS,
   TIMELINE_SHOWS,
   TIMELINE_SORTS,
@@ -23,26 +26,32 @@ import {
   hrefKeeping,
   isLineFiltered,
   isPaymentFiltered,
+  isReceiptFiltered,
   isTimelineFiltered,
   orderTimeline,
   lineSubtotal,
   parseHistoryFilter,
   parseLineFilter,
+  parseReceiptFilter,
   parseTimelineFilter,
   paymentOrderBy,
   prefixed,
+  receiptOrderBy,
+  receiptWhere,
   type Params,
 } from "@/lib/list-filters";
 import { payLinkView } from "@/lib/payments/pay-link";
-import { Apply, Choice, Keep, Search, Shown } from "../../admin/list-tools";
+import { Apply, Choice, DateRange, Keep, Search, Shown } from "../../admin/list-tools";
 import { CheckoutButton } from "./checkout-button";
 
 export const dynamic = "force-dynamic";
 
 const HISTORY_CAP = 50;
+const RECEIPT_CAP = 50;
 const LINE_PARAMS = prefixed("l", LINE_KEYS);
-/** The page's three forms (lines, timeline, history) each keep the other two's settings. */
-const others = (own: readonly string[]) => [...LINE_PARAMS, ...TIMELINE_PARAMS, ...HISTORY_PARAMS].filter((k) => !own.includes(k));
+/** Each of the page's forms (lines, timeline, history, receipts) keeps the others' settings. */
+const others = (own: readonly string[]) =>
+  [...LINE_PARAMS, ...TIMELINE_PARAMS, ...HISTORY_PARAMS, ...RECEIPT_PARAMS].filter((k) => !own.includes(k));
 
 /** Public checkout page for one Razorpay order, reached via the unguessable link created by an admin. */
 export default async function PayPage({ params, searchParams }: { params: Promise<{ token: string }>; searchParams: Promise<Params> }) {
@@ -77,6 +86,27 @@ export default async function PayPage({ params, searchParams }: { params: Promis
     }),
     prisma.payment.count({ where: { firmId: payment.firmId } }),
   ]);
+  // The firm's tax invoices: number, date, purpose and amounts only (no addresses, GSTINs or Razorpay ids).
+  const rf = parseReceiptFilter(sp);
+  const [receipts, receiptTotal] = await Promise.all([
+    prisma.invoice.findMany({
+      where: receiptWhere(payment.firmId, rf),
+      orderBy: receiptOrderBy(rf),
+      take: RECEIPT_CAP,
+      select: {
+        id: true,
+        number: true,
+        issueDate: true,
+        cgstPaise: true,
+        sgstPaise: true,
+        igstPaise: true,
+        totalPaise: true,
+        paymentId: true,
+        payment: { select: { purpose: true } },
+      },
+    }),
+    prisma.invoice.count({ where: { firmId: payment.firmId } }),
+  ]);
   return (
     <main style={{ maxWidth: 520 }}>
       <h1>Invoice Parser by Off Manual</h1>
@@ -86,7 +116,8 @@ export default async function PayPage({ params, searchParams }: { params: Promis
           <strong>{payment.firm.name}</strong>
         </div>
         <div>Purpose: {purposeLabel(payment.purpose)}</div>
-        {many ? (
+        {/* The tools also show when a filter is set, so a link with one can always be cleared. */}
+        {many || filtered ? (
           <div id="lines" style={{ marginTop: 10 }}>
             <form className="row list-tools" method="get" action={`${page}#lines`}>
               <Search name="lq" value={lf.q} label="Find a line" />
@@ -171,7 +202,7 @@ export default async function PayPage({ params, searchParams }: { params: Promis
         )}
       </div>
       <h2 id="timeline">This order</h2>
-      {events.length > 1 ? (
+      {events.length > 1 || isTimelineFiltered(tf) ? (
         <>
           <form className="row list-tools" method="get" action={`${page}#timeline`}>
             <Choice name="tshow" label="Show" value={tf.show} options={TIMELINE_SHOWS} />
@@ -205,7 +236,7 @@ export default async function PayPage({ params, searchParams }: { params: Promis
         </table>
       </div>
       <h2 id="history">Payments by this firm</h2>
-      {historyTotal > 1 ? (
+      {historyTotal > 1 || historyFiltered ? (
         <>
           <form className="row list-tools" method="get" action={`${page}#history`}>
             <Search name="hq" value={hf.q} label="Invoice number" />
@@ -256,6 +287,59 @@ export default async function PayPage({ params, searchParams }: { params: Promis
                 </tr>
               );
             })}
+          </tbody>
+        </table>
+      </div>
+      <h2 id="receipts">Receipts</h2>
+      <p className="muted">Tax invoices issued to this firm for payments received.</p>
+      {receiptTotal > 1 || isReceiptFiltered(rf) ? (
+        <>
+          <form className="row list-tools" method="get" action={`${page}#receipts`}>
+            <Search name="rq" value={rf.q} label="Invoice number" />
+            <Choice name="rpurpose" label="Purpose" value={rf.purpose} options={PAYMENT_PURPOSES} />
+            <DateRange from={rf.from} to={rf.to} fromName="rfrom" toName="rto" />
+            <Choice name="rsort" label="Sort" value={rf.sort} options={RECEIPT_SORTS} />
+            <Keep sp={sp} keys={others(RECEIPT_PARAMS)} />
+            <Apply />
+          </form>
+          <Shown shown={receipts.length} total={receiptTotal} cap={RECEIPT_CAP} filtered={isReceiptFiltered(rf)} clearHref={`${hrefKeeping(page, sp, others(RECEIPT_PARAMS))}#receipts`} />
+        </>
+      ) : null}
+      <div className="table-wrap compact">
+        <table>
+          <thead>
+            <tr>
+              <th>Date</th>
+              <th>Invoice</th>
+              <th className="num">Total</th>
+            </tr>
+          </thead>
+          <tbody>
+            {receipts.length === 0 ? (
+              <tr>
+                <td colSpan={3} className="empty">
+                  {receiptTotal === 0 ? "No tax invoice has been issued to this firm yet." : "No receipt matches these filters."}
+                </td>
+              </tr>
+            ) : null}
+            {receipts.map((r) => (
+              <tr key={r.id}>
+                <td className="nowrap">{dbDateDisplay(r.issueDate)}</td>
+                <td>
+                  <div style={{ overflowWrap: "anywhere" }}>{r.number}</div>
+                  <div className="muted">
+                    {r.payment ? purposeLabel(r.payment.purpose) : "Other"}
+                    {r.paymentId === payment.id ? " (this order)" : null}
+                  </div>
+                </td>
+                <td className="num">
+                  {inr(r.totalPaise)}
+                  <div className="muted nowrap">
+                    incl. GST {inr(r.cgstPaise + r.sgstPaise + r.igstPaise)}
+                  </div>
+                </td>
+              </tr>
+            ))}
           </tbody>
         </table>
       </div>

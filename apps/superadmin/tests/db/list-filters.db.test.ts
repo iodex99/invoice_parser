@@ -21,10 +21,13 @@ import {
   parseNoteFilter,
   parsePaymentFilter,
   parsePlanFilter,
+  parseReceiptFilter,
   paymentOrderBy,
   paymentWhere,
   planOrderBy,
   planWhere,
+  receiptOrderBy,
+  receiptWhere,
 } from "@/lib/list-filters";
 
 const url = process.env.TEST_DATABASE_URL;
@@ -221,5 +224,29 @@ describe.skipIf(!url)("admin list filters with PostgreSQL", () => {
     expect(await orders({ hq: "0001" })).toEqual(["order_paid"]);
     expect(await orders({ hq: "order" })).toEqual([]);
     expect(await orders({ hstatus: "created" })).toEqual(["order_open"]);
+  });
+
+  it("shows a pay page only its own firm's receipts, filtered and sorted", async () => {
+    const other = await db.firm.create({ data: { name: "Other", contactEmail: "other@example.invalid", stateCode: "27" } });
+    await db.invoice.create({
+      data: {
+        number: "OM/2026-27/0003", fy: "2026-27", sequence: 3, firmId: other.id, issueDate: new Date("2026-12-05T00:00:00Z"),
+        customerName: "Other", supplierStateCode: "27", customerStateCode: "27",
+        taxablePaise: 1n, cgstPaise: 0n, sgstPaise: 0n, igstPaise: 0n, totalPaise: 1n, breakdown: {},
+      },
+    });
+    const lapsed = await db.firm.findFirstOrThrow({ where: { name: "Lapsed and Co" } });
+    const receipts = async (sp: Record<string, string>) => {
+      const f = parseReceiptFilter(sp);
+      return (await db.invoice.findMany({ where: receiptWhere(lapsed.id, f), orderBy: receiptOrderBy(f) })).map((i) => i.number);
+    };
+    expect(await receipts({})).toEqual(["OM/2026-27/0002", "OM/2026-27/0001"]);
+    expect(await receipts({ rsort: "oldest" })).toEqual(["OM/2026-27/0001", "OM/2026-27/0002"]);
+    expect(await receipts({ rsort: "total" })).toEqual(["OM/2026-27/0001", "OM/2026-27/0002"]);
+    expect(await receipts({ rq: "0003" })).toEqual([]);
+    expect(await receipts({ rq: "lapsed" })).toEqual([]); // invoice numbers only, never the buyer's name
+    expect(await receipts({ rpurpose: "renewal" })).toEqual(["OM/2026-27/0001"]);
+    expect(await receipts({ rfrom: "2026-12-05" })).toEqual(["OM/2026-27/0002"]);
+    expect(await receipts({ rto: "2026-12-02" })).toEqual(["OM/2026-27/0001"]);
   });
 });

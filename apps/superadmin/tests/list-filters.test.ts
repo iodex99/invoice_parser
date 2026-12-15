@@ -33,6 +33,9 @@ import {
   parseFirmFilter,
   parseHistoryFilter,
   parseTimelineFilter,
+  parseReceiptFilter,
+  isReceiptFiltered,
+  receiptWhere,
   parseInvoiceFilter,
   parseKeyFilter,
   parseLineFilter,
@@ -377,6 +380,15 @@ describe("pay page: the firm's payments", () => {
       to: "",
       sort: "newest",
     });
+  });
+});
+
+describe("pay page receipts", () => {
+  it("parses only known values and always limits to the link's firm", () => {
+    const f = parseReceiptFilter({ rq: " OM/2026 ", rpurpose: "bribe", rfrom: "02-12-2026", rto: "2026-12-31", rsort: "customer" });
+    expect(f).toEqual({ q: "OM/2026", purpose: "", from: "", to: "2026-12-31", sort: "newest" });
+    expect(isReceiptFiltered(parseReceiptFilter({ rsort: "total" }))).toBe(false);
+    expect(receiptWhere("firm_1", parseReceiptFilter({}))).toEqual({ AND: [{ firmId: "firm_1" }] });
   });
 });
 
