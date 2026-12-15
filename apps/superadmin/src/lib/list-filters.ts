@@ -440,6 +440,79 @@ export function receiptOrderBy(f: ReceiptFilter): Prisma.InvoiceOrderByWithRelat
   }
 }
 
+// ------------------------------------------------------------------------------------------------ pay page: receipt lines
+// The lines of the firm's tax invoices on the checkout page, one list across the receipts. Lines come from each
+// invoice's stored breakdown; an invoice without one contributes no lines (nothing is made up). The search matches
+// line descriptions only. Parameters start with "rl".
+
+export const RECEIPT_LINE_PARAMS = prefixed("rl", ["q", "inv", "kind", "sort"]);
+
+export const RECEIPT_LINE_SORTS = [
+  { value: "newest", label: "Newest invoice first" },
+  { value: "oldest", label: "Oldest invoice first" },
+  { value: "total_desc", label: "Largest total first" },
+  { value: "total", label: "Smallest total first" },
+  { value: "description", label: "Description, A to Z" },
+] as const satisfies readonly Option<string>[];
+
+export type ReceiptLineFilter = {
+  q: string;
+  /** One invoice number, or "" for all. */
+  inv: string;
+  kind: (typeof LINE_KINDS)[number]["value"];
+  sort: (typeof RECEIPT_LINE_SORTS)[number]["value"];
+};
+
+/** `numbers` are the invoice numbers whose lines are listed. */
+export function parseReceiptLineFilter(sp: Params, numbers: readonly string[]): ReceiptLineFilter {
+  const inv = param(sp, "rlinv");
+  return {
+    q: textParam(sp, "rlq"),
+    inv: numbers.includes(inv) ? inv : "",
+    kind: pick(sp, "rlkind", values(LINE_KINDS)),
+    sort: pick(sp, "rlsort", values(RECEIPT_LINE_SORTS)),
+  };
+}
+
+export function isReceiptLineFiltered(f: ReceiptLineFilter): boolean {
+  return Boolean(f.q || f.inv || f.kind);
+}
+
+export type ReceiptLine = { number: string; issueDate: Date; paymentId: string | null; n: number; line: InvoiceLine };
+
+/** Every line of the given invoices (newest invoice first), each with its line number on its invoice (from 1). */
+export function receiptLines(
+  invoices: readonly { number: string; issueDate: Date; paymentId: string | null; breakdown: unknown }[],
+): ReceiptLine[] {
+  return invoices.flatMap((inv) => {
+    const lines = (inv.breakdown as { lines?: unknown } | null)?.lines;
+    if (!Array.isArray(lines)) return [];
+    return (lines as InvoiceLine[]).map((line, i) => ({ number: inv.number, issueDate: inv.issueDate, paymentId: inv.paymentId, n: i + 1, line }));
+  });
+}
+
+/** `rows` as receiptLines returns them; ties keep that order. */
+export function filterReceiptLines(rows: readonly ReceiptLine[], f: ReceiptLineFilter): ReceiptLine[] {
+  const ws = words(f.q.toLowerCase());
+  const out = rows
+    .map((r, i) => ({ r, i }))
+    .filter(({ r }) => {
+      if (f.inv && r.number !== f.inv) return false;
+      if (f.kind === "charge" && r.line.taxablePaise < 0) return false;
+      if (f.kind === "credit" && r.line.taxablePaise >= 0) return false;
+      const hay = r.line.description.toLowerCase();
+      return ws.every((w) => hay.includes(w));
+    });
+  if (f.sort === "oldest") {
+    // Invoices oldest first, each invoice's lines still in their own order.
+    const invoiceOrder = [...new Set(rows.map((r) => r.number))].reverse();
+    out.sort((a, b) => invoiceOrder.indexOf(a.r.number) - invoiceOrder.indexOf(b.r.number) || a.r.n - b.r.n);
+  } else if (f.sort === "total_desc") out.sort((a, b) => b.r.line.totalPaise - a.r.line.totalPaise || a.i - b.i);
+  else if (f.sort === "total") out.sort((a, b) => a.r.line.totalPaise - b.r.line.totalPaise || a.i - b.i);
+  else if (f.sort === "description") out.sort((a, b) => a.r.line.description.localeCompare(b.r.line.description) || a.i - b.i);
+  return out.map(({ r }) => r);
+}
+
 // ------------------------------------------------------------------------------------------------ pay page: order timeline
 // What happened to the one order the link is for. Times are the ones stored; an event whose time was not recorded
 // (orders from before authorizedAt and failedAt existed) has none and is never given a made-up one. Parameters

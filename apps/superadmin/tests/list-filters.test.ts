@@ -34,6 +34,10 @@ import {
   parseHistoryFilter,
   parseTimelineFilter,
   parseReceiptFilter,
+  parseReceiptLineFilter,
+  filterReceiptLines,
+  isReceiptLineFiltered,
+  receiptLines,
   isReceiptFiltered,
   receiptWhere,
   parseInvoiceFilter,
@@ -389,6 +393,47 @@ describe("pay page receipts", () => {
     expect(f).toEqual({ q: "OM/2026", purpose: "", from: "", to: "2026-12-31", sort: "newest" });
     expect(isReceiptFiltered(parseReceiptFilter({ rsort: "total" }))).toBe(false);
     expect(receiptWhere("firm_1", parseReceiptFilter({}))).toEqual({ AND: [{ firmId: "firm_1" }] });
+  });
+});
+
+describe("pay page receipt lines", () => {
+  const gst = { supplierStateCode: "27", customerStateCode: "27" };
+  const newer = computeGstInvoice(
+    [
+      { description: "Pro plan, 4 seats, 1 month", taxablePaise: 400_000 },
+      { description: "Goodwill credit", taxablePaise: -50_000 },
+    ],
+    gst,
+  );
+  const older = computeGstInvoice([{ description: "Pro plan, 3 seats, 1 month", taxablePaise: 300_000 }], gst);
+  const rows = receiptLines([
+    { number: "OM/2026-27/0002", issueDate: new Date("2026-12-10T00:00:00Z"), paymentId: "p2", breakdown: newer },
+    { number: "OM/2026-27/0001", issueDate: new Date("2026-11-10T00:00:00Z"), paymentId: "p1", breakdown: older },
+    { number: "OM/2025-26/0009", issueDate: new Date("2026-03-01T00:00:00Z"), paymentId: null, breakdown: {} },
+  ]);
+  const numbers = ["OM/2026-27/0002", "OM/2026-27/0001", "OM/2025-26/0009"];
+  const show = (sp: Record<string, string>) => filterReceiptLines(rows, parseReceiptLineFilter(sp, numbers)).map((r) => `${r.number.slice(-4)}#${r.n}`);
+
+  it("lists each invoice's stored lines, and none for an invoice without a breakdown", () => {
+    expect(rows.map((r) => `${r.number.slice(-4)}#${r.n}`)).toEqual(["0002#1", "0002#2", "0001#1"]);
+    expect(rows[1]!.line.totalPaise).toBe(-59_000);
+  });
+
+  it("filters by description, invoice and kind, and sorts", () => {
+    expect(show({})).toEqual(["0002#1", "0002#2", "0001#1"]);
+    expect(show({ rlsort: "oldest" })).toEqual(["0001#1", "0002#1", "0002#2"]);
+    expect(show({ rlsort: "total" })).toEqual(["0002#2", "0001#1", "0002#1"]);
+    expect(show({ rlsort: "description" })).toEqual(["0002#2", "0001#1", "0002#1"]);
+    expect(show({ rlq: "seats" })).toEqual(["0002#1", "0001#1"]);
+    expect(show({ rlq: "OM/2026" })).toEqual([]); // descriptions only
+    expect(show({ rlinv: "OM/2026-27/0001" })).toEqual(["0001#1"]);
+    expect(show({ rlkind: "credit" })).toEqual(["0002#2"]);
+  });
+
+  it("ignores an invoice number that is not listed and unknown values", () => {
+    const f = parseReceiptLineFilter({ rlinv: "OM/2026-27/9999", rlkind: "refund", rlsort: "random" }, numbers);
+    expect(f).toEqual({ q: "", inv: "", kind: "", sort: "newest" });
+    expect(isReceiptLineFiltered(f)).toBe(false);
   });
 });
 

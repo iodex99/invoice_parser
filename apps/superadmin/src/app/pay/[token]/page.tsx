@@ -15,27 +15,33 @@ import {
   LINE_SORTS,
   PAYMENT_PURPOSES,
   PAYMENT_STATUSES,
+  RECEIPT_LINE_PARAMS,
+  RECEIPT_LINE_SORTS,
   RECEIPT_PARAMS,
   RECEIPT_SORTS,
   TIMELINE_PARAMS,
   TIMELINE_SHOWS,
   TIMELINE_SORTS,
   filterInvoiceLines,
+  filterReceiptLines,
   filterTimeline,
   historyWhere,
   hrefKeeping,
   isLineFiltered,
   isPaymentFiltered,
   isReceiptFiltered,
+  isReceiptLineFiltered,
   isTimelineFiltered,
   orderTimeline,
   lineSubtotal,
   parseHistoryFilter,
   parseLineFilter,
   parseReceiptFilter,
+  parseReceiptLineFilter,
   parseTimelineFilter,
   paymentOrderBy,
   prefixed,
+  receiptLines,
   receiptOrderBy,
   receiptWhere,
   type Params,
@@ -49,9 +55,9 @@ export const dynamic = "force-dynamic";
 const HISTORY_CAP = 50;
 const RECEIPT_CAP = 50;
 const LINE_PARAMS = prefixed("l", LINE_KEYS);
-/** Each of the page's forms (lines, timeline, history, receipts) keeps the others' settings. */
+/** Each of the page's forms (lines, timeline, history, receipts, receipt lines) keeps the others' settings. */
 const others = (own: readonly string[]) =>
-  [...LINE_PARAMS, ...TIMELINE_PARAMS, ...HISTORY_PARAMS, ...RECEIPT_PARAMS].filter((k) => !own.includes(k));
+  [...LINE_PARAMS, ...TIMELINE_PARAMS, ...HISTORY_PARAMS, ...RECEIPT_PARAMS, ...RECEIPT_LINE_PARAMS].filter((k) => !own.includes(k));
 
 /** Public checkout page for one Razorpay order, reached via the unguessable link created by an admin. */
 export default async function PayPage({ params, searchParams }: { params: Promise<{ token: string }>; searchParams: Promise<Params> }) {
@@ -107,6 +113,20 @@ export default async function PayPage({ params, searchParams }: { params: Promis
     }),
     prisma.invoice.count({ where: { firmId: payment.firmId } }),
   ]);
+  // The lines of the firm's latest tax invoices (descriptions and amounts from each invoice's stored breakdown).
+  const lineInvoices = await prisma.invoice.findMany({
+    where: { firmId: payment.firmId },
+    orderBy: [{ fy: "desc" }, { sequence: "desc" }],
+    take: RECEIPT_CAP,
+    select: { number: true, issueDate: true, paymentId: true, breakdown: true },
+  });
+  const allReceiptLines = receiptLines(lineInvoices);
+  const rlf = parseReceiptLineFilter(
+    sp,
+    lineInvoices.map((i) => i.number),
+  );
+  const rlFiltered = isReceiptLineFiltered(rlf);
+  const shownReceiptLines = filterReceiptLines(allReceiptLines, rlf);
   return (
     <main style={{ maxWidth: 520 }}>
       <h1>Invoice Parser by Off Manual</h1>
@@ -343,6 +363,84 @@ export default async function PayPage({ params, searchParams }: { params: Promis
           </tbody>
         </table>
       </div>
+      {allReceiptLines.length > 0 || rlFiltered ? (
+        <>
+          <h2 id="receipt-lines">Receipt lines</h2>
+          <p className="muted">
+            The lines of {receiptTotal > RECEIPT_CAP ? `the latest ${RECEIPT_CAP} tax invoices` : "these tax invoices"}, as on each invoice.
+          </p>
+          {allReceiptLines.length > 1 || rlFiltered ? (
+            <>
+              <form className="row list-tools" method="get" action={`${page}#receipt-lines`}>
+                <Search name="rlq" value={rlf.q} label="Find a line" />
+                <Choice
+                  name="rlinv"
+                  label="Invoice"
+                  value={rlf.inv}
+                  options={[{ value: "", label: "All invoices" }, ...lineInvoices.map((i) => ({ value: i.number, label: i.number }))]}
+                />
+                <Choice name="rlkind" label="Lines" value={rlf.kind} options={LINE_KINDS} />
+                <Choice name="rlsort" label="Sort" value={rlf.sort} options={RECEIPT_LINE_SORTS} />
+                <Keep sp={sp} keys={others(RECEIPT_LINE_PARAMS)} />
+                <Apply />
+              </form>
+              <Shown
+                shown={shownReceiptLines.length}
+                total={allReceiptLines.length}
+                filtered={rlFiltered}
+                clearHref={`${hrefKeeping(page, sp, others(RECEIPT_LINE_PARAMS))}#receipt-lines`}
+              />
+            </>
+          ) : null}
+          <div className="table-wrap compact">
+            <table>
+              <thead>
+                <tr>
+                  <th>Line</th>
+                  <th className="num">Total</th>
+                </tr>
+              </thead>
+              <tbody>
+                {shownReceiptLines.length === 0 ? (
+                  <tr>
+                    <td colSpan={2} className="empty">
+                      No line matches these filters.
+                    </td>
+                  </tr>
+                ) : null}
+                {shownReceiptLines.map((r) => (
+                  <tr key={`${r.number}-${r.n}`}>
+                    <td>
+                      {r.line.description}
+                      <div className="muted">
+                        <span className="nowrap">
+                          {r.number}, line {r.n}
+                        </span>{" "}
+                        · <span className="nowrap">{dbDateDisplay(r.issueDate)}</span>
+                        {r.paymentId === payment.id ? " (this order)" : null}
+                      </div>
+                    </td>
+                    <td className="num">
+                      {inr(r.line.totalPaise)}
+                      <div className="muted nowrap">incl. GST {inr(r.line.cgstPaise + r.line.sgstPaise + r.line.igstPaise)}</div>
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+              {rlFiltered && shownReceiptLines.length > 0 ? (
+                <tfoot>
+                  <tr>
+                    <th scope="row">
+                      Lines shown ({shownReceiptLines.length} of {allReceiptLines.length})
+                    </th>
+                    <td className="num">{inr(lineSubtotal(shownReceiptLines.map((r) => r.line)).totalPaise)}</td>
+                  </tr>
+                </tfoot>
+              ) : null}
+            </table>
+          </div>
+        </>
+      ) : null}
     </main>
   );
 }

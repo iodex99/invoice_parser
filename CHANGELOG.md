@@ -180,6 +180,11 @@ All notable changes. Versions follow semantic versioning. Dates are IST.
   app and shown once with *Copy all*. Each person created is audited.
 - **Companies are chosen from a dropdown** with a find box, *Choose all* and removable chips, in New user and Edit
   user.
+- **Pay page receipt lines with filters and sorting:** under the receipts, the checkout page lists the lines of
+  the firm's latest 50 tax invoices (description, invoice number, line number, date, line total and GST, taken
+  from each invoice's stored breakdown) with *Find a line* (descriptions only), an invoice filter, charges or
+  credits, and newest or oldest invoice, total or description order. A filtered list shows the total of the
+  lines shown.
 - **Pay page receipts with filters and sorting:** the checkout page lists the firm's tax invoices (date, invoice
   number, purpose, total and GST only; this order's is marked) with an invoice-number search, a purpose filter, a
   date range and newest, oldest or total order. As with the payment history, it shows no addresses, GSTINs or
