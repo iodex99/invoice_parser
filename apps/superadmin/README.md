@@ -16,6 +16,9 @@ PostgreSQL, zod, `@invoice-parser/billing-engine` (workspace package) for all mo
   the reported peak `seats_in_use`.
 * Payments store only Razorpay ids, amounts, status and Razorpay's short error code, never card, UPI or bank
   details. Webhook payloads are stored only as a sha256 hash.
+* A checkout link (`/pay/<token>`) is a bearer link: whoever holds it sees that order and the firm's payment
+  list, limited to date, purpose, amount, status and invoice number. It never shows Razorpay ids, failure codes
+  or other firms, and its search matches invoice numbers only.
 * Licence keys are stored as `sha256(normalised key)` plus the last 4 characters. The plaintext appears once,
   when it is created.
 
@@ -125,6 +128,7 @@ integer paise under the invoice total, and printing always gives the whole invoi
 | Dashboard: needs attention | search (firm, text); urgent, check or upcoming; reason (term ended, suspended, payment overdue, renewal due, installation not seen; each with its count) | most urgent, earliest date (term end or last seen), firm |
 | Dashboard: notifications to all firms | search (title, message); severity; still showing or expired | created, most severe first |
 | Invoice page: line items | search (description, SAC); charges or credits; SAC (when the invoice has more than one) | as on the invoice, total, description |
+| Pay page (public checkout): payments by this firm | invoice number; status; purpose (shown when the firm has more than one payment; up to 50 rows) | newest, oldest, amount |
 | Pay page (public checkout): order lines | find a line; charges or credits (shown when the order has more than one line); the tax rows and *Total payable* always cover the whole order | as on the invoice, total, description |
 | Firm page: quote previews (renewal, change seats, change plan) | the same line filters, one set per preview (parameters prefixed `r`, `s` and `c`); the quote being previewed is kept | as on the invoice, total, description |
 | Firm page: licence keys | search (licence id, last 4, installation id, app version); active or revoked; bound, not bound, or bound but not seen for 30 days | created, last seen |

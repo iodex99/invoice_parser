@@ -14,6 +14,7 @@ import {
   filterReleases,
   firmOrderBy,
   firmWhere,
+  historyWhere,
   hrefKeeping,
   invoiceOrderBy,
   invoiceWhere,
@@ -27,6 +28,7 @@ import {
   parseAuditFilter,
   parseEventFilter,
   parseFirmFilter,
+  parseHistoryFilter,
   parseInvoiceFilter,
   parseKeyFilter,
   parseLineFilter,
@@ -343,5 +345,33 @@ describe("invoice line items", () => {
     const charges = lineSubtotal(filterInvoiceLines(b.lines, parseLineFilter({ lkind: "charge" }, sacs)).map((r) => r.line));
     expect(charges.taxablePaise).toBe(380_000);
     expect(Number.isInteger(charges.cgstPaise)).toBe(true);
+  });
+});
+
+describe("pay page: the firm's payments", () => {
+  it("is always scoped to the firm and searches invoice numbers only", () => {
+    const f = parseHistoryFilter({ hq: "order_abc", hstatus: "captured", hpurpose: "renewal" });
+    expect(historyWhere("firm_1", f)).toEqual({
+      AND: [
+        { firmId: "firm_1" },
+        { invoice: { is: { number: { contains: "order_abc", mode: "insensitive" } } } },
+        { status: "captured" },
+        { purpose: "renewal" },
+      ],
+    });
+    expect(JSON.stringify(historyWhere("firm_1", f))).not.toContain("razorpay");
+    expect(historyWhere("firm_1", parseHistoryFilter({}))).toEqual({ AND: [{ firmId: "firm_1" }] });
+  });
+
+  it("ignores the admin-only filters and the firm sort", () => {
+    expect(parseHistoryFilter({ hinvoiced: "yes", hfrom: "2026-01-01", hsort: "firm", q: "x", status: "failed" })).toEqual({
+      q: "",
+      status: "",
+      purpose: "",
+      invoiced: "",
+      from: "",
+      to: "",
+      sort: "newest",
+    });
   });
 });

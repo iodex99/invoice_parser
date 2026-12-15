@@ -9,12 +9,14 @@ import {
   auditWhere,
   firmOrderBy,
   firmWhere,
+  historyWhere,
   invoiceOrderBy,
   invoiceWhere,
   noteOrderBy,
   noteWhere,
   parseAuditFilter,
   parseFirmFilter,
+  parseHistoryFilter,
   parseInvoiceFilter,
   parseNoteFilter,
   parsePaymentFilter,
@@ -203,5 +205,21 @@ describe.skipIf(!url)("admin list filters with PostgreSQL", () => {
     expect(await titles({ nstate: "expired" })).toEqual(["Old warning"]);
     expect(await titles({ nstate: "current", nsort: "oldest" })).toEqual(["Renewal due", "New feature"]);
     expect(await titles({ nq: "feature body" })).toEqual(["New feature"]);
+  });
+
+  it("shows a pay page only its own firm's payments", async () => {
+    const other = await db.firm.create({ data: { name: "Other", contactEmail: "other@example.invalid", stateCode: "27" } });
+    await db.payment.create({
+      data: { firmId: other.id, purpose: "renewal", status: "captured", amountPaise: 1n, razorpayOrderId: "order_x1", payTokenHash: "x".padEnd(64, "0"), intent: {}, breakdown: {} },
+    });
+    const lapsed = await db.firm.findFirstOrThrow({ where: { name: "Lapsed and Co" } });
+    const orders = async (sp: Record<string, string>) => {
+      const f = parseHistoryFilter(sp);
+      return (await db.payment.findMany({ where: historyWhere(lapsed.id, f), orderBy: paymentOrderBy(f) })).map((p) => p.razorpayOrderId);
+    };
+    expect(await orders({})).toEqual(["order_paid", "order_open"]);
+    expect(await orders({ hq: "0001" })).toEqual(["order_paid"]);
+    expect(await orders({ hq: "order" })).toEqual([]);
+    expect(await orders({ hstatus: "created" })).toEqual(["order_open"]);
   });
 });

@@ -3,15 +3,37 @@ import { notFound } from "next/navigation";
 import type { InvoiceBreakdown } from "@invoice-parser/billing-engine";
 import { loadRazorpayConfig } from "@/lib/config";
 import { prisma } from "@/lib/db";
-import { inr } from "@/lib/format";
-import { purposeLabel } from "@/lib/labels";
+import { inr, ist } from "@/lib/format";
+import { paymentStatusBadge, purposeLabel } from "@/lib/labels";
 import { sha256Hex } from "@/lib/license-key";
-import { LINE_KINDS, LINE_SORTS, filterInvoiceLines, isLineFiltered, lineSubtotal, parseLineFilter, type Params } from "@/lib/list-filters";
+import {
+  HISTORY_PARAMS,
+  HISTORY_SORTS,
+  LINE_KEYS,
+  LINE_KINDS,
+  LINE_SORTS,
+  PAYMENT_PURPOSES,
+  PAYMENT_STATUSES,
+  filterInvoiceLines,
+  historyWhere,
+  hrefKeeping,
+  isLineFiltered,
+  isPaymentFiltered,
+  lineSubtotal,
+  parseHistoryFilter,
+  parseLineFilter,
+  paymentOrderBy,
+  prefixed,
+  type Params,
+} from "@/lib/list-filters";
 import { payLinkView } from "@/lib/payments/pay-link";
-import { Apply, Choice, Search, Shown } from "../../admin/list-tools";
+import { Apply, Choice, Keep, Search, Shown } from "../../admin/list-tools";
 import { CheckoutButton } from "./checkout-button";
 
 export const dynamic = "force-dynamic";
+
+const HISTORY_CAP = 50;
+const LINE_PARAMS = prefixed("l", LINE_KEYS);
 
 /** Public checkout page for one Razorpay order, reached via the unguessable link created by an admin. */
 export default async function PayPage({ params, searchParams }: { params: Promise<{ token: string }>; searchParams: Promise<Params> }) {
@@ -25,11 +47,24 @@ export default async function PayPage({ params, searchParams }: { params: Promis
   // The GST breakdown and line descriptions (plan, seats, term) computed when the order was created.
   const b = payment.breakdown as unknown as InvoiceBreakdown;
   // Filtering only changes which lines are listed: the tax and the total payable always cover the whole order.
-  const lf = parseLineFilter(await searchParams, []);
+  const sp = await searchParams;
+  const lf = parseLineFilter(sp, []);
   const filtered = isLineFiltered(lf);
   const shown = filterInvoiceLines(b.lines, lf);
   const many = b.lines.length > 1;
   const page = `/pay/${token}`;
+  // The firm's payments: date, purpose, amount, status and invoice number only (this page is reached by a link).
+  const hf = parseHistoryFilter(sp);
+  const historyFiltered = isPaymentFiltered(hf);
+  const [history, historyTotal] = await Promise.all([
+    prisma.payment.findMany({
+      where: historyWhere(payment.firmId, hf),
+      orderBy: paymentOrderBy(hf),
+      take: HISTORY_CAP,
+      select: { id: true, createdAt: true, purpose: true, amountPaise: true, status: true, invoice: { select: { number: true } } },
+    }),
+    prisma.payment.count({ where: { firmId: payment.firmId } }),
+  ]);
   return (
     <main style={{ maxWidth: 520 }}>
       <h1>Invoice Parser by Off Manual</h1>
@@ -45,9 +80,10 @@ export default async function PayPage({ params, searchParams }: { params: Promis
               <Search name="lq" value={lf.q} label="Find a line" />
               <Choice name="lkind" label="Lines" value={lf.kind} options={LINE_KINDS} />
               <Choice name="lsort" label="Sort" value={lf.sort} options={LINE_SORTS} />
+              <Keep sp={sp} keys={HISTORY_PARAMS} />
               <Apply />
             </form>
-            <Shown shown={shown.length} total={b.lines.length} filtered={filtered} clearHref={`${page}#lines`} />
+            <Shown shown={shown.length} total={b.lines.length} filtered={filtered} clearHref={`${hrefKeeping(page, sp, HISTORY_PARAMS)}#lines`} />
           </div>
         ) : null}
         <div className="table-wrap compact">
@@ -121,6 +157,61 @@ export default async function PayPage({ params, searchParams }: { params: Promis
             payToken={token}
           />
         )}
+      </div>
+      <h2 id="history">Payments by this firm</h2>
+      {historyTotal > 1 ? (
+        <>
+          <form className="row list-tools" method="get" action={`${page}#history`}>
+            <Search name="hq" value={hf.q} label="Invoice number" />
+            <Choice name="hstatus" label="Status" value={hf.status} options={PAYMENT_STATUSES} />
+            <Choice name="hpurpose" label="Purpose" value={hf.purpose} options={PAYMENT_PURPOSES} />
+            <Choice name="hsort" label="Sort" value={hf.sort} options={HISTORY_SORTS} />
+            <Keep sp={sp} keys={LINE_PARAMS} />
+            <Apply />
+          </form>
+          <Shown shown={history.length} total={historyTotal} cap={HISTORY_CAP} filtered={historyFiltered} clearHref={`${hrefKeeping(page, sp, LINE_PARAMS)}#history`} />
+        </>
+      ) : null}
+      <div className="table-wrap compact">
+        <table>
+          <thead>
+            <tr>
+              <th>Date</th>
+              <th>Payment</th>
+              <th className="num">Amount</th>
+            </tr>
+          </thead>
+          <tbody>
+            {history.length === 0 ? (
+              <tr>
+                <td colSpan={3} className="empty">
+                  No payment matches these filters.
+                </td>
+              </tr>
+            ) : null}
+            {history.map((h) => {
+              const st = paymentStatusBadge(h.status);
+              return (
+                <tr key={h.id}>
+                  <td className="nowrap">{ist(h.createdAt).slice(0, 10)}</td>
+                  <td>
+                    {purposeLabel(h.purpose)}
+                    {h.id === payment.id ? <span className="muted"> (this order)</span> : null}
+                    <div>
+                      <span className={`badge ${st.tone}`}>{st.label}</span>
+                    </div>
+                  </td>
+                  <td className="num">
+                    {inr(h.amountPaise)}
+                    <div className="muted" style={{ overflowWrap: "anywhere" }}>
+                      {h.invoice ? h.invoice.number : "no invoice"}
+                    </div>
+                  </td>
+                </tr>
+              );
+            })}
+          </tbody>
+        </table>
       </div>
     </main>
   );

@@ -358,6 +358,28 @@ export function paymentOrderBy(f: PaymentFilter): Prisma.PaymentOrderByWithRelat
   }
 }
 
+// ------------------------------------------------------------------------------------------------ pay page: the firm's payments
+// Public page reached by a bearer link, so the history shows only date, purpose, amount, status and invoice number,
+// and its search matches invoice numbers only: never Razorpay ids, failure codes or other firms. Parameters start
+// with "h".
+
+export const HISTORY_PARAMS = prefixed("h", ["q", "status", "purpose", "sort"]);
+
+export const HISTORY_SORTS = PAYMENT_SORTS.filter((o) => o.value !== "firm");
+
+export function parseHistoryFilter(sp: Params): PaymentFilter {
+  const f = parsePaymentFilter(sp, "h");
+  return { ...f, invoiced: "", from: "", to: "", sort: f.sort === "firm" ? "newest" : f.sort };
+}
+
+export function historyWhere(firmId: string, f: PaymentFilter): Prisma.PaymentWhereInput {
+  const and: Prisma.PaymentWhereInput[] = [{ firmId }];
+  for (const w of words(f.q)) and.push({ invoice: { is: { number: { contains: w, mode: "insensitive" } } } });
+  if (f.status) and.push({ status: f.status });
+  if (f.purpose) and.push({ purpose: f.purpose });
+  return { AND: and };
+}
+
 // ------------------------------------------------------------------------------------------------ webhook events
 // These share the payments page, so their parameters start with "e" to keep the two forms apart.
 

@@ -180,6 +180,10 @@ All notable changes. Versions follow semantic versioning. Dates are IST.
   app and shown once with *Copy all*. Each person created is audited.
 - **Companies are chosen from a dropdown** with a find box, *Choose all* and removable chips, in New user and Edit
   user.
+- **Pay page payment history with filters and sorting:** the checkout page lists the firm's payments (date,
+  purpose, status, amount and invoice number only; this order is marked) with an invoice-number search, status
+  and purpose filters and newest, oldest or amount order. Because a checkout link is a bearer link, it never
+  shows Razorpay ids, failure codes or other firms, and the search cannot match Razorpay ids.
 - **Pay page line filters and sorting:** the public checkout page lists an order's lines with *Find a line*,
   charges or credits and sorting (when the order has more than one line), numbered as on the order, with a
   *Lines shown* subtotal. The tax rows and *Total payable* always cover the whole order and are never filtered.
