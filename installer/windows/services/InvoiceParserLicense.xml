@@ -1,4 +1,4 @@
-<!-- WinSW v2 service definition. install-services.ps1 sets the logon account to the virtual account NT SERVICE\InvoiceParserLicense. -->
+<!-- WinSW v2 service definition. install-services.ps1 sets the logon account to the virtual account NT SERVICE\InvoiceParserLicense and stamps the @...@ values. -->
 <service>
   <id>InvoiceParserLicense</id>
   <name>Invoice Parser - License Agent</name>
@@ -7,6 +7,7 @@
   <workingdirectory>%BASE%\..\server</workingdirectory>
   <env name="IP_DATA_DIR" value="%ProgramData%\InvoiceParser\data"/>
   <env name="IP_LICENSE_SERVER_URL" value="@LICENSE_SERVER_URL@"/>
+  <env name="IP_APP_VERSION" value="@APP_VERSION@"/>
   <startmode>Automatic</startmode>
   <delayedAutoStart/>
   <onfailure action="restart" delay="10 sec"/>

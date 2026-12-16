@@ -25,6 +25,59 @@ Accounts made as *Reviewer* in earlier versions work exactly like *User*. Users 
 everyone sees a banner when payment is due (15 days before the subscription ends), overdue, or the app is
 read-only, and is asked to tell the Firm Admin.
 
+## Install on the firm's server
+
+You need one file, `InvoiceParser-Server-Setup-<version>.exe`, and a Windows administrator account on the
+server. Before running it, right-click it → *Properties* → *Digital Signatures*: the signer must be Off Manual.
+
+**The wizard asks:**
+
+1. The licence agreement.
+2. The folder (keep the one shown).
+3. *Licence:* the licence server address, already filled in (change it only if Off Manual tells you to), and
+   your licence key `XXXX-XXXX-XXXX-XXXX` from the welcome e-mail. The key is optional: without it, activate
+   later in the app (*Licence*). A server without internet access leaves the address empty and imports a licence
+   file in the app instead.
+4. *Install.* This takes a few minutes: the services are set up, locked down and started.
+5. *Finish*, with **Open Invoice Parser** ticked.
+
+**After installing:** Invoice Parser opens with first-run setup. Create the first Firm Admin there, with a strong
+password, and turn on two-step sign-in. If you entered a key, the licence usually activates on its own within a
+minute of the installation. If *Licence* still shows no licence after a few minutes (a mistyped key, no internet),
+enter the key there again; if it fails there, that screen says why. The installer keeps no copy of
+the key.
+
+**Silent install** (for IT, from an administrator command prompt):
+
+```
+InvoiceParser-Server-Setup-<version>.exe /S /LICENSEKEY=XXXX-XXXX-XXXX-XXXX
+```
+
+`/LICENSESERVER=https://…` sets another licence server. Windows can record command lines in its security log,
+so where that is turned on, prefer leaving the key out and entering it in the app.
+
+**Updates.** The licence agent checks for updates once a day, downloads the new installer and checks it
+against Off Manual's signed release list. The app then shows that an update is ready. A Firm Admin clicks
+**Install update**. The server then:
+
+1. checks the file again (size, SHA-256 and Off Manual's digital signature);
+2. takes a backup;
+3. installs the new version.
+
+All settings and data are kept. The app is unavailable for a few minutes; sign in again afterwards. You can
+also update by running the newer `InvoiceParser-Server-Setup-<version>.exe` on the server. An upgrade skips the
+folder and licence questions and keeps everything.
+
+**Going back (rollback).** Every upgrade keeps the previous version and a backup made just before it. If the new
+version does not work, an administrator runs, on the server:
+
+```
+powershell -ExecutionPolicy Bypass -File "C:\Program Files\Off Manual\Invoice Parser\scripts\rollback.ps1" -InstallDir "C:\Program Files\Off Manual\Invoice Parser"
+```
+
+This returns to the previous version and to the data as it was just before the upgrade. Work done after the
+upgrade is lost, so tell Off Manual support before you run it.
+
 ## First day (Firm Admin)
 
 The **Dashboard** shows a getting-started checklist. Work through it top to bottom:

@@ -1,4 +1,4 @@
-<!-- WinSW v2 service definition. install-services.ps1 sets the logon account to the virtual account NT SERVICE\InvoiceParserWorker. -->
+<!-- WinSW v2 service definition. install-services.ps1 sets the logon account to the virtual account NT SERVICE\InvoiceParserWorker and stamps the @...@ values. -->
 <service>
   <id>InvoiceParserWorker</id>
   <name>Invoice Parser - Document Worker</name>
@@ -6,6 +6,7 @@
   <executable>%BASE%\..\server\invoice-parser-worker.exe</executable>
   <workingdirectory>%BASE%\..\server</workingdirectory>
   <env name="IP_DATA_DIR" value="%ProgramData%\InvoiceParser\data"/>
+  <env name="IP_APP_VERSION" value="@APP_VERSION@"/>
   <startmode>Automatic</startmode>
   <delayedAutoStart/>
   <onfailure action="restart" delay="10 sec"/>

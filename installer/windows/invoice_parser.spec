@@ -1,4 +1,5 @@
-# PyInstaller build of the firm-local server: one folder, five executables sharing the same libraries.
+# PyInstaller build of the firm-local server: one folder, four executables (api, worker, license agent, admin)
+# sharing the same libraries.
 #   pyinstaller --noconfirm --clean installer/windows/invoice_parser.spec
 # Run from the repository root after `uv sync --group build` and `python scripts/fetch_models.py`.
 # ruff: noqa
