@@ -1,5 +1,6 @@
 import { Prisma, type PrismaClient } from "@prisma/client";
 import { dbDateToIst } from "../ist";
+import { compareSemver } from "../releases/semver";
 import type { IssuedTokenRecord, LicenseRecord, LicensingRepo } from "./service";
 
 const include = {
@@ -22,7 +23,8 @@ function toRecord(row: Row): LicenseRecord {
           planCode: sub.plan.code,
           planGraceDays: sub.plan.graceDays,
           periodStart: dbDateToIst(sub.currentPeriodStart),
-          periodEnd: dbDateToIst(sub.currentPeriodEnd),
+          periodEnd: sub.currentPeriodEnd ? dbDateToIst(sub.currentPeriodEnd) : null,
+          updatesUntil: sub.updatesUntil ? dbDateToIst(sub.updatesUntil) : null,
         }
       : null,
     boundInstallationId: row.installation?.installationId ?? null,
@@ -80,5 +82,14 @@ export class PrismaLicensingRepo implements LicensingRepo {
 
   async recordIssuedToken(t: IssuedTokenRecord): Promise<void> {
     await this.db.issuedToken.create({ data: t });
+  }
+
+  async currentStableRelease(): Promise<{ version: string; minSupportedVersion: string; releasedAt: Date } | null> {
+    const rows = await this.db.release.findMany({
+      where: { channel: "stable", rolledBack: false },
+      select: { version: true, minSupportedVersion: true, releasedAt: true },
+    });
+    rows.sort((a, b) => compareSemver(b.version, a.version));
+    return rows[0] ?? null;
   }
 }

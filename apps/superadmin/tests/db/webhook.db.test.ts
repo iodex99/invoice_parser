@@ -11,6 +11,7 @@ import { getAppConfig } from "@/lib/config";
 import { hmacSha256Hex } from "@/lib/payments/razorpay-signature";
 import { PrismaWebhookRepo } from "@/lib/payments/prisma-webhook-repo";
 import { handleRazorpayWebhook } from "@/lib/payments/webhook";
+import { setupFeeForNewOrder } from "@/lib/setup-fee";
 
 const url = process.env.TEST_DATABASE_URL;
 const SECRET = "whsec_db_test_placeholder";
@@ -87,7 +88,7 @@ describe.skipIf(!url)("Razorpay webhook with PostgreSQL", () => {
     expect(r).toEqual({ status: 200, body: { status: "processed", outcome: "captured" } });
 
     const sub = await db.subscription.findUniqueOrThrow({ where: { firmId } });
-    expect(sub.currentPeriodEnd.toISOString().slice(0, 10)).toBe("2027-01-01");
+    expect(sub.currentPeriodEnd?.toISOString().slice(0, 10)).toBe("2027-01-01");
     const invoices = await db.invoice.findMany();
     expect(invoices).toHaveLength(1);
     expect(invoices[0]!.number).toBe("OM/2026-27/00001");
@@ -102,7 +103,7 @@ describe.skipIf(!url)("Razorpay webhook with PostgreSQL", () => {
     expect((await deliver("evt_db_2", "order_DB0001", "pay_DB0001", amount)).body.outcome).toBe("already_captured");
     expect(await db.invoice.count()).toBe(1);
     const again = await db.subscription.findUniqueOrThrow({ where: { firmId } });
-    expect(again.currentPeriodEnd.toISOString().slice(0, 10)).toBe("2027-01-01");
+    expect(again.currentPeriodEnd?.toISOString().slice(0, 10)).toBe("2027-01-01");
   });
 
   it("records when a payment was captured and when an attempt failed, for the pay page timeline", async () => {
@@ -137,7 +138,7 @@ describe.skipIf(!url)("Razorpay webhook with PostgreSQL", () => {
     expect(numbers).toEqual(["OM/2026-27/00001", "OM/2026-27/00002", "OM/2026-27/00003", "OM/2026-27/00004"]);
     // four paid renewals extend the term by four months; none is lost to a concurrent read-modify-write
     const sub = await db.subscription.findUniqueOrThrow({ where: { firmId } });
-    expect(sub.currentPeriodEnd.toISOString().slice(0, 10)).toBe("2027-04-01");
+    expect(sub.currentPeriodEnd?.toISOString().slice(0, 10)).toBe("2027-04-01");
   });
 
   it("snapshots the buyer's and supplier's details on the invoice, so a later firm edit does not change it", async () => {
@@ -181,9 +182,68 @@ describe.skipIf(!url)("Razorpay webhook with PostgreSQL", () => {
     const sub = await db.subscription.findUniqueOrThrow({ where: { firmId } });
     expect(sub.seats).toBe(5);
     expect(sub.pendingSeats).toBeNull();
-    expect(sub.currentPeriodEnd.toISOString().slice(0, 10)).toBe("2026-12-01");
+    expect(sub.currentPeriodEnd?.toISOString().slice(0, 10)).toBe("2026-12-01");
     const log = await db.adminAuditLog.findFirstOrThrow({ where: { action: "subscription.seat_decrease_cancelled" } });
     expect(log).toMatchObject({ adminUserId: null, targetType: "firm", targetId: firmId });
     expect(log.details).toMatchObject({ purpose: "seat_increase", cancelledPendingSeats: 2, seats: 5 });
+  });
+
+  it("starts a one-time licence on its first payment, with no end date, its updates period and the setup fee paid", async () => {
+    const plan = await db.plan.create({
+      data: {
+        code: "once",
+        name: "Lifetime",
+        kind: "one_time",
+        perSeatMonthlyPaise: 0n,
+        perSeatAnnualPaise: 0n,
+        oneTimePerSeatPaise: 1_000_000n,
+        setupFeePaise: 500_000n,
+        updatesMonths: 12,
+      },
+    });
+    const firm = await db.firm.create({ data: { name: "Test Firm (TEST)", contactEmail: "ops@example.invalid", stateCode: "27" } });
+    const sub = await db.subscription.create({
+      data: {
+        firmId: firm.id,
+        planId: plan.id,
+        seats: 2,
+        interval: "year",
+        status: "pending",
+        anchorDay: 20,
+        currentPeriodStart: new Date("2026-11-20T00:00:00Z"),
+        currentPeriodEnd: null,
+      },
+    });
+    expect(await setupFeeForNewOrder(db, sub, plan, NOW)).toEqual({ fee: 500_000, onOpenLink: false });
+
+    const breakdown = computeGstInvoice(
+      [
+        { description: "Invoice Parser Lifetime: 2 seat(s), one-time licence", taxablePaise: 2_000_000 },
+        { description: "Installation and setup (one-time)", taxablePaise: 500_000 },
+      ],
+      { supplierStateCode: "27", customerStateCode: "27" },
+    );
+    await db.payment.create({
+      data: {
+        firmId: firm.id,
+        purpose: "purchase",
+        amountPaise: BigInt(breakdown.totalPaise),
+        razorpayOrderId: "order_DB0040",
+        payTokenHash: randomBytes(32).toString("hex"),
+        intent: { purpose: "purchase", planId: plan.id, planCode: "once", seats: 2, interval: "year", kind: "one_time", term: null, updatesMonths: 12, setupFeePaise: 500_000 },
+        breakdown: JSON.parse(JSON.stringify(breakdown)),
+      },
+    });
+    // While that link is open, a second link does not ask for the setup fee again.
+    expect(await setupFeeForNewOrder(db, sub, plan, NOW)).toEqual({ fee: 0, onOpenLink: true });
+
+    expect((await deliver("evt_db_40", "order_DB0040", "pay_DB0040", breakdown.totalPaise)).body.outcome).toBe("captured");
+    const after = await db.subscription.findUniqueOrThrow({ where: { firmId: firm.id } });
+    expect(after.status).toBe("active");
+    expect(after.currentPeriodEnd).toBeNull();
+    expect(after.currentPeriodStart.toISOString().slice(0, 10)).toBe("2026-11-20");
+    expect(after.updatesUntil?.toISOString().slice(0, 10)).toBe("2027-11-20");
+    expect(after.setupFeePaidAt).toEqual(NOW);
+    expect(await setupFeeForNewOrder(db, after, plan, NOW)).toEqual({ fee: 0, onOpenLink: false });
   });
 });

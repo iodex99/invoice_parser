@@ -113,11 +113,13 @@ describe("firms", () => {
   it("splits renewals at today and 30 days on (paid until is exclusive)", () => {
     const today = "2026-12-15";
     const end = (renewal: string) => firmWhere(parseFirmFilter({ renewal }, plans), today);
-    expect(end("overdue")).toEqual({ AND: [{ subscription: { is: { currentPeriodEnd: { lte: new Date("2026-12-15T00:00:00Z") } } } }] });
+    expect(end("overdue")).toEqual({ AND: [{ subscription: { is: { status: { not: "pending" }, currentPeriodEnd: { lte: new Date("2026-12-15T00:00:00Z") } } } }] });
     expect(end("soon")).toEqual({
-      AND: [{ subscription: { is: { currentPeriodEnd: { gt: new Date("2026-12-15T00:00:00Z"), lte: new Date("2027-01-14T00:00:00Z") } } } }],
+      AND: [{ subscription: { is: { status: { not: "pending" }, currentPeriodEnd: { gt: new Date("2026-12-15T00:00:00Z"), lte: new Date("2027-01-14T00:00:00Z") } } } }],
     });
-    expect(end("later")).toEqual({ AND: [{ subscription: { is: { currentPeriodEnd: { gt: new Date("2027-01-14T00:00:00Z") } } } }] });
+    expect(end("later")).toEqual({ AND: [{ subscription: { is: { status: { not: "pending" }, currentPeriodEnd: { gt: new Date("2027-01-14T00:00:00Z") } } } }] });
+    expect(end("no_end")).toEqual({ AND: [{ subscription: { is: { status: { not: "pending" }, currentPeriodEnd: null } } }] });
+    expect(end("pending")).toEqual({ AND: [{ subscription: { is: { status: "pending" } } }] });
     expect(end("none")).toEqual({ AND: [{ subscription: { is: null } }] });
   });
 
@@ -129,7 +131,7 @@ describe("firms", () => {
 
   it("sorts with a stable tie-break", () => {
     expect(firmOrderBy(parseFirmFilter({}, plans))).toEqual([{ name: "asc" }, { id: "asc" }]);
-    expect(firmOrderBy(parseFirmFilter({ sort: "paid_until" }, plans))).toEqual([{ subscription: { currentPeriodEnd: "asc" } }, { name: "asc" }]);
+    expect(firmOrderBy(parseFirmFilter({ sort: "paid_until" }, plans))).toEqual([{ subscription: { currentPeriodEnd: { sort: "asc", nulls: "last" } } }, { name: "asc" }]);
     expect(firmOrderBy(parseFirmFilter({ sort: "seats" }, plans))[0]).toEqual({ subscription: { seats: "desc" } });
   });
 });

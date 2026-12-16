@@ -3,12 +3,24 @@ import { notFound } from "next/navigation";
 import { toIstDate } from "@invoice-parser/billing-engine";
 import { requirePageAdmin } from "@/lib/auth/session";
 import { can } from "@/lib/auth/roles";
-import { quotePlanChange, quoteRenewal, quoteSeatChange, type Quote } from "@/lib/billing";
+import {
+  planTerm,
+  quotePlanChange,
+  quotePurchase,
+  quoteRenewal,
+  quoteSeatChange,
+  quoteSetupFee,
+  quoteUpdatesRenewal,
+  setupFeeDue,
+  termText,
+  type Quote,
+} from "@/lib/billing";
 import { getAppConfig } from "@/lib/config";
 import { prisma } from "@/lib/db";
 import { bpPlain, inr, ist, rupeesPlain } from "@/lib/format";
 import { dbDateDisplay } from "@/lib/ist";
-import { paymentStatusBadge, purposeLabel, severityTone } from "@/lib/labels";
+import { paymentStatusBadge, planKindLabel, purposeLabel, severityTone, subscriptionStatusLabel } from "@/lib/labels";
+import { setupFeeForNewOrder } from "@/lib/setup-fee";
 import {
   INVOICE_PARAMS,
   INVOICE_SORTS,
@@ -49,6 +61,8 @@ import {
 } from "@/lib/list-filters";
 import { defaultStartSelection, sortPlansForPicker } from "@/lib/plan-picker";
 import {
+  cancelPendingSubscription,
+  changeFreePlan,
   createNotification,
   revokeLicenseKey,
   scheduleSeatDecrease,
@@ -60,17 +74,29 @@ import {
 } from "../../actions";
 import { Apply, Choice, DateRange, Keep, Search as SearchBox, Shown } from "../../list-tools";
 import { LineItems } from "../../line-items";
-import { LicenseKeyForm, OrderForm, StartSubscriptionForm } from "./client-forms";
+import { LicenseKeyForm, OfflineLicenseForm, OrderForm, StartSubscriptionForm } from "./client-forms";
 
 /** Each table on this page has its own filter form; the parameters of one are kept when another is applied. */
 const QUOTE_PARAMS = ["seats", "plan", "interval"] as const;
 const P_PARAMS = prefixed("p", PAYMENT_PARAMS);
 const I_PARAMS = prefixed("i", INVOICE_PARAMS);
-/** Line filters of the three quote previews: renewal "r", seat change "s", plan change "c". */
-const QUOTE_LINE_PARAMS = ["r", "s", "c"].flatMap((x) => prefixed(x, LINE_KEYS));
+/** Line filters of the quote previews: renewal or first payment "r", seat change "s", plan change "c", updates "u", setup fee "f". */
+const QUOTE_LINE_PARAMS = ["r", "s", "c", "u", "f"].flatMap((x) => prefixed(x, LINE_KEYS));
 const ALL_PARAMS = [...QUOTE_PARAMS, ...QUOTE_LINE_PARAMS, ...KEY_PARAMS, ...P_PARAMS, ...I_PARAMS, ...NOTE_PARAMS];
 const except = (own: readonly string[]) => ALL_PARAMS.filter((k) => !own.includes(k));
 const ROW_CAP = 50;
+
+type PlanRow = Awaited<ReturnType<typeof prisma.plan.findMany>>[number];
+
+/** What a plan gives, in words, for the plan pickers. */
+function planSummary(p: PlanRow): string {
+  const setup = p.setupFeePaise > 0n ? `; setup fee ${inr(p.setupFeePaise)}` : "";
+  if (p.kind === "recurring") return `Recurring: ${inr(p.perSeatMonthlyPaise)}/seat/month or ${inr(p.perSeatAnnualPaise)}/seat/year${setup}.`;
+  const term = termText(planTerm(p));
+  if (p.kind === "free") return `Free: ${term === "no end date" ? "no end date" : `lasts ${term}`}${setup}.`;
+  const updates = p.updatesMonths === null ? "every update included" : `updates for ${p.updatesMonths} month(s)${p.updatesRenewalPaise !== null ? `, then ${inr(p.updatesRenewalPaise)} per renewal` : ""}`;
+  return `One-time: ${inr(p.oneTimePerSeatPaise)}/seat${p.oneTimeBaseFeePaise > 0n ? ` + ${inr(p.oneTimeBaseFeePaise)}` : ""}, ${term === "no end date" ? "no end date" : `lasts ${term}`}, ${updates}${setup}.`;
+}
 
 /** Where a quote preview sits on the page, so its line filters can name their parameters and return to it. */
 type QuoteSpot = { sp: Params; page: string; prefix: string; anchor: string };
@@ -144,23 +170,42 @@ export default async function FirmPage({ params, searchParams }: { params: Promi
   let seatQuote: Quote | null = null;
   let planQuote: Quote | null = null;
   let renewalQuote: Quote | null = null;
+  let purchaseQuote: Quote | null = null;
+  let updatesQuote: Quote | null = null;
+  let setupQuote: Quote | null = null;
+  let setupOnOpenLink = false;
   let quoteError: string | null = null;
+  const freePlans = plans.filter((p) => p.kind === "free");
   if (sub) {
     try {
-      renewalQuote = quoteRenewal(firm, sub, sub.plan, today, cfg.supplierStateCode);
-      if (qp.seats && /^\d{1,6}$/.test(qp.seats) && !qp.plan) {
-        seatQuote = quoteSeatChange(firm, sub, sub.plan, Number(qp.seats), today, cfg.supplierStateCode);
-      }
-      if (qp.plan) {
-        const newPlan = plans.find((p) => p.id === qp.plan);
-        const interval = qp.interval === "year" || qp.interval === "month" ? qp.interval : sub.interval;
-        const seats = qp.seats && /^\d{1,6}$/.test(qp.seats) ? Number(qp.seats) : sub.seats;
-        if (newPlan) planQuote = quotePlanChange(firm, sub, sub.plan, newPlan, seats, interval, today, cfg.supplierStateCode);
+      // The setup fee goes on the next payment link, unless a recent unpaid link already carries it.
+      const setup = await setupFeeForNewOrder(prisma, sub, sub.plan);
+      setupOnOpenLink = setup.onOpenLink;
+      if (sub.status === "pending") {
+        purchaseQuote = quotePurchase(firm, sub, sub.plan, today, cfg.supplierStateCode, setup.fee);
+      } else {
+        renewalQuote = quoteRenewal(firm, sub, sub.plan, today, cfg.supplierStateCode, setup.fee);
+        if (sub.plan.kind === "one_time") updatesQuote = quoteUpdatesRenewal(firm, sub, sub.plan, today, cfg.supplierStateCode, setup.fee);
+        if (setup.fee > 0) setupQuote = quoteSetupFee(firm, sub, sub.plan, cfg.supplierStateCode, setup.fee);
+        if (qp.seats && /^\d{1,6}$/.test(qp.seats) && !qp.plan) {
+          seatQuote = quoteSeatChange(firm, sub, sub.plan, Number(qp.seats), today, cfg.supplierStateCode, setup.fee);
+        }
+        if (qp.plan) {
+          const newPlan = plans.find((p) => p.id === qp.plan);
+          const interval = qp.interval === "year" || qp.interval === "month" ? qp.interval : sub.interval;
+          const seats = qp.seats && /^\d{1,6}$/.test(qp.seats) ? Number(qp.seats) : sub.seats;
+          if (newPlan) {
+            const fee = (await setupFeeForNewOrder(prisma, sub, newPlan)).fee;
+            planQuote = quotePlanChange(firm, sub, sub.plan, newPlan, seats, interval, today, cfg.supplierStateCode, fee);
+          }
+        }
       }
     } catch (e) {
       quoteError = (e as Error).message;
     }
   }
+  const setupDue = sub ? setupFeeDue(sub, sub.plan) : 0;
+  const status = sub ? subscriptionStatusLabel(sub.status) : null;
 
   return (
     <>
@@ -208,19 +253,40 @@ export default async function FirmPage({ params, searchParams }: { params: Promi
           {sub ? (
             <>
               <div>
-                {sub.plan.name} ({sub.plan.code}), {sub.seats} seat(s), billed per {sub.interval}
+                {sub.plan.name} ({sub.plan.code}), {sub.seats} seat(s),{" "}
+                {sub.plan.kind === "recurring" ? `billed per ${sub.interval}` : `${planKindLabel(sub.plan.kind).toLowerCase()} plan`}
               </div>
               <div>
-                Status: <span className={`badge ${sub.status === "active" ? "ok" : "bad"}`}>{sub.status}</span>
+                Status: <span className={`badge ${status?.tone ?? ""}`}>{status?.label}</span>
               </div>
-              <div>
-                Paid term: {dbDateDisplay(sub.currentPeriodStart)} to {dbDateDisplay(sub.currentPeriodEnd)} (exclusive, IST)
-              </div>
+              {sub.status === "pending" ? (
+                <div>The licence starts on the date of the first payment; until then the firm's app does not activate.</div>
+              ) : (
+                <div>
+                  {sub.plan.kind === "free" ? "Licence term" : "Paid term"}: {dbDateDisplay(sub.currentPeriodStart)} to{" "}
+                  {sub.currentPeriodEnd ? `${dbDateDisplay(sub.currentPeriodEnd)} (exclusive, IST)` : "no end date"}
+                </div>
+              )}
+              {sub.plan.kind === "one_time" && sub.status !== "pending" ? (
+                <div>{sub.updatesUntil ? `Updates included until ${dbDateDisplay(sub.updatesUntil)} (exclusive)` : "Every update included"}</div>
+              ) : null}
+              {sub.setupFeePaidAt ? (
+                <div className="muted">Setup fee paid on {ist(sub.setupFeePaidAt).slice(0, 10)}.</div>
+              ) : setupDue > 0 ? (
+                <div className="notice">
+                  Setup fee due: {inr(setupDue)} + GST{setupOnOpenLink ? ", on an open payment link" : ", added to the next payment link"}.
+                </div>
+              ) : null}
               {sub.pendingSeats !== null ? <div className="notice">Seats drop to {sub.pendingSeats} at the next renewal.</div> : null}
               {canBill ? (
                 <form action={setSubscriptionStatus} className="row" style={{ marginTop: 8 }}>
                   <input type="hidden" name="firmId" value={firm.id} />
-                  <select name="status" defaultValue={sub.status}>
+                  <select name="status" defaultValue={sub.status === "pending" ? "" : sub.status}>
+                    {sub.status === "pending" ? (
+                      <option value="" disabled>
+                        waiting for first payment
+                      </option>
+                    ) : null}
                     <option value="active">active</option>
                     <option value="past_due">past_due</option>
                     <option value="suspended">suspended</option>
@@ -236,7 +302,7 @@ export default async function FirmPage({ params, searchParams }: { params: Promi
             startDefault ? (
               <StartSubscriptionForm
                 firmId={firm.id}
-                plans={plans.map((p) => ({ id: p.id, label: `${p.name} (${p.code})`, minSeats: p.minSeats, maxSeats: p.maxSeats }))}
+                plans={plans.map((p) => ({ id: p.id, label: `${p.name} (${p.code})`, minSeats: p.minSeats, maxSeats: p.maxSeats, kind: p.kind, summary: planSummary(p) }))}
                 defaultPlanId={startDefault.plan.id}
                 defaultSeats={startDefault.seats}
               />
@@ -249,13 +315,82 @@ export default async function FirmPage({ params, searchParams }: { params: Promi
         </div>
       </div>
 
-      {sub && canBill ? (
+      {sub && canBill && sub.status === "pending" ? (
+        <>
+          <h2>First payment</h2>
+          <div className="card">
+            {quoteError ? <div className="error">{quoteError}</div> : null}
+            {purchaseQuote ? <QuoteView quote={purchaseQuote} at={{ sp, page, prefix: "r", anchor: "renewal-lines" }} /> : null}
+            {purchaseQuote?.intent ? <OrderForm firmId={firm.id} purpose="purchase" label="Create Razorpay order for the first payment" /> : null}
+            <form action={cancelPendingSubscription} style={{ marginTop: 8 }}>
+              <input type="hidden" name="firmId" value={firm.id} />
+              <button type="submit" className="secondary">
+                Cancel this start (to start again with another plan)
+              </button>
+            </form>
+          </div>
+        </>
+      ) : null}
+
+      {sub && canBill && sub.status !== "pending" ? (
         <>
           <h2>Renewal</h2>
           <div className="card">
             {renewalQuote ? <QuoteView quote={renewalQuote} at={{ sp, page, prefix: "r", anchor: "renewal-lines" }} /> : null}
-            <OrderForm firmId={firm.id} purpose="renewal" label="Create Razorpay renewal order" />
+            {renewalQuote?.intent ? <OrderForm firmId={firm.id} purpose="renewal" label="Create Razorpay renewal order" /> : null}
           </div>
+
+          {updatesQuote ? (
+            <>
+              <h2>Updates renewal</h2>
+              <div className="card">
+                <QuoteView quote={updatesQuote} at={{ sp, page, prefix: "u", anchor: "updates-lines" }} />
+                {updatesQuote.intent ? <OrderForm firmId={firm.id} purpose="updates_renewal" label="Create Razorpay order for the updates renewal" /> : null}
+              </div>
+            </>
+          ) : null}
+
+          {setupQuote?.intent ? (
+            <>
+              <h2>Setup fee</h2>
+              <div className="card">
+                <div className="muted">The setup fee is also added to the next renewal, seat or plan link; use this to collect it on its own.</div>
+                <QuoteView quote={setupQuote} at={{ sp, page, prefix: "f", anchor: "setup-lines" }} />
+                <OrderForm firmId={firm.id} purpose="setup_fee" label="Create Razorpay order for the setup fee" />
+              </div>
+            </>
+          ) : null}
+
+          {freePlans.length ? (
+            <>
+              <h2>Change free plan</h2>
+              <div className="card">
+                <form action={changeFreePlan} className="row">
+                  <input type="hidden" name="firmId" value={firm.id} />
+                  <label>
+                    Free plan
+                    <select name="planId" defaultValue={sub.plan.kind === "free" ? sub.planId : freePlans[0]!.id}>
+                      {freePlans.map((p) => (
+                        <option key={p.id} value={p.id}>
+                          {p.name} ({p.code}), {termText(planTerm(p))}
+                        </option>
+                      ))}
+                    </select>
+                  </label>
+                  <label>
+                    Seats
+                    <input name="seats" type="number" min={1} defaultValue={sub.seats} required />
+                  </label>
+                  <button type="submit" className="secondary">
+                    Apply without payment
+                  </button>
+                </form>
+                <div className="muted">
+                  Starts the free plan's term today (this also extends a trial). No refund or credit is made for a paid plan left behind.
+                </div>
+              </div>
+            </>
+          ) : null}
 
           <h2>Change seats</h2>
           <div className="card">
@@ -266,7 +401,7 @@ export default async function FirmPage({ params, searchParams }: { params: Promi
                 <input name="seats" type="number" min={1} defaultValue={qp.seats ?? sub.seats} />
               </label>
               <button type="submit" className="secondary">
-                Preview proration
+                {sub.plan.kind === "recurring" ? "Preview proration" : "Preview"}
               </button>
             </form>
             {quoteError ? <div className="error">{quoteError}</div> : null}
@@ -296,7 +431,7 @@ export default async function FirmPage({ params, searchParams }: { params: Promi
                 <select name="plan" defaultValue={qp.plan ?? sub.planId}>
                   {plans.map((p) => (
                     <option key={p.id} value={p.id}>
-                      {p.name} ({p.code})
+                      {p.name} ({p.code}), {planKindLabel(p.kind).toLowerCase()}
                     </option>
                   ))}
                 </select>
@@ -306,7 +441,7 @@ export default async function FirmPage({ params, searchParams }: { params: Promi
                 <input name="seats" type="number" min={1} defaultValue={qp.seats ?? sub.seats} />
               </label>
               <label>
-                Interval
+                Interval (recurring plans)
                 <select name="interval" defaultValue={qp.interval ?? sub.interval}>
                   <option value="month">month</option>
                   <option value="year">year</option>
@@ -354,6 +489,18 @@ export default async function FirmPage({ params, searchParams }: { params: Promi
                 <input name="customBaseFeeAnnual" defaultValue={rupeesPlain(sub.customBaseFeeAnnualPaise)} />
               </label>
               <label>
+                One-time price per seat (Rs)
+                <input name="customOneTimePerSeat" defaultValue={rupeesPlain(sub.customOneTimePerSeatPaise)} />
+              </label>
+              <label>
+                One-time flat fee (Rs)
+                <input name="customOneTimeBaseFee" defaultValue={rupeesPlain(sub.customOneTimeBaseFeePaise)} />
+              </label>
+              <label>
+                Setup fee (Rs, 0 = waive)
+                <input name="customSetupFee" defaultValue={rupeesPlain(sub.customSetupFeePaise)} />
+              </label>
+              <label>
                 Discount
                 <select name="discountType" defaultValue={sub.discountPercentBp !== null ? "percent" : sub.discountFixedPaise !== null ? "fixed" : "none"}>
                   <option value="none">none</option>
@@ -372,7 +519,10 @@ export default async function FirmPage({ params, searchParams }: { params: Promi
                 Save pricing
               </button>
             </form>
-            <div className="muted">Blank = plan list price. Display values only; amounts are parsed to integer paise server-side.</div>
+            <div className="muted">
+              Blank = the plan's price. The discount applies to plan prices, not to the setup fee or an updates renewal. Display values only;
+              amounts are parsed to integer paise server-side.
+            </div>
           </div>
         </>
       ) : null}
@@ -458,6 +608,23 @@ export default async function FirmPage({ params, searchParams }: { params: Promi
       {can(admin.role, "licenses:write") ? (
         <div className="card" style={{ marginTop: 12 }}>
           <LicenseKeyForm firmId={firm.id} />
+          {firm.licenseKeys.some((k) => k.status === "active") ? (
+            <>
+              <h3>Offline licence file</h3>
+              <div className="muted">
+                For a server without internet access: the firm reads its installation ID from the Licence screen and imports the file
+                there. It is valid for the current paid term; a renewal needs a new file.
+              </div>
+              {firm.licenseKeys
+                .filter((k) => k.status === "active")
+                .map((k) => (
+                  <div key={k.id} style={{ marginTop: 8 }}>
+                    <div className="mono">XXXX-XXXX-XXXX-{k.last4}</div>
+                    <OfflineLicenseForm licenseId={k.id} />
+                  </div>
+                ))}
+            </>
+          ) : null}
         </div>
       ) : null}
 

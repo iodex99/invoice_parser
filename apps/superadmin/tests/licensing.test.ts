@@ -3,7 +3,7 @@ import { describe, expect, it } from "vitest";
 import { publicKeyFromRaw, rawPublicKey, verifyEnvelope } from "@/lib/envelope";
 import { hashLicenseKey } from "@/lib/license-key";
 import { MemoryLicensingRepo } from "@/lib/licensing/memory-repo";
-import { activateLicense, refreshLicense, type LicenseRecord, type LicensingDeps } from "@/lib/licensing/service";
+import { activateLicense, issueOfflineLicense, refreshLicense, type LicenseRecord, type LicensingDeps } from "@/lib/licensing/service";
 
 const KEY = "ABCD-EFGH-JKMN-PQRS";
 const { privateKey } = generateKeyPairSync("ed25519");
@@ -17,7 +17,7 @@ function setup(overrides: Partial<Omit<LicenseRecord, "boundInstallationId">> = 
     keyHash: hashLicenseKey(KEY),
     status: "active",
     firm: { id: "firm_1", name: "Mehta & Co", status: "active", graceDaysOverride: null },
-    subscription: { status: "active", seats: 5, planCode: "pro", planGraceDays: 10, periodStart: "2026-04-01", periodEnd: "2027-04-01" },
+    subscription: { status: "active", seats: 5, planCode: "pro", planGraceDays: 10, periodStart: "2026-04-01", periodEnd: "2027-04-01", updatesUntil: null },
     ...overrides,
   });
   const deps: LicensingDeps = { repo, signingKey: { keyId: "k1", privateKey }, now: () => NOW, defaultGraceDays: 15 };
@@ -49,6 +49,7 @@ describe("activate", () => {
       valid_until: "2027-03-31T18:30:00Z",
       grace_days: 10,
       status: "active",
+      updates_until: null,
     });
     expect(repo.installations.get("inst_A")).toMatchObject({ licenseId: "lic_one", appVersion: "0.1.0" });
     expect(repo.issued).toHaveLength(1);
@@ -136,10 +137,49 @@ describe("refresh", () => {
     if (r.status !== 200) throw new Error("expected 200");
     expect(decode(r.body.token).grace_days).toBe(30);
     const withDefault = await activated({
-      subscription: { status: "active", seats: 1, planCode: "basic", planGraceDays: null, periodStart: "2026-04-01", periodEnd: "2026-05-01" },
+      subscription: { status: "active", seats: 1, planCode: "basic", planGraceDays: null, periodStart: "2026-04-01", periodEnd: "2026-05-01", updatesUntil: null },
     });
     r = await refreshLicense({ license_id: "lic_one", installation_id: "inst_A", app_version: "0.1.0", seats_in_use: 1 }, withDefault.deps);
     if (r.status !== 200) throw new Error("expected 200");
     expect(decode(r.body.token).grace_days).toBe(15);
+  });
+});
+
+describe("plan kinds in the licence", () => {
+  const sub = { status: "active" as const, seats: 2, planCode: "once", planGraceDays: 15, periodStart: "2026-04-01", periodEnd: null, updatesUntil: "2027-04-01" };
+
+  it("issues a licence without an end date and with an updates end, to agents that can read it", async () => {
+    const { deps } = setup({ subscription: sub });
+    const old = await activateLicense({ license_key: KEY, installation_id: "inst_A", app_version: "0.1.0" }, deps);
+    expect(old).toMatchObject({ status: 426, body: { error: "agent_too_old" } });
+    const r = await activateLicense({ license_key: KEY, installation_id: "inst_A", app_version: "0.2.0" }, deps);
+    if (r.status !== 200) throw new Error("expected 200");
+    expect(decode(r.body.token)).toMatchObject({ valid_until: null, updates_until: "2027-03-31T18:30:00Z", plan: "once" });
+  });
+
+  it("does not activate a subscription that waits for its first payment", async () => {
+    const { deps } = setup({ subscription: { ...sub, status: "pending" } });
+    const r = await activateLicense({ license_key: KEY, installation_id: "inst_A", app_version: "0.2.0" }, deps);
+    expect(r).toMatchObject({ status: 403, body: { error: "awaiting_payment" } });
+  });
+
+  it("refuses a refresh from below the minimum supported version, unless the firm's updates ended before that release", async () => {
+    const { repo, deps } = setup({ subscription: { ...sub, periodEnd: "2027-04-01", updatesUntil: null } });
+    await activateLicense({ license_key: KEY, installation_id: "inst_A", app_version: "0.2.0" }, deps);
+    repo.stableRelease = { version: "0.4.0", minSupportedVersion: "0.3.0", releasedAt: new Date("2026-05-01T00:00:00Z") };
+    const refresh = () => refreshLicense({ license_id: "lic_one", installation_id: "inst_A", app_version: "0.2.0", seats_in_use: 1 }, deps);
+    expect(await refresh()).toMatchObject({ status: 426, body: { error: "update_required", min_supported_version: "0.3.0" } });
+    // Updates included only until 01-04-2026: the 0.4.0 release (01-05-2026) is not theirs, so they are not held to it.
+    repo.licenses.get("lic_one")!.subscription = { ...sub, periodEnd: "2027-04-01", updatesUntil: "2026-04-01" };
+    expect((await refresh()).status).toBe(200);
+  });
+
+  it("issues an offline licence file bound to the installation, and refuses another installation", async () => {
+    const { repo, deps } = setup({ subscription: { ...sub, updatesUntil: null } });
+    const r = await issueOfflineLicense("lic_one", "inst_OFF", deps);
+    if (!r.ok) throw new Error(r.message);
+    expect(decode(r.token)).toMatchObject({ installation_id: "inst_OFF", valid_until: null });
+    expect(repo.issued.at(-1)).toMatchObject({ reason: "offline", installationId: "inst_OFF", validUntil: null });
+    expect(await issueOfflineLicense("lic_one", "inst_OTHER", deps)).toMatchObject({ ok: false });
   });
 });

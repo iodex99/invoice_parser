@@ -47,9 +47,14 @@ the desktop app.
 | `installation_id` | string \| null | The installation this licence is bound to (null only for an unbound offline licence) |
 | `issued_at` | RFC 3339 UTC | When this token was signed |
 | `valid_from` | RFC 3339 UTC | Start of the paid period |
-| `valid_until` | RFC 3339 UTC | End of the paid period |
+| `valid_until` | RFC 3339 UTC \| null | End of the paid period; `null` means the licence has no end date (a one-time plan without a term, or a free plan without an end) |
 | `grace_days` | int ≥ 0 | Days after `valid_until` with full function (payment delays, offline renewals) |
 | `status` | `"active"` \| `"suspended"` | `suspended` makes the app read-only immediately |
+| `updates_until` | RFC 3339 UTC \| null, optional | Last moment a release may be dated and still be included. Absent or `null`: every update is included. Set for one-time plans that include updates for a limited time |
+
+`valid_until` may be null and `updates_until` was added after the first version of this format. Agents before 0.2.0
+require `valid_until`; the control plane issues licences without an end date only to agents of 0.2.0 or later
+(see *Refresh*). Unknown fields are ignored by every agent.
 
 ### States computed by the agent
 
@@ -59,7 +64,7 @@ the desktop app.
 | `invalid` | Bad signature, unknown key, wrong installation, malformed | Read-only |
 | `clock_error` | Clock rolled back (see below) | Read-only until the clock is corrected |
 | `not_yet_valid` | now < `valid_from` − 1 day | Read-only |
-| `active` | `valid_from` ≤ now ≤ `valid_until` and `status` = active | Full function |
+| `active` | `valid_from` ≤ now ≤ `valid_until` (or `valid_until` is null) and `status` = active | Full function |
 | `grace` | `valid_until` < now ≤ `valid_until` + `grace_days` | Full function with a renewal banner |
 | `expired` | Past the grace window | Read-only |
 | `suspended` | `status` = suspended | Read-only |
@@ -87,8 +92,10 @@ Request (exactly these fields):
 ```
 
 Response `200`: `{"token": "IPL1.…", "server_time": "…"}`.
-Errors: `400` malformed or unknown field, `404` unknown key, `409` key already bound to another installation
-(transfer from the portal), `429` rate limited.
+Errors: `400` malformed or unknown field, `403` `no_subscription` or `awaiting_payment` (the firm's plan starts
+when its first payment is received), `404` unknown key, `409` key already bound to another installation (transfer
+from the portal), `426` `agent_too_old` (an agent before 0.2.0 asked for a licence without an end date), `429`
+rate limited.
 
 ### `POST /api/v1/licenses/refresh`
 
@@ -101,6 +108,12 @@ Request:
 `seats_in_use` is the peak number of concurrent sessions since the last refresh. It is the only usage figure
 ever sent, and it is used to suggest seat upgrades. Response `200`: `{"token": "IPL1.…", "server_time": "…"}`
 (possibly a renewed or suspended licence).
+
+If `app_version` is older than the `min_supported_version` of the latest release on the stable channel, and the
+firm's licence includes that release (no `updates_until`, or the release is dated on or before it), the refresh is
+refused with `426` `{"error": "update_required", "message": "…", "min_supported_version": "…"}`. The agent keeps
+its current licence, which stays valid until it ends, and shows that an update is required. A firm whose updates
+period has ended is never refused for this reason: it cannot be required to install an update it has not bought.
 
 The agent refreshes once a day when online. Failures are silent apart from a status line in the Privacy &
 Security centre.
@@ -125,8 +138,23 @@ The agent verifies the manifest signature, downloads the installer to the server
 SHA-256 and size. Before it is run, it also checks the file's Authenticode signature, which needs a code-signing
 certificate; see the release checklist.
 
-The agent never installs anything by itself. A Firm Admin starts the upgrade from the app. The installer keeps
-the previous version's installer and a pre-upgrade backup, which together allow a rollback.
+If the licence has `updates_until` and the release's `released_at` is later, the release is not downloaded. The app
+shows it as available with an updates renewal.
+
+The agent never installs anything by itself. A Firm Admin starts the upgrade from the app (*Install update*,
+audited). The local API then starts the scheduled task `\InvoiceParser\ApplyUpdate`, created by the installer to
+run as SYSTEM. The task installs only the file the agent verified: it checks the file's SHA-256 and size again
+against the agent's status, requires a valid Authenticode signature unless the server was installed with
+`/ALLOWUNSIGNEDUPDATES` (test builds), and runs the installer silently. The installer keeps the previous version's
+installer and a pre-upgrade backup, which together allow a rollback. No network access is involved: the file was
+downloaded and verified beforehand.
+
+## Offline licence file
+
+For a server without internet access, the control plane issues a licence file from the firm's page: the same
+`IPL1` token as an online activation, bound to the installation ID the firm reads out from the app. It is a text file
+(`*.ipl`); the app imports it by file or by pasting its contents. It is valid for the current paid term, so a
+renewal needs a new file.
 
 ## What is never sent
 

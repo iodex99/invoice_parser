@@ -117,6 +117,7 @@ describe.skipIf(!url)("Licence activation and refresh with PostgreSQL", () => {
         valid_until: "2027-03-31T18:30:00Z",
         grace_days: 10,
         status: "active",
+        updates_until: null,
       });
 
       const inst = await db.installation.findUniqueOrThrow({ where: { installationId: "inst_A" } });
@@ -135,7 +136,7 @@ describe.skipIf(!url)("Licence activation and refresh with PostgreSQL", () => {
         tokenSha256: sha256Hex(r.body.token),
       });
       expect(issued[0]!.validFrom.toISOString()).toBe("2026-03-31T18:30:00.000Z");
-      expect(issued[0]!.validUntil.toISOString()).toBe("2027-03-31T18:30:00.000Z");
+      expect(issued[0]!.validUntil?.toISOString()).toBe("2027-03-31T18:30:00.000Z");
     });
 
     it("is idempotent for the same installation and refuses another installation with 409", async () => {

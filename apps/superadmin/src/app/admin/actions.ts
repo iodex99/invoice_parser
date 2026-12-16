@@ -14,13 +14,18 @@ import { redirect, unstable_rethrow } from "next/navigation";
 import { z } from "zod";
 import { audit } from "@/lib/audit";
 import { destroySession, requireAdmin } from "@/lib/auth/session";
-import { quotePlanChange, quoteRenewal, quoteSeatChange, type Quote } from "@/lib/billing";
+import { planTerm, quotePlanChange, quotePurchase, quoteRenewal, quoteSeatChange, quoteSetupFee, quoteUpdatesRenewal, type Quote } from "@/lib/billing";
 import { getAppConfig, loadRazorpayConfig } from "@/lib/config";
 import { prisma } from "@/lib/db";
 import { formFields, intField, optionalRupeesField, rupeesField, zodMessage } from "@/lib/forms";
 import { istToDbDate } from "@/lib/ist";
 import { generateLicenseId, generateLicenseKey, hashLicenseKey, licenseKeyLast4, sha256Hex } from "@/lib/license-key";
+import { addMonths, termEnd } from "@/lib/payments/intent";
 import { createRazorpayOrder } from "@/lib/payments/razorpay-client";
+import { licensingDeps } from "@/lib/licensing/deps";
+import { issueOfflineLicense } from "@/lib/licensing/service";
+import { installationId as installationIdSchema } from "@/lib/schemas";
+import { setupFeeForNewOrder } from "@/lib/setup-fee";
 import { artifactHostAllowed } from "@/lib/releases/manifest";
 import { artifactSchema, semver } from "@/lib/schemas";
 
@@ -97,35 +102,89 @@ const planSchema = z
   .object({
     code: z.string().regex(/^[a-z0-9_-]{2,32}$/, "lower-case code"),
     name: z.string().min(2).max(100),
-    perSeatMonthly: rupeesField,
-    perSeatAnnual: rupeesField,
+    perSeatMonthly: optionalRupeesField,
+    perSeatAnnual: optionalRupeesField,
     baseFeeMonthly: optionalRupeesField,
     baseFeeAnnual: optionalRupeesField,
     minSeats: intField(1, 10_000),
     maxSeats: z.string().regex(/^\d{0,6}$/),
     graceDays: intField(0, 365),
+    kind: z.enum(["recurring", "one_time", "free"]),
+    oneTimePerSeat: optionalRupeesField,
+    oneTimeBaseFee: optionalRupeesField,
+    setupFee: optionalRupeesField,
+    termCount: z.string().regex(/^\d{0,4}$/),
+    termUnit: z.enum(["day", "month", "year"]),
+    updatesMonths: z.string().regex(/^\d{0,4}$/),
+    updatesRenewal: optionalRupeesField,
   })
   .strict()
+  .refine((p) => p.kind !== "recurring" || (p.perSeatMonthly !== null && p.perSeatAnnual !== null), {
+    path: ["perSeatMonthly"],
+    message: "a recurring plan needs its per-seat price per month and per year",
+  })
+  .refine((p) => p.kind !== "one_time" || (p.oneTimePerSeat ?? 0) > 0 || (p.oneTimeBaseFee ?? 0) > 0, {
+    path: ["oneTimePerSeat"],
+    message: "a one-time plan needs a price per seat, a flat price, or both (a plan without a price is a free plan)",
+  })
+  .refine((p) => p.kind !== "recurring" || p.termCount === "", { path: ["termCount"], message: "is only for one-time and free plans (a recurring plan renews per month or year)" })
+  .refine((p) => p.kind === "one_time" || (p.updatesMonths === "" && p.updatesRenewal === null), {
+    path: ["updatesMonths"],
+    message: "an updates period is only for one-time plans (other plans include every update)",
+  })
+  .refine((p) => p.updatesRenewal === null || p.updatesMonths !== "", { path: ["updatesRenewal"], message: "needs the months of updates it buys" })
+  .refine((p) => p.termCount === "" || Number(p.termCount) >= 1, { path: ["termCount"], message: "must be empty (no end date) or at least 1" })
+  .refine((p) => p.updatesMonths === "" || Number(p.updatesMonths) >= 1, { path: ["updatesMonths"], message: "must be empty (every update) or at least 1" })
   // The billing engine refuses a plan whose maximum is below its minimum, so such a plan could never be quoted.
   .refine((p) => p.maxSeats === "" || Number(p.maxSeats) >= p.minSeats, { path: ["maxSeats"], message: "must be empty or at least the minimum seats" });
 
 export async function createPlan(fd: FormData): Promise<void> {
   const admin = await requireAdmin("plans:write");
-  const p = parse(planSchema, fd, ["code", "name", "perSeatMonthly", "perSeatAnnual", "baseFeeMonthly", "baseFeeAnnual", "minSeats", "maxSeats", "graceDays"]);
+  const p = parse(planSchema, fd, [
+    "code",
+    "name",
+    "perSeatMonthly",
+    "perSeatAnnual",
+    "baseFeeMonthly",
+    "baseFeeAnnual",
+    "minSeats",
+    "maxSeats",
+    "graceDays",
+    "kind",
+    "oneTimePerSeat",
+    "oneTimeBaseFee",
+    "setupFee",
+    "termCount",
+    "termUnit",
+    "updatesMonths",
+    "updatesRenewal",
+  ]);
+  // Only the prices of the plan's own kind are kept; the others are stored as 0 so a plan never carries a price it
+  // does not charge.
+  const recurring = p.kind === "recurring";
+  const oneTime = p.kind === "one_time";
   const plan = await prisma.plan.create({
     data: {
       code: p.code,
       name: p.name,
-      perSeatMonthlyPaise: BigInt(p.perSeatMonthly),
-      perSeatAnnualPaise: BigInt(p.perSeatAnnual),
-      baseFeeMonthlyPaise: BigInt(p.baseFeeMonthly ?? 0),
-      baseFeeAnnualPaise: BigInt(p.baseFeeAnnual ?? 0),
+      kind: p.kind,
+      perSeatMonthlyPaise: BigInt(recurring ? (p.perSeatMonthly ?? 0) : 0),
+      perSeatAnnualPaise: BigInt(recurring ? (p.perSeatAnnual ?? 0) : 0),
+      baseFeeMonthlyPaise: BigInt(recurring ? (p.baseFeeMonthly ?? 0) : 0),
+      baseFeeAnnualPaise: BigInt(recurring ? (p.baseFeeAnnual ?? 0) : 0),
+      oneTimePerSeatPaise: BigInt(oneTime ? (p.oneTimePerSeat ?? 0) : 0),
+      oneTimeBaseFeePaise: BigInt(oneTime ? (p.oneTimeBaseFee ?? 0) : 0),
+      setupFeePaise: BigInt(p.setupFee ?? 0),
+      termCount: recurring || p.termCount === "" ? null : Number(p.termCount),
+      termUnit: p.termUnit,
+      updatesMonths: oneTime && p.updatesMonths !== "" ? Number(p.updatesMonths) : null,
+      updatesRenewalPaise: oneTime && p.updatesRenewal !== null ? BigInt(p.updatesRenewal) : null,
       minSeats: p.minSeats,
       maxSeats: p.maxSeats === "" ? null : Number(p.maxSeats),
       graceDays: p.graceDays,
     },
   });
-  await audit(admin.id, "plan.create", { type: "plan", id: plan.id }, { code: p.code });
+  await audit(admin.id, "plan.create", { type: "plan", id: plan.id }, { code: p.code, kind: p.kind });
   revalidatePath("/admin/plans");
 }
 
@@ -142,27 +201,93 @@ export async function setPlanActive(fd: FormData): Promise<void> {
 export async function startSubscription(fd: FormData): Promise<void> {
   const admin = await requireAdmin("billing:write");
   const f = parse(
-    z.object({ firmId: id, planId: id, seats: intField(1, 100_000), interval: z.enum(["month", "year"]), startDate: z.string() }),
+    z.object({
+      firmId: id,
+      planId: id,
+      seats: intField(1, 100_000),
+      interval: z.enum(["month", "year"]),
+      startDate: z.string().regex(/^(\d{4}-\d{2}-\d{2})?$/),
+      startsWhen: z.enum(["now", "payment"]).optional().default("now"),
+    }),
     fd,
-    ["firmId", "planId", "seats", "interval", "startDate"],
+    ["firmId", "planId", "seats", "interval", "startDate", "startsWhen"],
   );
-  const start = f.startDate || toIstDate(new Date());
-  const anchorDay = parseIstDate(start).day;
-  const end = nextPeriodEnd(start, f.interval, anchorDay);
   const plan = await prisma.plan.findUniqueOrThrow({ where: { id: f.planId } });
   if (f.seats < plan.minSeats || (plan.maxSeats !== null && f.seats > plan.maxSeats)) throw new Error("seat count outside the plan's limits");
+  // "payment": the licence works only once the first payment (with any setup fee) is received; the term then starts
+  // on the payment date. "now": the term starts on the start date, as a trial or after an offline payment.
+  const pending = f.startsWhen === "payment";
+  const start = pending ? toIstDate(new Date()) : f.startDate || toIstDate(new Date());
+  const anchorDay = parseIstDate(start).day;
+  const term = planTerm(plan);
+  const end = pending ? null : plan.kind === "recurring" ? nextPeriodEnd(start, f.interval, anchorDay) : term ? termEnd(start, term) : null;
+  const updatesUntil = !pending && plan.kind === "one_time" && plan.updatesMonths !== null ? addMonths(start, plan.updatesMonths) : null;
   const sub = await prisma.subscription.create({
     data: {
       firmId: f.firmId,
       planId: f.planId,
       seats: f.seats,
       interval: f.interval,
+      status: pending ? "pending" : "active",
       anchorDay,
       currentPeriodStart: istToDbDate(start),
-      currentPeriodEnd: istToDbDate(end),
+      currentPeriodEnd: end ? istToDbDate(end) : null,
+      updatesUntil: updatesUntil ? istToDbDate(updatesUntil) : null,
     },
   });
-  await audit(admin.id, "subscription.start", { type: "subscription", id: sub.id }, { firmId: f.firmId, planId: f.planId, seats: f.seats, interval: f.interval, start, end });
+  await audit(admin.id, "subscription.start", { type: "subscription", id: sub.id }, {
+    firmId: f.firmId,
+    planId: f.planId,
+    kind: plan.kind,
+    seats: f.seats,
+    interval: f.interval,
+    startsWhen: f.startsWhen,
+    start,
+    end,
+    updatesUntil,
+  });
+  revalidatePath(`/admin/firms/${f.firmId}`);
+}
+
+/** Removes a subscription that is still waiting for its first payment, so it can be started again differently. */
+export async function cancelPendingSubscription(fd: FormData): Promise<void> {
+  const admin = await requireAdmin("billing:write");
+  const f = parse(z.object({ firmId: id }), fd, ["firmId"]);
+  const sub = await prisma.subscription.findUniqueOrThrow({ where: { firmId: f.firmId } });
+  if (sub.status !== "pending") throw new Error("only a subscription waiting for its first payment can be cancelled this way");
+  await prisma.subscription.delete({ where: { id: sub.id } });
+  await audit(admin.id, "subscription.pending_cancelled", { type: "firm", id: f.firmId }, { planId: sub.planId, seats: sub.seats });
+  revalidatePath(`/admin/firms/${f.firmId}`);
+}
+
+/**
+ * Moves the firm to a free plan, or changes its seats on one, without payment. The free plan's term (or no end
+ * date) starts today. No refund or credit is made for a paid plan left behind.
+ */
+export async function changeFreePlan(fd: FormData): Promise<void> {
+  const admin = await requireAdmin("billing:write");
+  const f = parse(z.object({ firmId: id, planId: id, seats: intField(1, 100_000) }), fd, ["firmId", "planId", "seats"]);
+  const plan = await prisma.plan.findUniqueOrThrow({ where: { id: f.planId } });
+  if (plan.kind !== "free") throw new Error("only a free plan can be applied without payment");
+  if (f.seats < plan.minSeats || (plan.maxSeats !== null && f.seats > plan.maxSeats)) throw new Error("seat count outside the plan's limits");
+  const sub = await prisma.subscription.findUniqueOrThrow({ where: { firmId: f.firmId } });
+  const start = toIstDate(new Date());
+  const term = planTerm(plan);
+  const end = term ? termEnd(start, term) : null;
+  await prisma.subscription.update({
+    where: { id: sub.id },
+    data: {
+      planId: plan.id,
+      seats: f.seats,
+      status: "active",
+      anchorDay: parseIstDate(start).day,
+      currentPeriodStart: istToDbDate(start),
+      currentPeriodEnd: end ? istToDbDate(end) : null,
+      pendingSeats: null,
+      updatesUntil: null,
+    },
+  });
+  await audit(admin.id, "subscription.free_plan", { type: "firm", id: f.firmId }, { fromPlanId: sub.planId, planId: plan.id, seats: f.seats, start, end });
   revalidatePath(`/admin/firms/${f.firmId}`);
 }
 
@@ -175,11 +300,25 @@ export async function updatePricing(fd: FormData): Promise<void> {
       customPerSeatAnnual: optionalRupeesField,
       customBaseFeeMonthly: optionalRupeesField,
       customBaseFeeAnnual: optionalRupeesField,
+      customOneTimePerSeat: optionalRupeesField,
+      customOneTimeBaseFee: optionalRupeesField,
+      customSetupFee: optionalRupeesField,
       discountType: z.enum(["none", "percent", "fixed"]),
       discountValue: z.string().max(20).optional().default(""),
     }),
     fd,
-    ["firmId", "customPerSeatMonthly", "customPerSeatAnnual", "customBaseFeeMonthly", "customBaseFeeAnnual", "discountType", "discountValue"],
+    [
+      "firmId",
+      "customPerSeatMonthly",
+      "customPerSeatAnnual",
+      "customBaseFeeMonthly",
+      "customBaseFeeAnnual",
+      "customOneTimePerSeat",
+      "customOneTimeBaseFee",
+      "customSetupFee",
+      "discountType",
+      "discountValue",
+    ],
   );
   let discountPercentBp: number | null = null;
   let discountFixedPaise: bigint | null = null;
@@ -200,6 +339,9 @@ export async function updatePricing(fd: FormData): Promise<void> {
       customPerSeatAnnualPaise: big(f.customPerSeatAnnual),
       customBaseFeeMonthlyPaise: big(f.customBaseFeeMonthly),
       customBaseFeeAnnualPaise: big(f.customBaseFeeAnnual),
+      customOneTimePerSeatPaise: big(f.customOneTimePerSeat),
+      customOneTimeBaseFeePaise: big(f.customOneTimeBaseFee),
+      customSetupFeePaise: big(f.customSetupFee),
       discountPercentBp,
       discountFixedPaise,
     },
@@ -209,6 +351,9 @@ export async function updatePricing(fd: FormData): Promise<void> {
     customPerSeatAnnual: f.customPerSeatAnnual,
     customBaseFeeMonthly: f.customBaseFeeMonthly,
     customBaseFeeAnnual: f.customBaseFeeAnnual,
+    customOneTimePerSeat: f.customOneTimePerSeat,
+    customOneTimeBaseFee: f.customOneTimeBaseFee,
+    customSetupFee: f.customSetupFee,
     discountPercentBp,
     discountFixedPaise: discountFixedPaise === null ? null : Number(discountFixedPaise),
   });
@@ -247,7 +392,7 @@ export async function createOrder(_prev: OrderState, fd: FormData): Promise<Orde
     const f = parse(
       z.object({
         firmId: id,
-        purpose: z.enum(["renewal", "seat_increase", "plan_change"]),
+        purpose: z.enum(["purchase", "renewal", "seat_increase", "plan_change", "updates_renewal", "setup_fee"]),
         seats: z.string().regex(/^\d{0,6}$/).optional().default(""),
         planId: z.string().max(64).optional().default(""),
         interval: z.enum(["month", "year", ""]).optional().default(""),
@@ -262,16 +407,21 @@ export async function createOrder(_prev: OrderState, fd: FormData): Promise<Orde
     if (!sub) return { error: "Firm has no subscription" };
     const today = toIstDate(new Date());
     let quote: Quote;
-    if (f.purpose === "renewal") {
-      quote = quoteRenewal(firm, sub, sub.plan, today, cfg.supplierStateCode);
-    } else if (f.purpose === "seat_increase") {
-      quote = quoteSeatChange(firm, sub, sub.plan, Number(f.seats), today, cfg.supplierStateCode);
-    } else {
+    if (f.purpose === "plan_change") {
       const newPlan = await prisma.plan.findUniqueOrThrow({ where: { id: f.planId } });
-      quote = quotePlanChange(firm, sub, sub.plan, newPlan, Number(f.seats || sub.seats), f.interval || sub.interval, today, cfg.supplierStateCode);
+      const { fee } = await setupFeeForNewOrder(prisma, sub, newPlan);
+      quote = quotePlanChange(firm, sub, sub.plan, newPlan, Number(f.seats || sub.seats), f.interval || sub.interval, today, cfg.supplierStateCode, fee);
+    } else {
+      const { fee } = await setupFeeForNewOrder(prisma, sub, sub.plan);
+      if (f.purpose === "purchase") quote = quotePurchase(firm, sub, sub.plan, today, cfg.supplierStateCode, fee);
+      else if (f.purpose === "renewal") quote = quoteRenewal(firm, sub, sub.plan, today, cfg.supplierStateCode, fee);
+      else if (f.purpose === "seat_increase") quote = quoteSeatChange(firm, sub, sub.plan, Number(f.seats), today, cfg.supplierStateCode, fee);
+      else if (f.purpose === "updates_renewal") quote = quoteUpdatesRenewal(firm, sub, sub.plan, today, cfg.supplierStateCode, fee);
+      else quote = quoteSetupFee(firm, sub, sub.plan, cfg.supplierStateCode, fee);
     }
     if (!quote.intent || !quote.breakdown) return { error: quote.explanation.join(" ") };
     const amountPaise = quote.breakdown.totalPaise;
+    if (amountPaise <= 0) return { error: "Nothing to pay: the total is zero." };
     const receipt = `om_${randomBytes(8).toString("hex")}`;
     const order = await createRazorpayOrder(rzp, { amountPaise, receipt, notes: { firm_id: firm.id, purpose: f.purpose } });
     const payToken = randomBytes(32).toString("base64url");
@@ -320,6 +470,33 @@ export async function createLicenseKey(_prev: LicenseKeyState, fd: FormData): Pr
     return { key };
   } catch (e) {
     unstable_rethrow(e); // the redirect to /login (no session) must propagate, not become an error string
+    return { error: (e as Error).message };
+  }
+}
+
+export interface OfflineLicenseState {
+  error?: string;
+  token?: string;
+  fileName?: string;
+  validUntil?: string | null;
+}
+
+/**
+ * Issues an offline licence file for a server without internet access, bound to the installation ID the firm read
+ * out from its app. The token is returned to this response for download and is not shown again (its hash is kept).
+ */
+export async function issueOfflineLicenseFile(_prev: OfflineLicenseState, fd: FormData): Promise<OfflineLicenseState> {
+  try {
+    const admin = await requireAdmin("licenses:write");
+    const f = parse(z.object({ licenseId: id, installationId: installationIdSchema }), fd, ["licenseId", "installationId"]);
+    const r = await issueOfflineLicense(f.licenseId, f.installationId, licensingDeps());
+    if (!r.ok) return { error: r.message };
+    const lk = await prisma.licenseKey.findUniqueOrThrow({ where: { id: f.licenseId } });
+    await audit(admin.id, "license_key.offline_file", { type: "license_key", id: f.licenseId }, { installationId: f.installationId, validUntil: r.validUntil });
+    revalidatePath(`/admin/firms/${lk.firmId}`);
+    return { token: r.token, fileName: `invoice-parser-licence-${lk.last4}.ipl`, validUntil: r.validUntil };
+  } catch (e) {
+    unstable_rethrow(e);
     return { error: (e as Error).message };
   }
 }

@@ -47,4 +47,21 @@ describe("dashboard attention list", () => {
   it("is empty when everything is in order", () => {
     expect(attentionItems([{ firmId: "f", firmName: "Far", status: "active", currentPeriodEnd: d("2027-03-01") }], [], NOW)).toEqual([]);
   });
+
+  it("notes a subscription waiting for its first payment, and a licence without an end date only when suspended", () => {
+    const items = attentionItems(
+      [
+        { firmId: "p", firmName: "Pending", status: "pending", currentPeriodEnd: null, currentPeriodStart: d("2026-12-01") },
+        { firmId: "o", firmName: "Owned", status: "active", currentPeriodEnd: null },
+        { firmId: "s", firmName: "Stopped", status: "suspended", currentPeriodEnd: null },
+      ],
+      [],
+      NOW,
+    );
+    expect(items.map((i) => [i.firmName, i.severity, i.kind])).toEqual([
+      ["Stopped", "critical", "suspended"],
+      ["Pending", "info", "pending"],
+    ]);
+    expect(items[1]!.text).toBe("Waiting for the first payment: the licence does not work yet.");
+  });
 });

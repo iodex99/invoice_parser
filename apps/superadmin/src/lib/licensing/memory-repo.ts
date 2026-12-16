@@ -14,6 +14,8 @@ export class MemoryLicensingRepo implements LicensingRepo {
   readonly licenses = new Map<string, Omit<LicenseRecord, "boundInstallationId"> & { keyHash: string }>();
   readonly installations = new Map<string, MemoryInstallation>();
   readonly issued: IssuedTokenRecord[] = [];
+  /** The current stable release the refresh checks against (set by tests). */
+  stableRelease: { version: string; minSupportedVersion: string; releasedAt: Date } | null = null;
 
   addLicense(rec: Omit<LicenseRecord, "boundInstallationId"> & { keyHash: string }): void {
     this.licenses.set(rec.id, rec);
@@ -65,5 +67,9 @@ export class MemoryLicensingRepo implements LicensingRepo {
 
   async recordIssuedToken(token: IssuedTokenRecord): Promise<void> {
     this.issued.push(token);
+  }
+
+  async currentStableRelease(): Promise<{ version: string; minSupportedVersion: string; releasedAt: Date } | null> {
+    return this.stableRelease;
   }
 }

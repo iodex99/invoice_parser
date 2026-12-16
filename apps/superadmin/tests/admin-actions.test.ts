@@ -62,6 +62,8 @@ const REQUIRED: Record<string, Permission | null> = {
   createPlan: "plans:write",
   setPlanActive: "plans:write",
   startSubscription: "billing:write",
+  cancelPendingSubscription: "billing:write",
+  changeFreePlan: "billing:write",
   updatePricing: "billing:write",
   setSubscriptionStatus: "billing:write",
   scheduleSeatDecrease: "billing:write",
@@ -69,6 +71,7 @@ const REQUIRED: Record<string, Permission | null> = {
   createLicenseKey: "licenses:write",
   revokeLicenseKey: "licenses:write",
   unbindInstallation: "licenses:write",
+  issueOfflineLicenseFile: "licenses:write",
   createNotification: "notifications:write",
   createRelease: "releases:write",
   rollbackRelease: "releases:write",
@@ -134,11 +137,30 @@ describe("admin server actions: server-side permission checks", () => {
 });
 
 describe("createPlan validation", () => {
-  const base = { code: "pro", name: "Pro", perSeatMonthly: "999", perSeatAnnual: "9990", baseFeeMonthly: "", baseFeeAnnual: "", minSeats: "1", maxSeats: "", graceDays: "15" };
+  const base = { code: "pro", name: "Pro", perSeatMonthly: "999", perSeatAnnual: "9990", baseFeeMonthly: "", baseFeeAnnual: "", minSeats: "1", maxSeats: "", graceDays: "15", kind: "recurring", oneTimePerSeat: "", oneTimeBaseFee: "", setupFee: "", termCount: "", termUnit: "month", updatesMonths: "", updatesRenewal: "" };
+  const once = { ...base, kind: "one_time", perSeatMonthly: "", perSeatAnnual: "", oneTimePerSeat: "15000", updatesMonths: "12", updatesRenewal: "4000" };
 
   it("creates a well-formed plan", async () => {
     await call("createPlan", form(base));
     expect(h.state.calls).toEqual(["plan.create"]);
+  });
+
+  it("creates one-time and free plans, with or without an end date", async () => {
+    await call("createPlan", form(once));
+    await call("createPlan", form({ ...once, termCount: "3", termUnit: "year", updatesMonths: "", updatesRenewal: "" }));
+    await call("createPlan", form({ ...base, kind: "free", perSeatMonthly: "", perSeatAnnual: "", termCount: "30", termUnit: "day", setupFee: "2500" }));
+    expect(h.state.calls).toEqual(["plan.create", "plan.create", "plan.create"]);
+  });
+
+  it("refuses a plan whose fields do not fit its kind", async () => {
+    await expect(call("createPlan", form({ ...base, perSeatMonthly: "" }))).rejects.toThrow(/perSeatMonthly/);
+    await expect(call("createPlan", form({ ...base, termCount: "12" }))).rejects.toThrow(/termCount/);
+    await expect(call("createPlan", form({ ...once, oneTimePerSeat: "" }))).rejects.toThrow(/oneTimePerSeat/);
+    await expect(call("createPlan", form({ ...once, updatesMonths: "" }))).rejects.toThrow(/updatesRenewal/);
+    await expect(call("createPlan", form({ ...once, termCount: "0" }))).rejects.toThrow(/termCount/);
+    await expect(call("createPlan", form({ ...base, kind: "free", perSeatMonthly: "", perSeatAnnual: "", updatesMonths: "6" }))).rejects.toThrow(/updatesMonths/);
+    await expect(call("createPlan", form({ ...base, kind: "lifetime" }))).rejects.toThrow(/kind/);
+    expect(h.state.calls).toEqual([]);
   });
 
   it("refuses a seat maximum below the minimum (the plan could never be quoted)", async () => {

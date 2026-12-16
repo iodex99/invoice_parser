@@ -4,6 +4,7 @@ import { requirePageAdmin } from "@/lib/auth/session";
 import { can } from "@/lib/auth/roles";
 import { prisma } from "@/lib/db";
 import { dbDateDisplay } from "@/lib/ist";
+import { planKindLabel } from "@/lib/labels";
 import {
   FIRM_RENEWALS,
   FIRM_SORTS,
@@ -91,9 +92,15 @@ export default async function FirmsPage({ searchParams }: { searchParams: Promis
               <td>
                 <span className={`badge ${firm.status === "active" ? "ok" : "bad"}`}>{firm.status}</span>
               </td>
-              <td>{firm.subscription ? `${firm.subscription.plan.name} (${firm.subscription.interval})` : "-"}</td>
+              <td>{firm.subscription ? `${firm.subscription.plan.name} (${firm.subscription.plan.kind === "recurring" ? firm.subscription.interval : planKindLabel(firm.subscription.plan.kind).toLowerCase()})` : "-"}</td>
               <td className="num">{firm.subscription?.seats ?? "-"}</td>
-              <td className="nowrap">{firm.subscription ? dbDateDisplay(firm.subscription.currentPeriodEnd) : "-"}</td>
+              <td className="nowrap">{!firm.subscription
+                  ? "-"
+                  : firm.subscription.status === "pending"
+                    ? "first payment due"
+                    : firm.subscription.currentPeriodEnd
+                      ? dbDateDisplay(firm.subscription.currentPeriodEnd)
+                      : "no end date"}</td>
             </tr>
           ))}
         </tbody>

@@ -28,6 +28,8 @@ enum BillingInterval {
 }
 
 enum SubscriptionStatus {
+  /// Started, waiting for its first payment: the licence does not work yet.
+  pending
   active
   past_due
   suspended
@@ -46,7 +48,27 @@ enum PaymentStatus {
   failed
 }
 
+/// How a plan is sold. recurring: per month or year. one_time: paid once, for a set term or with no end date.
+/// free: no payment, for a set term (a trial) or with no end date.
+enum PlanKind {
+  recurring
+  one_time
+  free
+}
+
+enum TermUnit {
+  day
+  month
+  year
+}
+
 enum PaymentPurpose {
+  /// The first payment of a subscription that waits for it (status pending).
+  purchase
+  /// Extends the firm's updates period on a one-time plan.
+  updates_renewal
+  /// The one-time setup fee on its own.
+  setup_fee
   renewal
   seat_increase
   plan_change
@@ -105,6 +127,19 @@ model Plan {
   minSeats            Int      @default(1)
   maxSeats            Int?
   graceDays           Int      @default(15)
+  kind                PlanKind @default(recurring)
+  /// one_time: the price per seat and the flat fee, each paid once.
+  oneTimePerSeatPaise BigInt   @default(0)
+  oneTimeBaseFeePaise BigInt   @default(0)
+  /// One-time installation and setup fee, added to the firm's first payment (0 = none).
+  setupFeePaise       BigInt   @default(0)
+  /// one_time and free: how long a licence lasts, termCount termUnits from its start (null = no end date).
+  termCount           Int?
+  termUnit            TermUnit @default(month)
+  /// one_time: months of updates included from the purchase (null = every update).
+  updatesMonths       Int?
+  /// one_time: price to extend updates by updatesMonths (null = not sold).
+  updatesRenewalPaise BigInt?
   active              Boolean  @default(true)
   createdAt           DateTime @default(now())
   updatedAt           DateTime @updatedAt
@@ -125,8 +160,8 @@ model Subscription {
   anchorDay          Int
   /// IST date, inclusive.
   currentPeriodStart DateTime           @db.Date
-  /// IST date, exclusive. The licence's valid_until is 00:00 IST on this date.
-  currentPeriodEnd   DateTime           @db.Date
+  /// IST date, exclusive. The licence's valid_until is 00:00 IST on this date. Null: no end date.
+  currentPeriodEnd   DateTime?          @db.Date
   /// Seat decrease scheduled for the next renewal (no refund).
   pendingSeats       Int?
 
@@ -138,6 +173,14 @@ model Subscription {
   // Discount: at most one of these is set.
   discountPercentBp         Int?
   discountFixedPaise        BigInt?
+  // Per-firm one-time prices and setup fee (override the plan's when set; a setup fee of 0 waives it).
+  customOneTimePerSeatPaise BigInt?
+  customOneTimeBaseFeePaise BigInt?
+  customSetupFeePaise       BigInt?
+  /// When the setup fee was paid (null: not yet, or the plan has none).
+  setupFeePaidAt            DateTime?
+  /// IST date, exclusive: releases dated before it are included (one-time plans with limited updates). Null: all.
+  updatesUntil              DateTime?          @db.Date
 
   createdAt DateTime @default(now())
   updatedAt DateTime @updatedAt
@@ -183,13 +226,13 @@ model IssuedToken {
   licenseKeyId   String
   licenseKey     LicenseKey @relation(fields: [licenseKeyId], references: [id])
   installationId String
-  reason         String // activate | refresh
+  reason         String // activate | refresh | offline
   keyId          String
   status         String // active | suspended
   seats          Int
   issuedAt       DateTime
   validFrom      DateTime
-  validUntil     DateTime
+  validUntil     DateTime?
   tokenSha256    String
 
   @@index([licenseKeyId, issuedAt])

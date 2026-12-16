@@ -83,8 +83,11 @@ class PrismaWebhookTx implements WebhookTx {
         status: next.status,
         anchorDay: next.anchorDay,
         currentPeriodStart: istToDbDate(next.periodStart),
-        currentPeriodEnd: istToDbDate(next.periodEnd),
+        currentPeriodEnd: next.periodEnd ? istToDbDate(next.periodEnd) : null,
         pendingSeats: next.pendingSeats,
+        updatesUntil: next.updatesUntil ? istToDbDate(next.updatesUntil) : null,
+        // The order carried the one-time setup fee: it is now paid.
+        ...((intent.setupFeePaise ?? 0) > 0 ? { setupFeePaidAt: at } : {}),
       },
     });
     if (sub.pendingSeats !== null && next.pendingSeats === null && intent.purpose !== "renewal") {

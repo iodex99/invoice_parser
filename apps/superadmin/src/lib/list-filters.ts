@@ -92,6 +92,8 @@ export const FIRM_RENEWALS = [
   { value: "overdue", label: "Paid-until date has passed" },
   { value: "soon", label: "Renews in the next 30 days" },
   { value: "later", label: "Paid for more than 30 days" },
+  { value: "no_end", label: "No end date" },
+  { value: "pending", label: "Waiting for first payment" },
   { value: "none", label: "No subscription" },
 ] as const satisfies readonly Option<string>[];
 
@@ -151,12 +153,15 @@ export function firmWhere(f: FirmFilter, today: IstDate): Prisma.FirmWhereInput 
   if (f.state) and.push({ stateCode: f.state });
   if (f.plan === "none") and.push({ subscription: { is: null } });
   else if (f.plan) and.push({ subscription: { is: { planId: f.plan } } });
-  const end = (r: Prisma.DateTimeFilter): Prisma.FirmWhereInput => ({ subscription: { is: { currentPeriodEnd: r } } });
+  // A subscription waiting for its first payment has no paid term yet, so the date filters leave it out.
+  const end = (r: Prisma.DateTimeNullableFilter): Prisma.FirmWhereInput => ({ subscription: { is: { currentPeriodEnd: r, status: { not: "pending" } } } });
   const todayDb = istToDbDate(today);
   const soonDb = istToDbDate(addDays(today, RENEWAL_SOON_DAYS));
   if (f.renewal === "overdue") and.push(end({ lte: todayDb }));
   else if (f.renewal === "soon") and.push(end({ gt: todayDb, lte: soonDb }));
   else if (f.renewal === "later") and.push(end({ gt: soonDb }));
+  else if (f.renewal === "no_end") and.push({ subscription: { is: { currentPeriodEnd: null, status: { not: "pending" } } } });
+  else if (f.renewal === "pending") and.push({ subscription: { is: { status: "pending" } } });
   else if (f.renewal === "none") and.push({ subscription: { is: null } });
   return and.length ? { AND: and } : {};
 }
@@ -169,9 +174,9 @@ export function firmOrderBy(f: FirmFilter): Prisma.FirmOrderByWithRelationInput[
     case "name_desc":
       return [{ name: "desc" }, { id: "asc" }];
     case "paid_until":
-      return [{ subscription: { currentPeriodEnd: "asc" } }, byName];
+      return [{ subscription: { currentPeriodEnd: { sort: "asc", nulls: "last" } } }, byName];
     case "paid_until_desc":
-      return [{ subscription: { currentPeriodEnd: "desc" } }, byName];
+      return [{ subscription: { currentPeriodEnd: { sort: "desc", nulls: "last" } } }, byName];
     case "seats":
       return [{ subscription: { seats: "desc" } }, byName];
     case "newest":
@@ -275,6 +280,9 @@ export const PAYMENT_PURPOSES = [
   { value: "renewal", label: "Renewal" },
   { value: "seat_increase", label: "Seat increase" },
   { value: "plan_change", label: "Plan change" },
+  { value: "purchase", label: "First payment" },
+  { value: "updates_renewal", label: "Updates renewal" },
+  { value: "setup_fee", label: "Setup fee" },
 ] as const satisfies readonly Option<string>[];
 
 export const PAYMENT_INVOICED = [
@@ -691,26 +699,39 @@ export const PLAN_ACTIVE = [
   { value: "inactive", label: "Inactive only" },
 ] as const satisfies readonly Option<string>[];
 
+export const PLAN_KINDS = [
+  { value: "", label: "Any kind" },
+  { value: "recurring", label: "Recurring" },
+  { value: "one_time", label: "One-time" },
+  { value: "free", label: "Free" },
+] as const satisfies readonly Option<string>[];
+
 export const PLAN_SORTS = [
   { value: "code", label: "Code, A to Z" },
   { value: "name", label: "Name, A to Z" },
-  { value: "price", label: "Cheapest seat first" },
-  { value: "price_desc", label: "Dearest seat first" },
+  { value: "price", label: "Cheapest monthly seat first" },
+  { value: "price_desc", label: "Dearest monthly seat first" },
   { value: "subs", label: "Most subscriptions first" },
 ] as const satisfies readonly Option<string>[];
 
 export type PlanFilter = {
   q: string;
   active: (typeof PLAN_ACTIVE)[number]["value"];
+  kind: (typeof PLAN_KINDS)[number]["value"];
   sort: (typeof PLAN_SORTS)[number]["value"];
 };
 
 export function parsePlanFilter(sp: Params): PlanFilter {
-  return { q: textParam(sp, "q"), active: pick(sp, "active", values(PLAN_ACTIVE)), sort: pick(sp, "sort", values(PLAN_SORTS)) };
+  return {
+    q: textParam(sp, "q"),
+    active: pick(sp, "active", values(PLAN_ACTIVE)),
+    kind: pick(sp, "kind", values(PLAN_KINDS)),
+    sort: pick(sp, "sort", values(PLAN_SORTS)),
+  };
 }
 
 export function isPlanFiltered(f: PlanFilter): boolean {
-  return Boolean(f.q || f.active);
+  return Boolean(f.q || f.active || f.kind);
 }
 
 export function planWhere(f: PlanFilter): Prisma.PlanWhereInput {
@@ -719,6 +740,7 @@ export function planWhere(f: PlanFilter): Prisma.PlanWhereInput {
     and.push({ OR: [{ code: { contains: w, mode: "insensitive" } }, { name: { contains: w, mode: "insensitive" } }] });
   }
   if (f.active) and.push({ active: f.active === "active" });
+  if (f.kind) and.push({ kind: f.kind });
   return and.length ? { AND: and } : {};
 }
 
@@ -968,6 +990,7 @@ export const ATTENTION_KINDS = [
   { value: "ended", label: "Term ended" },
   { value: "overdue", label: "Payment overdue" },
   { value: "renewal", label: "Renewal due" },
+  { value: "pending", label: "Waiting for first payment" },
   { value: "quiet", label: "Installation not seen" },
 ] as const satisfies readonly Option<string>[];
 

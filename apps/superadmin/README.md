@@ -94,15 +94,39 @@ explicit written authorisation.
 
 | Endpoint | Notes |
 |---|---|
-| `POST /api/v1/licenses/activate` | `{license_key, installation_id, app_version}`. `200 {token, server_time}`. `400` for a malformed body or unknown field, `404` for an unknown or revoked key, `409` if the key is bound to another installation, `403` if the firm has no subscription yet, `429` when rate limited. |
-| `POST /api/v1/licenses/refresh` | `{license_id, installation_id, app_version, seats_in_use}`. Records the app version and peak seats, then reissues the licence: `active`, or `suspended` if the key is revoked, the firm is suspended or the subscription is suspended or cancelled. `409` if the licence is bound to a different installation. |
+| `POST /api/v1/licenses/activate` | `{license_key, installation_id, app_version}`. `200 {token, server_time}`. `400` for a malformed body or unknown field, `404` for an unknown or revoked key, `409` if the key is bound to another installation, `403 no_subscription` if the firm has no subscription yet, `403 awaiting_payment` while a plan that starts on payment waits for its first payment, `426 agent_too_old` when the licence has no end date and the app is older than 0.2.0, `429` when rate limited. |
+| `POST /api/v1/licenses/refresh` | `{license_id, installation_id, app_version, seats_in_use}`. Records the app version and peak seats, then reissues the licence: `active`, or `suspended` if the key is revoked, the firm is suspended or the subscription is suspended or cancelled. `409` if the licence is bound to a different installation. `426 update_required` (with `min_supported_version`) when the app is older than the newest stable release's minimum and that release is included in the firm's updates. |
 | `GET /api/v1/releases/manifest?channel=stable&current=0.1.0` | `200 {manifest: "IPM1..."}` for the newest release on the channel that is not rolled back. If the newest release was rolled back, `rollback_to` names the version to return to. `404` if the channel has no release. |
 | `POST /api/webhooks/razorpay` | Razorpay webhooks. Signature-verified over the raw bytes. |
 | `POST /api/pay/verify` | Checkout success callback from `/pay/<token>`. |
 
 Licence `valid_from` / `valid_until` are 00:00 IST on the start and (exclusive) end of the paid term,
 expressed in UTC (`...T18:30:00Z` on the previous day). `grace_days` comes from the firm override, else the
-plan, else `DEFAULT_GRACE_DAYS` (15). Payload JSON is emitted with sorted keys and no whitespace.
+plan, else `DEFAULT_GRACE_DAYS` (15). `valid_until` is `null` for a licence without an end date (one-time or free
+plans without a term). `updates_until` is the end of the updates a one-time licence includes, or `null` for every
+update. Payload JSON is emitted with sorted keys and no whitespace.
+
+## Plans
+
+Each plan has a kind. Prices are set per plan and can be overridden per firm (custom pricing).
+
+| Kind | Price | Licence | Updates |
+|---|---|---|---|
+| Recurring | per seat per month and per year, optional base fee | renews each month or year | every update |
+| One-time | once: per seat, a flat price, or both | no end date, or a term (N days, months or years) that can be bought again | every update, or N months with an optional updates-renewal price |
+| Free | none | no end date, or a trial term (N days, months or years) | every update |
+
+* **Setup fee:** optional per plan, overridable per firm (0 waives it). It is added once, to the first payment link
+  created after the subscription starts, and is not added to another link while an unpaid one (from the last 30
+  days) carries it. It can also be paid on its own.
+* **Start:** a subscription starts now (staff record an offline payment) or "on payment": it is `pending`, the key
+  does not activate, and the term starts on the day the first payment is captured.
+* **Changing plan:** between recurring plans the change is prorated. To or from a one-time or free plan, the new
+  plan starts on the payment date (free: at once, without payment) and no credit is given automatically for the
+  unused part of the old plan; the order screen says so.
+* **Offline licence file:** for a server that cannot reach the licence server, staff issue a signed `.ipl` file
+  for the installation id shown on the firm's Licence screen. It binds the key to that installation like an
+  activation.
 
 Rate limiting is an **in-memory token bucket per client IP**, so it is only correct on a **single instance**.
 Behind a reverse proxy, set `TRUST_PROXY=true`. With more than one instance, move rate limiting to the proxy
@@ -183,9 +207,8 @@ agent accepts them and rejects the invalid ones.
 * Renewing early extends the paid term (`currentPeriodEnd`). Proration for a later seat increase covers only
   the current one-interval billing period, not the prepaid extra period.
 * A plan change with a net credit is not applied automatically. The UI shows the credit, and staff record it
-  manually.
-* `min_supported_version` is published in the manifest, but refresh does not enforce it yet.
+  manually. Changes to or from one-time and free plans give no credit at all.
 * No customer self-service portal: checkout links are created by staff.
 * Tested against PostgreSQL in CI: the migrations and the webhook path (capture, idempotency, concurrent
-  deliveries, invoice numbering). The admin pages, TOTP sign-in, licence endpoints and checkout page have not
-  yet run against a database or a Razorpay test account.
+  deliveries, invoice numbering). The licence endpoints and the plan kinds also run against PostgreSQL in `tests/db`. The admin
+  pages, TOTP sign-in and checkout page have not yet run against a Razorpay test account.

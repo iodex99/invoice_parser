@@ -3,14 +3,17 @@ import type { PrismaClient } from "@prisma/client";
 import { dbDateToIst, istDateDisplay } from "./ist";
 
 /** What an operator should look at today: renewals due, lapsed or suspended firms, installations gone quiet. */
-export type AttentionKind = "suspended" | "ended" | "overdue" | "renewal" | "quiet";
+export type AttentionKind = "suspended" | "ended" | "overdue" | "renewal" | "pending" | "quiet";
 
 export interface AttentionItem {
   firmId: string;
   firmName: string;
   severity: "critical" | "warning" | "info";
   kind: AttentionKind;
-  /** The date the item is about: the end of the paid term, or the day the installation was last seen. */
+  /**
+   * The date the item is about: the end of the paid term (today for a suspended licence without one), the day a
+   * subscription waiting for its first payment was started, or the day the installation was last seen.
+   */
   date: IstDate;
   text: string;
 }
@@ -18,9 +21,11 @@ export interface AttentionItem {
 export interface SubRow {
   firmId: string;
   firmName: string;
-  status: "active" | "past_due" | "suspended" | "cancelled";
-  /** @db.Date, exclusive end of the paid term (IST date) */
-  currentPeriodEnd: Date;
+  status: "pending" | "active" | "past_due" | "suspended" | "cancelled";
+  /** @db.Date, exclusive end of the paid term (IST date); null: no end date. */
+  currentPeriodEnd: Date | null;
+  /** @db.Date, start of the term; used for a subscription waiting for its first payment. */
+  currentPeriodStart?: Date;
 }
 
 export interface InstallRow {
@@ -42,6 +47,18 @@ export function attentionItems(subs: SubRow[], installs: InstallRow[], now: Date
   const out: AttentionItem[] = [];
   for (const s of subs) {
     if (s.status === "cancelled") continue;
+    if (s.status === "pending") {
+      const started = s.currentPeriodStart ? dbDateToIst(s.currentPeriodStart) : today;
+      out.push({ firmId: s.firmId, firmName: s.firmName, severity: "info", kind: "pending", date: started, text: "Waiting for the first payment: the licence does not work yet." });
+      continue;
+    }
+    if (s.currentPeriodEnd === null) {
+      // No end date: nothing to renew; only a suspension needs attention.
+      if (s.status === "suspended") {
+        out.push({ firmId: s.firmId, firmName: s.firmName, severity: "critical", kind: "suspended", date: today, text: "Subscription suspended: the app is read-only." });
+      }
+      continue;
+    }
     const end = dbDateToIst(s.currentPeriodEnd);
     const left = daysBetween(today, end);
     const shown = istDateDisplay(end);
@@ -85,7 +102,7 @@ export async function loadAttention(db: PrismaClient, now: Date): Promise<Attent
   const quiet = new Date(now.getTime() - QUIET_AFTER_DAYS * 86_400_000);
   const [subs, installs] = await Promise.all([
     db.subscription.findMany({
-      where: { OR: [{ status: { in: ["past_due", "suspended"] } }, { status: "active", currentPeriodEnd: { lt: soon } }] },
+      where: { OR: [{ status: { in: ["pending", "past_due", "suspended"] } }, { status: "active", currentPeriodEnd: { lt: soon } }] },
       include: { firm: { select: { name: true } } },
       take: 500,
     }),
@@ -96,7 +113,7 @@ export async function loadAttention(db: PrismaClient, now: Date): Promise<Attent
     }),
   ]);
   return attentionItems(
-    subs.map((s) => ({ firmId: s.firmId, firmName: s.firm.name, status: s.status, currentPeriodEnd: s.currentPeriodEnd })),
+    subs.map((s) => ({ firmId: s.firmId, firmName: s.firm.name, status: s.status, currentPeriodEnd: s.currentPeriodEnd, currentPeriodStart: s.currentPeriodStart })),
     installs.flatMap((i) =>
       i.licenseKey
         ? [{ firmId: i.licenseKey.firm.id, firmName: i.licenseKey.firm.name, lastSeenAt: i.lastSeenAt, appVersion: i.appVersion }]

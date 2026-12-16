@@ -10,7 +10,9 @@ const sub: SubscriptionState = {
   periodStart: "2026-01-31",
   periodEnd: "2026-02-28",
   pendingSeats: 2,
+  updatesUntil: null,
 };
+const withEnd = { ...sub, periodEnd: "2026-02-28" };
 
 describe("applyPurchase", () => {
   it("extends a renewal from the current end without anchor drift", () => {
@@ -54,7 +56,7 @@ describe("scheduled seat decrease", () => {
 
 describe("renewalTerm", () => {
   it("continues the term until the grace window ends, then starts a fresh term on the payment date", () => {
-    expect(renewalTerm(sub, "month", "2026-03-14", 15)).toEqual({
+    expect(renewalTerm(withEnd, "month", "2026-03-14", 15)).toEqual({
       lapsed: false,
       periodStart: "2026-01-31",
       from: "2026-02-28",
@@ -63,7 +65,7 @@ describe("renewalTerm", () => {
       graceEnd: "2026-03-15",
     });
     // today == periodEnd + grace: lapsed (applyPurchase uses the same rule)
-    expect(renewalTerm(sub, "month", "2026-03-15", 15)).toMatchObject({ lapsed: true, periodStart: "2026-03-15", from: "2026-03-15", periodEnd: "2026-04-15", anchorDay: 15 });
+    expect(renewalTerm(withEnd, "month", "2026-03-15", 15)).toMatchObject({ lapsed: true, periodStart: "2026-03-15", from: "2026-03-15", periodEnd: "2026-04-15", anchorDay: 15 });
   });
 });
 
