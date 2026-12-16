@@ -32,7 +32,7 @@ hidden = [
     "psycopg",
     "sqlalchemy.dialects.postgresql.psycopg",
     "sqlalchemy.dialects.sqlite",
-    "argon2._ffi",
+    "_argon2_cffi_bindings._ffi",  # argon2-cffi's native bindings (argon2._ffi moved here)
 ]
 excludes = ["tkinter", "matplotlib", "IPython", "pytest", "reportlab", "PyQt5", "PySide6"]
 
