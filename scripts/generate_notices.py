@@ -38,12 +38,12 @@ LGPL_NOTE = (
 )
 
 
-def node_packages() -> list[tuple[str, str, str]]:
+def node_packages(app: str) -> list[tuple[str, str, str]]:
     pnpm = shutil.which("pnpm")
     if not pnpm or not (ROOT / "pnpm-lock.yaml").exists():
         return []
     res = subprocess.run(
-        [pnpm, "licenses", "list", "--prod", "--json", "--filter", "./apps/desktop"],
+        [pnpm, "licenses", "list", "--prod", "--json", "--filter", app],
         capture_output=True,
         text=True,
         cwd=ROOT,
@@ -86,7 +86,7 @@ def main() -> int:
             ver = "?"
         lines.append(f"| {name} | {ver} | {REVIEWED.get(name) or licence_of(name)} |")
     lines += ["", LGPL_NOTE, ""]
-    node = node_packages()
+    node = node_packages("./apps/desktop")
     if node:
         lines += [
             "## Desktop app (npm, production dependencies)",
@@ -98,6 +98,19 @@ def main() -> int:
         ]
     else:
         lines += ["## Desktop app", "", "npm dependency list not generated (pnpm not available at build time).", ""]
+    capture = node_packages("./apps/capture-page")
+    lines += ["## Phone capture page (npm, bundled into `capture.js`, served by the local API)", ""]
+    if capture:
+        lines += [
+            "| Package | Licence | Homepage |",
+            "|---|---|---|",
+            *[f"| {n} | {lic} | {h} |" for n, lic, h in capture],
+            "",
+            "Its licence notice is kept at the end of `capture.js`.",
+            "",
+        ]
+    else:
+        lines += ["npm dependency list not generated (pnpm not available at build time).", ""]
     (ROOT / "THIRD_PARTY_NOTICES.md").write_text("\n".join(lines), encoding="utf-8")
     print(f"THIRD_PARTY_NOTICES.md: {len(lines)} lines")
     return 0

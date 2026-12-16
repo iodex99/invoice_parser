@@ -1,6 +1,6 @@
 # Third-party notices
 
-Generated 2026-12-07 by `scripts/generate_notices.py`. Invoice Parser includes the following third-party software. Each is used under the licence shown.
+Generated 2026-12-16 by `scripts/generate_notices.py`. Invoice Parser includes the following third-party software. Each is used under the licence shown.
 
 ## Models, runtimes and tools
 
@@ -88,6 +88,6 @@ psycopg and psycopg-binary are licensed under LGPL-3.0. They are shipped unmodif
 
 | Package | Licence | Homepage |
 |---|---|---|
-| @noble/ciphers 2.4.0 | MIT | https://github.com/paulmillr/noble-ciphers |
+| @noble/ciphers 2.4.0 | MIT | https://paulmillr.com/noble/ |
 
 Its licence notice is kept at the end of `capture.js`.

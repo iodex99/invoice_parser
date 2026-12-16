@@ -41,12 +41,17 @@ def run_apply_task() -> None:
             [_schtasks(), "/Run", "/TN", TASK_NAME], capture_output=True, text=True, timeout=30, check=False
         )
     except (OSError, subprocess.TimeoutExpired) as e:
-        raise UpdaterUnavailable(f"The update task could not be started ({type(e).__name__}).") from e
+        raise UpdaterUnavailable(
+            f"The server's update task could not be started ({type(e).__name__}). {_RESTORE}"
+        ) from e
     if res.returncode != 0:
         why = (res.stderr or res.stdout or "").strip().splitlines()
-        raise UpdaterUnavailable(
-            f"The update task could not be started ({why[0][:200] if why else f'exit code {res.returncode}'})."
-        )
+        detail = why[0][:200] if why else f"exit code {res.returncode}"
+        raise UpdaterUnavailable(f"The server's update task could not be started ({detail}). {_RESTORE}")
+
+
+# Windows words schtasks errors in the server's language, so the cause is shown as reported, with what fixes it.
+_RESTORE = "The Invoice Parser setup file creates this task; running it again on the server restores it."
 
 
 def _read(path: Path) -> dict[str, Any] | None:
