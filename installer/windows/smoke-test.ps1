@@ -111,7 +111,9 @@ function Test-UpdateTask([string] $label) {
   Expect ($null -ne $task) "scheduled task \InvoiceParser\ApplyUpdate exists"
   if (-not $task) { return }
   Expect ($task.Principal.UserId -match "SYSTEM") "runs as SYSTEM ($($task.Principal.UserId))"
-  Expect (@($task.Triggers).Count -eq 0) "has no triggers ($(@($task.Triggers).Count))"
+  # A task without triggers has Triggers = $null, and @($null).Count is 1 in Windows PowerShell 5.1.
+  $triggers = @($task.Triggers | Where-Object { $null -ne $_ }).Count
+  Expect ($triggers -eq 0) "has no triggers ($triggers)"
   $command = (@($task.Actions) | ForEach-Object { "$($_.Execute) $($_.Arguments)" }) -join " | "
   Expect ($command -match "apply-update\.ps1" -and $command -match "-ExecutionPolicy Bypass" -and $command -match "-NoProfile") "runs scripts\apply-update.ps1 ($command)"
   $sid = (New-Object System.Security.Principal.NTAccount("NT SERVICE", "InvoiceParserApi")).Translate(
