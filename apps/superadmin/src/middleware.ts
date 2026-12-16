@@ -14,7 +14,9 @@ const CSRF_EXEMPT = [/^\/api\/v1\//, /^\/api\/webhooks\//];
 function originAllowed(req: NextRequest): boolean {
   const expected = process.env.APP_ORIGIN?.trim() || req.nextUrl.origin;
   const origin = req.headers.get("origin");
-  if (origin) return origin === expected;
+  // A form posted before the page's scripts run is a navigation, and with Referrer-Policy: no-referrer the browser
+  // sends "Origin: null" for it. Sec-Fetch-Site (set by the browser, not by the page) then tells same-origin apart.
+  if (origin && origin !== "null") return origin === expected;
   return req.headers.get("sec-fetch-site") === "same-origin";
 }
 
