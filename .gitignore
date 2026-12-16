@@ -54,3 +54,6 @@ models/ocr/*.part
 
 # Build logs
 *.log
+
+# Business documents kept next to the templates (GST certificate and the like): never committed.
+import templates/*.pdf
