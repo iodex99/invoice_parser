@@ -20,9 +20,17 @@ export default async function InvoicePage({ params, searchParams }: { params: Pr
   const page = `/admin/invoices/${inv.id}`;
   return (
     <div className="card">
-      <h1>
-        Tax invoice <span className="nowrap">{inv.number}</span>
-      </h1>
+      <div className="row" style={{ justifyContent: "space-between", alignItems: "center" }}>
+        <h1>
+          Tax invoice <span className="nowrap">{inv.number}</span>
+        </h1>
+        <a className="button no-print" href={`/admin/invoices/${inv.id}/pdf`} download>
+          Download PDF
+        </a>
+      </div>
+      {supplier.gstin ? null : (
+        <p className="notice no-print">Off Manual&apos;s GSTIN is not configured (SUPPLIER_GSTIN): a tax invoice must show it.</p>
+      )}
       <div className="grid">
         <div>
           <strong>{supplier.name}</strong>

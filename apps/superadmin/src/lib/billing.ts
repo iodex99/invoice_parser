@@ -329,7 +329,7 @@ export function quotePlanChange(
     `Net ${formatInr(r.netPaise)} + GST.`,
   ];
   if (r.netPaise <= 0) {
-    return { intent: null, breakdown: null, explanation: [...explanation, "Net is a credit: no payment is collected; record the credit manually."], noPayment: { reason: "net_credit" } };
+    return { intent: null, breakdown: null, explanation: [...explanation, "Net is a credit, so there is nothing to pay through Razorpay: make this change at the next renewal instead."], noPayment: { reason: "net_credit" } };
   }
   return {
     intent: {

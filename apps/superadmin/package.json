@@ -22,7 +22,9 @@
     "@invoice-parser/billing-engine": "workspace:*",
     "@prisma/client": "6.19.3",
     "bcryptjs": "3.0.3",
+    "fflate": "0.8.4",
     "next": "15.5.29",
+    "pdf-lib": "1.17.1",
     "react": "19.1.10",
     "react-dom": "19.1.10",
     "zod": "4.6.7"

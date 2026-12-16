@@ -284,7 +284,7 @@ input, select, textarea {
 input[type="checkbox"], input[type="radio"] { height: auto; accent-color: var(--accent); }
 input:focus, select:focus, textarea:focus { outline: none; border-color: var(--accent); box-shadow: 0 0 0 3px var(--focus); }
 textarea { height: auto; min-height: 96px; padding: 8px 11px; font-family: var(--mono); font-size: 12px; }
-button {
+button, a.button {
   font: inherit;
   font-weight: 600;
   min-height: 36px;
@@ -303,11 +303,11 @@ button {
   transition: filter 0.15s, transform 0.08s, background 0.15s;
 }
 td button, form.inline button, form.row button { white-space: nowrap; }
-button:hover { filter: brightness(1.07); }
+button:hover, a.button:hover { filter: brightness(1.07); text-decoration: none; }
 button:active { transform: translateY(1px); }
 button:disabled { opacity: 0.5; cursor: not-allowed; }
-button.secondary { background: var(--surface); color: var(--fg); border-color: var(--line-strong); box-shadow: 0 1px 2px rgba(18, 21, 42, 0.05); }
-button.secondary:hover { background: var(--surface-2); filter: none; }
+button.secondary, a.button.secondary { background: var(--surface); color: var(--fg); border-color: var(--line-strong); box-shadow: 0 1px 2px rgba(18, 21, 42, 0.05); }
+button.secondary:hover, a.button.secondary:hover { background: var(--surface-2); filter: none; }
 button.danger { background: var(--surface); color: var(--danger-text); border-color: var(--danger-line); box-shadow: none; }
 button.danger:hover { background: var(--danger-soft); filter: none; }
 

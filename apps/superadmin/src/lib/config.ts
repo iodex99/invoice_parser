@@ -3,7 +3,7 @@
  * Nothing here has a secret default; secrets come only from the environment / secret store.
  */
 import type { KeyObject } from "node:crypto";
-import { isValidStateCode } from "@invoice-parser/billing-engine";
+import { isValidGstin, isValidStateCode } from "@invoice-parser/billing-engine";
 import { privateKeyFromBase64 } from "./envelope";
 
 export class ConfigError extends Error {
@@ -122,6 +122,12 @@ export function loadAppConfig(env: Env = process.env): AppConfig {
   if (!isValidStateCode(supplierStateCode)) throw new ConfigError("SUPPLIER_STATE_CODE is not a valid GST state code");
   const invoicePrefix = env.INVOICE_PREFIX?.trim() || "OM";
   if (!/^[A-Z0-9]{1,4}$/.test(invoicePrefix)) throw new ConfigError("INVOICE_PREFIX must be 1-4 characters A-Z/0-9");
+  // The supplier GSTIN is printed on every tax invoice: a typo would be on all of them.
+  const supplierGstin = env.SUPPLIER_GSTIN?.trim().toUpperCase() || null;
+  if (supplierGstin && !isValidGstin(supplierGstin)) throw new ConfigError("SUPPLIER_GSTIN is not a valid GSTIN (check the characters and the check digit)");
+  if (supplierGstin && supplierGstin.slice(0, 2) !== supplierStateCode) {
+    throw new ConfigError(`SUPPLIER_GSTIN is registered in state ${supplierGstin.slice(0, 2)}, but SUPPLIER_STATE_CODE is ${supplierStateCode}`);
+  }
   const appOrigin = env.APP_ORIGIN?.trim() || null;
   if (appOrigin && !/^https?:\/\/[^/]+$/.test(appOrigin)) throw new ConfigError("APP_ORIGIN must be an origin like https://admin.example.com");
   return {
@@ -129,7 +135,7 @@ export function loadAppConfig(env: Env = process.env): AppConfig {
     trustProxy: env.TRUST_PROXY === "true",
     supplierStateCode,
     supplierName: env.SUPPLIER_NAME?.trim() || "Off Manual",
-    supplierGstin: env.SUPPLIER_GSTIN?.trim() || null,
+    supplierGstin,
     supplierAddress: env.SUPPLIER_ADDRESS?.trim() || null,
     invoicePrefix,
     defaultGraceDays: intVar(env, "DEFAULT_GRACE_DAYS", 15),

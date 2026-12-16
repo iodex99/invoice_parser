@@ -13,6 +13,7 @@ const h = vi.hoisted(() => {
     role: "superadmin" as string,
     cookie: true,
     calls: [] as string[],
+    args: {} as Record<string, unknown>,
     results: {} as Record<string, unknown>,
   };
   const prisma = new Proxy(
@@ -30,6 +31,7 @@ const h = vi.hoisted(() => {
                   return { id: "s1", tokenHash: where.tokenHash, expiresAt: new Date(Date.now() + 3_600_000), adminUser: { id: "u1", email: "a@example.com", role: state.role, disabled: false } };
                 }
                 state.calls.push(name);
+                state.args[name] = args;
                 return state.results[name] ?? { id: "x1", firmId: "f1" };
               },
           },
@@ -97,6 +99,7 @@ beforeEach(() => {
   h.state.role = "superadmin";
   h.state.cookie = true;
   h.state.calls = [];
+  h.state.args = {};
   h.state.results = {};
 });
 
@@ -147,6 +150,38 @@ describe("subscription status", () => {
     h.state.results["subscription.findUniqueOrThrow"] = { id: "s1", firmId: "f1", status: "active" };
     await call("setSubscriptionStatus", form({ firmId: "f1", status: "suspended" }));
     expect(h.state.calls).toEqual(["subscription.findUniqueOrThrow", "subscription.update"]);
+  });
+});
+
+describe("starting a subscription: Razorpay is the only way to pay", () => {
+  const plan = (kind: string) => ({ id: "p1", kind, minSeats: 1, maxSeats: null, termCount: kind === "free" ? 30 : null, termUnit: "day", updatesMonths: null });
+  const start = { firmId: "f1", planId: "p1", seats: "3", interval: "year", startDate: "" };
+  const created = () => (h.state.args["subscription.create"] as { data: { status: string; currentPeriodEnd: Date | null } }).data;
+
+  it.each(["recurring", "one_time"])("a paid (%s) plan waits for its first payment, with no term yet", async (kind) => {
+    h.state.results["plan.findUniqueOrThrow"] = plan(kind);
+    await call("startSubscription", form(start));
+    expect(created().status).toBe("pending");
+    expect(created().currentPeriodEnd).toBeNull();
+  });
+
+  it("ignores an old form's request to start a paid plan now (paid offline)", async () => {
+    h.state.results["plan.findUniqueOrThrow"] = plan("recurring");
+    await call("startSubscription", form({ ...start, startsWhen: "now" }));
+    expect(created().status).toBe("pending");
+  });
+
+  it("refuses a start date for a paid plan: it starts on the payment date", async () => {
+    h.state.results["plan.findUniqueOrThrow"] = plan("recurring");
+    await expect(call("startSubscription", form({ ...start, startDate: "2026-12-01" }))).rejects.toThrow(/first payment/);
+    expect(h.state.calls).toEqual(["plan.findUniqueOrThrow"]);
+  });
+
+  it("starts a free plan (a trial) at once, on the chosen date", async () => {
+    h.state.results["plan.findUniqueOrThrow"] = plan("free");
+    await call("startSubscription", form({ ...start, startDate: "2026-12-01" }));
+    expect(created().status).toBe("active");
+    expect(created().currentPeriodEnd?.toISOString().slice(0, 10)).toBe("2026-12-31");
   });
 });
 

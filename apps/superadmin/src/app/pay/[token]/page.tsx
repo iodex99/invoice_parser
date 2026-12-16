@@ -311,7 +311,7 @@ export default async function PayPage({ params, searchParams }: { params: Promis
         </table>
       </div>
       <h2 id="receipts">Receipts</h2>
-      <p className="muted">Tax invoices issued to this firm for payments received.</p>
+      <p className="muted">Tax invoices issued to this firm for payments received. Each one can be downloaded as a PDF.</p>
       {receiptTotal > 1 || isReceiptFiltered(rf) ? (
         <>
           <form className="row list-tools" method="get" action={`${page}#receipts`}>
@@ -351,6 +351,9 @@ export default async function PayPage({ params, searchParams }: { params: Promis
                     {r.payment ? purposeLabel(r.payment.purpose) : "Other"}
                     {r.paymentId === payment.id ? " (this order)" : null}
                   </div>
+                  <a href={`${page}/invoices/${r.id}`} download>
+                    Download PDF
+                  </a>
                 </td>
                 <td className="num">
                   {inr(r.totalPaise)}

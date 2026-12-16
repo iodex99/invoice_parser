@@ -159,17 +159,19 @@ export function StartSubscriptionForm(props: { firmId: string; plans: StartPlan[
       ) : (
         <input type="hidden" name="interval" value="year" />
       )}
-      <label>
-        Licence starts
-        <select name="startsWhen" defaultValue={plan?.kind === "free" ? "now" : "payment"}>
-          <option value="payment">when the first payment is received (payment link)</option>
-          <option value="now">now or on a start date (trial, or paid offline)</option>
-        </select>
-      </label>
-      <label>
-        Start date (IST, blank = today; only when it starts now)
-        <input name="startDate" type="date" />
-      </label>
+      {plan?.kind === "free" ? (
+        <label>
+          Start date (IST, blank = today)
+          <input name="startDate" type="date" />
+        </label>
+      ) : (
+        <>
+          <input type="hidden" name="startDate" value="" />
+          <div className="muted">
+            The licence starts when the first payment is received through Razorpay: create the payment link after starting.
+          </div>
+        </>
+      )}
       <button type="submit">Start subscription</button>
     </form>
   );

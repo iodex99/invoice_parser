@@ -20,7 +20,9 @@ PostgreSQL, zod, `@invoice-parser/billing-engine` (workspace package) for all mo
   list, limited to date, purpose, amount, status and invoice number, that order's timeline (times of each step
   and the invoice number), and the firm's receipts, limited to invoice number, issue date, purpose, total and GST
   (no addresses or GSTINs), and those invoices' line descriptions and amounts. It never shows Razorpay ids, failure codes
-  or other firms, and its search matches invoice numbers only.
+  or other firms, and its search matches invoice numbers only. Each receipt can be downloaded as the PDF tax invoice
+  (`/pay/<token>/invoices/<id>`), which is the firm's own invoice with both parties' GSTINs and addresses; an invoice
+  of another firm is "not found".
 * Licence keys are stored as `sha256(normalised key)` plus the last 4 characters. The plaintext appears once,
   when it is created.
 
@@ -85,6 +87,27 @@ licences (`IPL1`) and release manifests (`IPM1`). A base64 48-byte PKCS#8 DER pr
    issued invoice does not change when the firm or the configuration is edited. Invoices issued before migration
    `20261208000000_invoice_party_snapshot` got the firm's address at migration time and show the current supplier
    configuration.
+7. Razorpay is the only way to pay. There is no offline or manual payment: a paid plan starts `pending` and its
+   licence works from the day its first payment is captured. Free plans (including trials) need no payment.
+
+### Tax invoice PDFs and downloads for the accountant
+
+* Every tax invoice can be downloaded as an A4 PDF (Invoices, or the invoice's page: **Download PDF**). It is drawn
+  on this server with pdf-lib from what the invoice row stored when it was issued: supplier and buyer name, address,
+  GSTIN and state, invoice number and date, financial year, place of supply, reverse charge (No), each line's
+  description, SAC, taxable value and CGST + SGST or IGST with the rate, the totals, the total in words, and the
+  Razorpay payment it was issued for. Nothing is recomputed. The standard PDF fonts cannot draw every script: a
+  character they lack is shown as "?" (accents are dropped). The Off Manual logo at the top is embedded in
+  `src/lib/invoice-logo.ts`, generated from the dark-lettering brand logo (`off-manual-logo-dark.png`, kept
+  outside the repository), trimmed and scaled to 1000 px wide; regenerate that file if the logo changes.
+* `SUPPLIER_GSTIN` is checked at start-up: it must be a valid GSTIN (checksum included) and its first two digits
+  must equal `SUPPLIER_STATE_CODE`, or the server refuses to start.
+* **Invoices → Download for your accountant** gives every invoice of a period: last or this month, quarter or
+  financial year (April to March), all invoices, or any dates (From and To, which win over the period). The
+  ZIP holds one PDF per invoice, `GST-register.csv` (one row per invoice: number, date, customer, GSTIN, B2B or B2C, place of supply, supply type, SAC, rate, taxable value, CGST,
+  SGST, IGST, totals, Razorpay payment id and payment date) and `Summary.csv` (totals: all, B2B, B2C, intra- and
+  inter-state). The register alone can be downloaded as a CSV. At most 5,000 invoices per download; each download
+  is recorded in the audit log (`invoice.export`, with the period and count).
 
 **Live payments are refused.** If `RAZORPAY_KEY_ID` starts with `rzp_live_`, the server will not start
 unless `ALLOW_LIVE_PAYMENTS=true`. Do not set `ALLOW_LIVE_PAYMENTS` without the business owner's
@@ -119,8 +142,9 @@ Each plan has a kind. Prices are set per plan and can be overridden per firm (cu
 * **Setup fee:** optional per plan, overridable per firm (0 waives it). It is added once, to the first payment link
   created after the subscription starts, and is not added to another link while an unpaid one (from the last 30
   days) carries it. It can also be paid on its own.
-* **Start:** a subscription starts now (staff record an offline payment) or "on payment": it is `pending`, the key
-  does not activate, and the term starts on the day the first payment is captured.
+* **Start:** a free plan (or a trial) starts at once, or on a chosen date. A paid plan starts `pending`: the key
+  does not activate, and the term starts on the day its first payment is captured through Razorpay. There is no
+  offline payment.
 * **Changing plan:** between recurring plans the change is prorated. To or from a one-time or free plan, the new
   plan starts on the payment date (free: at once, without payment) and no credit is given automatically for the
   unused part of the old plan; the order screen says so.

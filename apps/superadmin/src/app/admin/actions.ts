@@ -207,16 +207,16 @@ export async function startSubscription(fd: FormData): Promise<void> {
       seats: intField(1, 100_000),
       interval: z.enum(["month", "year"]),
       startDate: z.string().regex(/^(\d{4}-\d{2}-\d{2})?$/),
-      startsWhen: z.enum(["now", "payment"]).optional().default("now"),
     }),
     fd,
-    ["firmId", "planId", "seats", "interval", "startDate", "startsWhen"],
+    ["firmId", "planId", "seats", "interval", "startDate"],
   );
   const plan = await prisma.plan.findUniqueOrThrow({ where: { id: f.planId } });
   if (f.seats < plan.minSeats || (plan.maxSeats !== null && f.seats > plan.maxSeats)) throw new Error("seat count outside the plan's limits");
-  // "payment": the licence works only once the first payment (with any setup fee) is received; the term then starts
-  // on the payment date. "now": the term starts on the start date, as a trial or after an offline payment.
-  const pending = f.startsWhen === "payment";
+  // Payments are taken through Razorpay only. A paid plan waits for its first payment (with any setup fee): the
+  // licence works, and the term starts, on the payment date. A free plan (or a trial) starts on the start date.
+  const pending = plan.kind !== "free";
+  if (pending && f.startDate) throw new Error("a paid plan starts on the date of its first payment; leave the start date blank");
   const start = pending ? toIstDate(new Date()) : f.startDate || toIstDate(new Date());
   const anchorDay = parseIstDate(start).day;
   const term = planTerm(plan);
@@ -241,7 +241,7 @@ export async function startSubscription(fd: FormData): Promise<void> {
     kind: plan.kind,
     seats: f.seats,
     interval: f.interval,
-    startsWhen: f.startsWhen,
+    startsWhen: pending ? "payment" : "now",
     start,
     end,
     updatesUntil,
@@ -365,8 +365,8 @@ export async function setSubscriptionStatus(fd: FormData): Promise<void> {
   const f = parse(z.object({ firmId: id, status: z.enum(["active", "past_due", "suspended", "cancelled"]) }), fd, ["firmId", "status"]);
   const sub = await prisma.subscription.findUniqueOrThrow({ where: { firmId: f.firmId } });
   // A pending subscription has no term yet: making it active here would give a licence without an end date and
-  // without payment. It starts with its first payment, or is cancelled and started again "now".
-  if (sub.status === "pending") throw new Error("this subscription waits for its first payment: take the payment, or cancel this start and start it now");
+  // without payment. It starts with its first payment through Razorpay, or is cancelled.
+  if (sub.status === "pending") throw new Error("this subscription waits for its first payment: send the Razorpay payment link, or cancel this start");
   await prisma.subscription.update({ where: { firmId: f.firmId }, data: { status: f.status } });
   await audit(admin.id, "subscription.status", { type: "firm", id: f.firmId }, { status: f.status });
   revalidatePath(`/admin/firms/${f.firmId}`);

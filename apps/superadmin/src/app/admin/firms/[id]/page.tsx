@@ -710,12 +710,13 @@ export default async function FirmPage({ params, searchParams }: { params: Promi
                 <th>Date</th>
                 <th className="num">Taxable</th>
                 <th className="num">Total</th>
+                <th className="no-print">PDF</th>
               </tr>
             </thead>
             <tbody>
               {invoices.length === 0 ? (
                 <tr>
-                  <td colSpan={4} className="empty">
+                  <td colSpan={5} className="empty">
                     {invoiceTotal ? "No invoice matches these filters." : "No invoices yet."}
                   </td>
                 </tr>
@@ -728,6 +729,11 @@ export default async function FirmPage({ params, searchParams }: { params: Promi
                   <td className="nowrap">{dbDateDisplay(inv.issueDate)}</td>
                   <td className="num">{inr(inv.taxablePaise)}</td>
                   <td className="num">{inr(inv.totalPaise)}</td>
+                  <td className="no-print">
+                    <a href={`/admin/invoices/${inv.id}/pdf`} download>
+                      PDF
+                    </a>
+                  </td>
                 </tr>
               ))}
             </tbody>
