@@ -278,15 +278,10 @@ export default async function FirmPage({ params, searchParams }: { params: Promi
                 </div>
               ) : null}
               {sub.pendingSeats !== null ? <div className="notice">Seats drop to {sub.pendingSeats} at the next renewal.</div> : null}
-              {canBill ? (
+              {canBill && sub.status !== "pending" ? (
                 <form action={setSubscriptionStatus} className="row" style={{ marginTop: 8 }}>
                   <input type="hidden" name="firmId" value={firm.id} />
-                  <select name="status" defaultValue={sub.status === "pending" ? "" : sub.status}>
-                    {sub.status === "pending" ? (
-                      <option value="" disabled>
-                        waiting for first payment
-                      </option>
-                    ) : null}
+                  <select name="status" defaultValue={sub.status}>
                     <option value="active">active</option>
                     <option value="past_due">past_due</option>
                     <option value="suspended">suspended</option>
@@ -574,7 +569,7 @@ export default async function FirmPage({ params, searchParams }: { params: Promi
               <td>
                 <span className={`badge ${k.status === "active" ? "ok" : "bad"}`}>{k.status}</span>
               </td>
-              <td>{k.installation ? <code>{k.installation.installationId}</code> : <span className="muted">unbound</span>}</td>
+              <td className="target">{k.installation ? <code>{k.installation.installationId}</code> : <span className="muted">unbound</span>}</td>
               <td className="nowrap">{k.installation?.appVersion ?? "-"}</td>
               <td className="nowrap">{ist(k.installation?.lastSeenAt)}</td>
               <td className="num">{k.installation ? `${k.installation.seatsInUsePeak} / ${k.installation.seatsInUseMax}` : "-"}</td>
@@ -613,14 +608,15 @@ export default async function FirmPage({ params, searchParams }: { params: Promi
               <h3>Offline licence file</h3>
               <div className="muted">
                 For a server without internet access: the firm reads its installation ID from the Licence screen and imports the file
-                there. It is valid for the current paid term; a renewal needs a new file.
+                there. A bound key is filled in with its installation. It is valid for the current paid term; a renewal needs a new
+                file.
               </div>
               {firm.licenseKeys
                 .filter((k) => k.status === "active")
                 .map((k) => (
                   <div key={k.id} style={{ marginTop: 8 }}>
                     <div className="mono">XXXX-XXXX-XXXX-{k.last4}</div>
-                    <OfflineLicenseForm licenseId={k.id} />
+                    <OfflineLicenseForm licenseId={k.id} defaultInstallationId={k.installation?.installationId} />
                   </div>
                 ))}
             </>

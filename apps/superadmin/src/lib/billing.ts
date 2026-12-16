@@ -124,7 +124,7 @@ function withSetup(lines: { description: string; taxablePaise: number }[], setup
 }
 
 function setupNote(setupFee: number): string[] {
-  return setupFee > 0 ? [`Includes the one-time setup fee of ${formatInr(setupFee)} + GST.`] : [];
+  return setupFee > 0 ? [`Plus the one-time setup fee of ${formatInr(setupFee)} + GST, as its own line (not in the taxable amount above).`] : [];
 }
 
 function none(...explanation: string[]): Quote {

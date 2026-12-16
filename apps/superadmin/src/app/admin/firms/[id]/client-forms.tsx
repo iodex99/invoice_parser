@@ -71,14 +71,21 @@ interface StartPlan {
  * An offline licence file for a firm whose server has no internet access. The file is offered for download once
  * and is not stored; issuing it binds the key to the installation ID.
  */
-export function OfflineLicenseForm({ licenseId }: { licenseId: string }) {
+export function OfflineLicenseForm({ licenseId, defaultInstallationId }: { licenseId: string; defaultInstallationId?: string }) {
   const [state, action, pending] = useActionState<OfflineLicenseState, FormData>(issueOfflineLicenseFile, {});
   return (
     <form action={action} className="row">
       <input type="hidden" name="licenseId" value={licenseId} />
       <label>
         Installation ID (from the firm's Licence screen)
-        <input name="installationId" required pattern="inst_[A-Za-z0-9_-]{1,128}" placeholder="inst_..." />
+        <input
+          name="installationId"
+          required
+          pattern="inst_[A-Za-z0-9_-]{1,128}"
+          placeholder="inst_..."
+          defaultValue={defaultInstallationId ?? ""}
+          size={40}
+        />
       </label>
       <button type="submit" className="secondary" disabled={pending}>
         {pending ? "Issuing..." : "Issue offline licence file"}

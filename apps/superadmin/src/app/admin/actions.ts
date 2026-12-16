@@ -363,6 +363,10 @@ export async function updatePricing(fd: FormData): Promise<void> {
 export async function setSubscriptionStatus(fd: FormData): Promise<void> {
   const admin = await requireAdmin("billing:write");
   const f = parse(z.object({ firmId: id, status: z.enum(["active", "past_due", "suspended", "cancelled"]) }), fd, ["firmId", "status"]);
+  const sub = await prisma.subscription.findUniqueOrThrow({ where: { firmId: f.firmId } });
+  // A pending subscription has no term yet: making it active here would give a licence without an end date and
+  // without payment. It starts with its first payment, or is cancelled and started again "now".
+  if (sub.status === "pending") throw new Error("this subscription waits for its first payment: take the payment, or cancel this start and start it now");
   await prisma.subscription.update({ where: { firmId: f.firmId }, data: { status: f.status } });
   await audit(admin.id, "subscription.status", { type: "firm", id: f.firmId }, { status: f.status });
   revalidatePath(`/admin/firms/${f.firmId}`);

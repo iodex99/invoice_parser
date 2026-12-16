@@ -136,6 +136,20 @@ describe("admin server actions: server-side permission checks", () => {
   });
 });
 
+describe("subscription status", () => {
+  it("does not turn a subscription that waits for its first payment into an active licence", async () => {
+    h.state.results["subscription.findUniqueOrThrow"] = { id: "s1", firmId: "f1", status: "pending" };
+    await expect(call("setSubscriptionStatus", form({ firmId: "f1", status: "active" }))).rejects.toThrow(/first payment/);
+    expect(h.state.calls).toEqual(["subscription.findUniqueOrThrow"]);
+  });
+
+  it("changes the status of a running subscription", async () => {
+    h.state.results["subscription.findUniqueOrThrow"] = { id: "s1", firmId: "f1", status: "active" };
+    await call("setSubscriptionStatus", form({ firmId: "f1", status: "suspended" }));
+    expect(h.state.calls).toEqual(["subscription.findUniqueOrThrow", "subscription.update"]);
+  });
+});
+
 describe("createPlan validation", () => {
   const base = { code: "pro", name: "Pro", perSeatMonthly: "999", perSeatAnnual: "9990", baseFeeMonthly: "", baseFeeAnnual: "", minSeats: "1", maxSeats: "", graceDays: "15", kind: "recurring", oneTimePerSeat: "", oneTimeBaseFee: "", setupFee: "", termCount: "", termUnit: "month", updatesMonths: "", updatesRenewal: "" };
   const once = { ...base, kind: "one_time", perSeatMonthly: "", perSeatAnnual: "", oneTimePerSeat: "15000", updatesMonths: "12", updatesRenewal: "4000" };
