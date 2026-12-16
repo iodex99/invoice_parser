@@ -206,6 +206,39 @@ def test_install_update_writes_the_request_and_starts_the_task(client: TestClien
     assert client.get("/api/updates", headers=auth(admin)).json()["apply"]["status"] == "running"
 
 
+@pytest.mark.parametrize(
+    ("authenticode", "allow_unsigned", "code"),
+    [
+        ("invalid", False, "update_signature_invalid"),
+        ("invalid", True, "update_signature_invalid"),
+        ("unsigned", False, "update_unsigned"),
+        ("unsigned", True, None),
+        ("not_checked", False, None),
+    ],
+)
+def test_install_update_follows_the_installer_signature(
+    settings: Settings, authenticode: str, allow_unsigned: bool, code: str | None
+) -> None:
+    """The app does not offer, and the API does not start, an install the update task would refuse."""
+    s = settings.model_copy(update={"allow_unsigned_updates": allow_unsigned})
+    with TestClient(create_app(s)) as c:
+        admin = setup_admin(c)
+        downloaded(s, authenticode=authenticode)
+        runner = FakeRunner()
+        gate(c).run_update_task = runner
+        info = c.get("/api/updates", headers=auth(admin)).json()
+        r = c.post("/api/updates/install", headers=auth(admin), json={"version": "0.9.0"})
+        if code is None:
+            assert info["install_blocked"] is None
+            assert r.status_code == 202, r.text
+            assert runner.calls == 1
+        else:
+            assert info["install_blocked"]["code"] == code and "Ask Off Manual" in info["install_blocked"]["message"]
+            assert r.status_code == 409 and r.json()["detail"]["code"] == code
+            assert runner.calls == 0
+            assert not (s.update_dir / "apply-request.json").exists()
+
+
 def test_install_update_is_for_the_firm_admin_only(client: TestClient, settings: Settings) -> None:
     admin = setup_admin(client)
     downloaded(settings)

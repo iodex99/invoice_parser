@@ -3,6 +3,7 @@ import { describe, expect, it } from 'vitest';
 import {
   applyView,
   authenticodeText,
+  compareVersions,
   formatDateIST,
   formatDateTimeIST,
   licenceEndText,
@@ -98,6 +99,29 @@ describe('update view', () => {
     const v = updateView(info({ apply: { version: '0.3.0', status: 'running', message: null, finished_at: null } }));
     expect(v.apply?.running).toBe(true);
     expect(v.canInstall).toBe(false);
+  });  it('does not offer an installer the server would refuse, and says why', () => {
+    const blocked = { code: 'update_signature_invalid', message: 'The installer\'s signature is not valid. Ask Off Manual.' };
+    const v = updateView(info({ install_blocked: blocked }));
+    expect(v.canInstall).toBe(false);
+    expect(v.blockedText).toBe(blocked.message);
+    expect(updateView(info({ install_blocked: null })).blockedText).toBeNull();
+    // nothing downloaded or nothing newer: no reason to mention the signature
+    expect(updateView(info({ install_blocked: blocked, update: release({ newer: false }) })).blockedText).toBeNull();
+  });
+  it('recommends going back only on a server that runs the withdrawn release', () => {
+    const withdrawn = release({ version: '0.3.0', newer: false, rollback_to: '0.3.0' });
+    expect(updateView(info({ current_version: '0.4.0', update: withdrawn })).rollbackTo).toBe('0.3.0');
+    expect(updateView(info({ current_version: '0.2.0', update: release({ rollback_to: '0.3.0' }) })).rollbackTo).toBeNull();
+    expect(updateView(info({ current_version: '0.3.0', update: withdrawn })).rollbackTo).toBeNull();
+  });
+});
+
+describe('versions', () => {
+  it('compares numerically, ignoring pre-release and build tags', () => {
+    expect(compareVersions('0.10.0', '0.9.1')).toBe(1);
+    expect(compareVersions('0.2.0', '0.2.0')).toBe(0);
+    expect(compareVersions('0.2', '0.2.1')).toBe(-1);
+    expect(compareVersions('1.0.0-beta.1', '1.0.0')).toBe(0);
   });
 });
 

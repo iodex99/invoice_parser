@@ -234,6 +234,44 @@ def test_update_manifest_verified_and_artifact_hash_checked(tmp_path: Path, lice
         agent.check_updates()
 
 
+def test_no_release_on_the_channel_is_not_an_error(tmp_path: Path, license_kit: Any) -> None:
+    """404 from the manifest endpoint means nothing is published (or every release was withdrawn): the agent clears
+    what it showed before instead of keeping a stale update next to an error."""
+    plane = FakePlane(license_kit)
+    payload = b"MZ fake installer bytes"
+    plane.files["/dl/setup.exe"] = payload
+    plane.manifest = license_kit.sign_raw(_manifest(license_kit, payload), "IPM1")
+    agent = make_agent(tmp_path, license_kit, plane)
+    rid = agent.store.submit("check_updates")
+    agent.tick(NOW)
+    assert agent.store.take_result(rid) == {"ok": True}
+    assert agent.store.agent_status()["update"]["version"] == "0.2.0"
+
+    plane.refusals["/api/v1/releases/manifest"] = (404, {"error": "no_release"})
+    assert agent.check_updates() is None
+    rid = agent.store.submit("check_updates")
+    agent.tick(NOW)
+    assert agent.store.take_result(rid) == {"ok": True}
+    st = agent.store.agent_status()
+    assert st["update"] is None and st["last_update_error"] is None
+
+
+def test_manual_update_check_records_and_clears_its_error(tmp_path: Path, license_kit: Any) -> None:
+    plane = FakePlane(license_kit)
+    plane.refusals["/api/v1/releases/manifest"] = (503, {"error": "unavailable"})
+    agent = make_agent(tmp_path, license_kit, plane)
+    rid = agent.store.submit("check_updates")
+    agent.tick(NOW)
+    assert agent.store.take_result(rid) == {"ok": False, "error": "Update server answered 503."}
+    assert agent.store.agent_status()["last_update_error"] == "Update server answered 503."
+    del plane.refusals["/api/v1/releases/manifest"]
+    plane.refusals["/api/v1/releases/manifest"] = (404, {"error": "no_release"})
+    rid = agent.store.submit("check_updates")
+    agent.tick(NOW)
+    assert agent.store.take_result(rid) == {"ok": True}
+    assert agent.store.agent_status()["last_update_error"] is None
+
+
 # ------------------------------------------------------------------------------------------ no end date, updates_until
 def test_licence_without_end_date_stays_active(license_kit: Any) -> None:
     tok = license_kit.issue("inst_a", valid_until=None, updates_until=(NOW + timedelta(days=365)).isoformat())

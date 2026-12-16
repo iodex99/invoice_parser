@@ -921,6 +921,7 @@ export function LicenseScreen(): ReactNode {
             </Notice>
           ) : null}
           {uv.apply ? <Notice kind={uv.apply.tone}>{uv.apply.text}</Notice> : null}
+          {uv.blockedText ? <Notice kind="error">{uv.blockedText}</Notice> : null}
           {updates.data ? (
             <dl className="kv">
               <dt>Current version</dt>
@@ -936,10 +937,10 @@ export function LicenseScreen(): ReactNode {
                   <dd className="pre-wrap">{rel.notes}</dd>
                 </>
               ) : null}
-              {rel?.rollback_to ? (
+              {uv.rollbackTo ? (
                 <>
                   <dt>Recommended version</dt>
-                  <dd>{rel.rollback_to} (the latest release was withdrawn)</dd>
+                  <dd>{uv.rollbackTo} (the release this server runs was withdrawn)</dd>
                 </>
               ) : null}
               {uv.available && !uv.notIncluded ? (

@@ -137,11 +137,14 @@ class ControlPlane:
     def refresh(self, req: RefreshRequest) -> TokenResponse:
         return TokenResponse.model_validate(self._post("/api/v1/licenses/refresh", req))
 
-    def manifest(self, channel: str, current: str) -> str:
+    def manifest(self, channel: str, current: str) -> str | None:
+        """The signed manifest, or None when the channel has no release (404)."""
         try:
             r = self.http.get(f"{self.base}/api/v1/releases/manifest", params={"channel": channel, "current": current})
         except httpx.HTTPError as e:
             raise AgentError(f"Could not reach the update server ({type(e).__name__}).") from e
+        if r.status_code == 404:
+            return None
         if r.status_code != 200:
             raise AgentError(f"Update server answered {r.status_code}.")
         return str(r.json()["manifest"])
@@ -266,6 +269,8 @@ class Agent:
         if self.plane is None:
             return None
         raw = self.plane.manifest(self.channel, self.app_version)
+        if raw is None:  # nothing published on this channel (or every release withdrawn): no update to offer
+            return None
         try:
             m = ManifestPayload.model_validate(verify(raw, MANIFEST_PREFIX, self.keyring))
         except (EnvelopeError, ValidationError) as e:
@@ -337,8 +342,13 @@ class Agent:
                     _note_refreshed(status, now)
                     self.store.put_result(rid, {"ok": True})
                 elif kind == "check_updates":
-                    status["update"] = self.check_updates()
                     status["last_update_check_at"] = now.isoformat()
+                    try:
+                        status["update"] = self.check_updates()
+                    except AgentError as e:
+                        status["last_update_error"] = str(e)[:300]
+                        raise
+                    status["last_update_error"] = None
                     self.store.put_result(rid, {"ok": True})
                 else:
                     self.store.put_result(rid, {"ok": False, "error": "unknown request"})

@@ -126,6 +126,8 @@ export interface UpdateApplyRequest {
 export interface UpdatesInfo {
   current_version: string;
   update: UpdateRelease | null;
+  /** Why the server's update task would refuse this installer (its publisher signature), or null. */
+  install_blocked?: { code: string; message: string } | null;
   /** The licence server refused to renew this version until it is updated; the current licence is kept. */
   update_required: { min_supported_version: string | null; message?: string | null } | null;
   last_check_at: string | null;

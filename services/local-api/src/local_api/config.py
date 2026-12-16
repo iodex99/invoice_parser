@@ -43,6 +43,9 @@ class Settings(BaseModel):
     license_allow_test_keys: bool = False
     license_agent_inprocess: bool = False  # True only for development / single-PC installs without the agent service
     app_version_override: str | None = None  # IP_APP_VERSION (stamped by the installer); default: the package version
+    # IP_ALLOW_UNSIGNED_UPDATES=1 (installer switch /ALLOWUNSIGNEDUPDATES, test builds only): the update task then
+    # installs an installer without a publisher signature. Mirrored here so the app does not offer what it refuses.
+    allow_unsigned_updates: bool = False
     # Phone capture (docs/PHONE_CAPTURE.md). Off unless the administrator gives the server's office-network
     # address. A second listener on that address serves only the phone capture page, never the API.
     capture_host: str | None = None
@@ -170,6 +173,7 @@ def settings_from_env() -> Settings:
         kwargs["license_keyring_path"] = env["IP_LICENSE_KEYRING"]
     kwargs["license_allow_test_keys"] = env.get("IP_LICENSE_ALLOW_TEST_KEYS") == "1"
     kwargs["license_agent_inprocess"] = env.get("IP_LICENSE_AGENT_INPROCESS") == "1"
+    kwargs["allow_unsigned_updates"] = env.get("IP_ALLOW_UNSIGNED_UPDATES") == "1"
     if env.get("IP_APP_VERSION"):
         kwargs["app_version_override"] = env["IP_APP_VERSION"].strip()
     if env.get("IP_RETENTION_DAYS"):

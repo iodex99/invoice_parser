@@ -175,13 +175,32 @@ def _update_info(agent: dict[str, Any]) -> dict[str, Any] | None:
     return out
 
 
+def _signature_refusal(upd: dict[str, Any], allow_unsigned: bool) -> dict[str, str] | None:
+    """Why the update task would refuse this installer's publisher signature, or None if it would accept it.
+    'not_checked' (a non-Windows server) and a missing result are left to the task, which checks again."""
+    auth = upd.get("authenticode")
+    if auth in (None, "valid", "not_checked") or (auth == "unsigned" and allow_unsigned):
+        return None
+    if auth == "unsigned":
+        return {
+            "code": "update_unsigned",
+            "message": "The installer is not signed by Off Manual, so it will not be installed. Ask Off Manual.",
+        }
+    return {
+        "code": "update_signature_invalid",
+        "message": "The installer's signature is not valid, so it will not be installed. Ask Off Manual.",
+    }
+
+
 def updates_out(state: StateDep) -> dict[str, Any]:
     agent = state.license.agent_status()
     s = state.settings
     required = agent.get("update_required")
+    upd = agent.get("update")
     return {
         "current_version": s.app_version,
         "update": _update_info(agent),
+        "install_blocked": _signature_refusal(upd, s.allow_unsigned_updates) if isinstance(upd, dict) else None,
         "update_required": required if isinstance(required, dict) else None,
         "last_check_at": agent.get("last_update_check_at"),
         "last_error": agent.get("last_update_error"),
@@ -247,6 +266,9 @@ def install_update(body: InstallUpdateIn, p: CanManageSettings, db: DbDep, state
             409, "update_not_ready", "The update has not been downloaded and verified yet. Check for updates."
         )
     assert isinstance(file, str) and isinstance(sha256, str) and isinstance(size, int)
+    refusal = _signature_refusal(upd, s.allow_unsigned_updates)
+    if refusal is not None:
+        raise api_error(409, refusal["code"], refusal["message"])
     path = s.updates_dir / file
     if not path.is_file() or path.stat().st_size != size:
         raise api_error(
