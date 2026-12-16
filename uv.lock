@@ -1124,7 +1124,7 @@ wheels = [
 
 [[package]]
 name = "license-agent"
-version = "0.1.0"
+version = "0.2.0"
 source = { editable = "services/licensing" }
 dependencies = [
     { name = "cryptography" },
@@ -1153,7 +1153,7 @@ wheels = [
 
 [[package]]
 name = "local-api"
-version = "0.1.0"
+version = "0.2.0"
 source = { editable = "services/local-api" }
 dependencies = [
     { name = "alembic" },

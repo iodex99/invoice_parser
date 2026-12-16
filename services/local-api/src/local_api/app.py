@@ -141,7 +141,7 @@ def create_app(settings: Settings | None = None, *, ocr_engine: Any = None, migr
         lic = state.license.status()
         return {
             "status": "ok",
-            "version": __version__,
+            "version": state.settings.app_version,
             "setup_required": users == 0,
             "license": {"state": lic.state.value, "read_only": lic.read_only},
         }

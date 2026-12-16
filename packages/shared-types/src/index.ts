@@ -38,8 +38,12 @@ export interface License {
   state: LicenseState;
   read_only: boolean;
   message: string | null;
+  /** End of the paid period; null when the licence has no end date (or none is installed). */
   valid_until: string | null;
+  /** Null when there is no end date. */
   grace_until: string | null;
+  /** Last date a release may carry and still be included in this licence; null: every update is included. */
+  updates_until?: string | null;
   detail?: string | null;
   firm_name?: string | null;
   plan?: string | null;
@@ -77,11 +81,57 @@ export interface LicenseSeats {
   people: SeatHolder[];
 }
 
+/** Signature check of a downloaded installer on the server ("not_checked" off Windows). */
+export type AuthenticodeStatus = 'valid' | 'invalid' | 'unsigned' | 'not_checked';
+
+/** The newest release the server's agent found (routes_license.py `_update_info`). */
+export interface UpdateRelease {
+  version: string | null;
+  notes: string | null;
+  released_at: string | null;
+  min_supported_version: string | null;
+  rollback_to: string | null;
+  newer: boolean | null;
+  /** This version is older than the oldest one still supported, and the licence includes the release. */
+  must_update: boolean | null;
+  /** False when the release is dated after the licence's updates_until: it is not downloaded. */
+  included: boolean;
+  updates_until: string | null;
+  /** Downloaded to the server and its SHA-256 matched the signed manifest. */
+  downloaded: boolean;
+  file: string | null;
+  size: number | null;
+  sha256: string | null;
+  sha256_verified: boolean | null;
+  authenticode: AuthenticodeStatus | null;
+}
+
+/** Written by the installer's update task (`<data>/update/apply-result.json`). */
+export interface UpdateApplyResult {
+  version: string | null;
+  status: 'running' | 'installed' | 'failed' | null;
+  message: string | null;
+  finished_at: string | null;
+}
+
+/** Written by POST /api/updates/install for the update task (`<data>/update/apply-request.json`). */
+export interface UpdateApplyRequest {
+  version: string | null;
+  file: string | null;
+  sha256: string | null;
+  size: number | null;
+  requested_at: string | null;
+}
+
 export interface UpdatesInfo {
   current_version: string;
-  update: { version?: string; notes?: string; [k: string]: unknown } | null;
+  update: UpdateRelease | null;
+  /** The licence server refused to renew this version until it is updated; the current licence is kept. */
+  update_required: { min_supported_version: string | null; message?: string | null } | null;
   last_check_at: string | null;
   last_error: string | null;
+  apply: UpdateApplyResult | null;
+  apply_request: UpdateApplyRequest | null;
 }
 
 // ------------------------------------------------------------------------------------------ users / auth

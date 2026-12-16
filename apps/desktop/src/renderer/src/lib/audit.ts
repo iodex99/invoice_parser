@@ -40,6 +40,7 @@ export const ACTION_LABEL: Record<string, string> = {
   'backup.created': 'Backup taken',
   'license.activate': 'Licence activated',
   'license.imported': 'Licence file imported',
+  'update.install_requested': 'Update installation started',
 };
 
 /** Filter choices: the server matches actions that start with the prefix. */
@@ -54,6 +55,7 @@ export const ACTION_GROUPS: { prefix: string; label: string }[] = [
   { prefix: 'retention.', label: 'Retention deletions' },
   { prefix: 'backup.', label: 'Backups' },
   { prefix: 'license.', label: 'Licence' },
+  { prefix: 'update.', label: 'Updates' },
   { prefix: 'learning.', label: 'Learned corrections' },
 ];
 

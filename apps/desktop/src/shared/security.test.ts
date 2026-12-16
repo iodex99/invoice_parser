@@ -51,6 +51,7 @@ describe('route allowlist', () => {
     ['DELETE', `/api/companies/${ID}`],
     ['POST', '/api/license/import'],
     ['GET', '/api/license/seats'],
+    ['POST', '/api/updates/install'],
     ['GET', `/api/companies/${ID}/exports`],
     ['DELETE', `/api/documents/${ID}`],
     ['DELETE', `/api/exports/${ID}`],
@@ -82,6 +83,8 @@ describe('route allowlist', () => {
     ['GET', 'http://evil.example/api/health'],
     ['GET', '/api/health/'],
     ['POST', `/api/documents/${ID}/delete`],
+    ['GET', '/api/updates/install'],
+    ['POST', '/api/updates/apply'],
   ])('refuses %s %s', (m, p) => expect(isAllowedRoute(m, p)).toBe(false));
 });
 

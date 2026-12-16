@@ -6,6 +6,7 @@ from __future__ import annotations
 import re
 import threading
 import time
+from collections.abc import Callable
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
@@ -13,11 +14,13 @@ from typing import Any
 from license_agent.licence import LicenseStore, State, Status, current_status, evaluate, load_keyring
 
 from .config import Settings
+from .updater import run_apply_task
 
 # Mutations still allowed when read-only: signing in, account security, user administration, licence management,
-# exports of already-approved work, downloads and backups. Data is never held hostage.
+# installing an included update (a version too old to be renewed must be able to update itself back into a renewable
+# state), exports of already-approved work, downloads and backups. Data is never held hostage.
 _READ_ONLY_ALLOWED = re.compile(
-    r"^/api/(setup|auth/.*|license(/.*)?|updates/check|users(/.*)?|backups|companies/[^/]+/exports"
+    r"^/api/(setup|auth/.*|license(/.*)?|updates/(check|install)|users(/.*)?|backups|companies/[^/]+/exports"
     r"|documents/[^/]+/lock)$"
 )
 # Deleting the firm's own documents, batches, companies and export packages is always allowed (erasure is never
@@ -38,13 +41,12 @@ class LicenseGate:
         self._lock = threading.Lock()
         self._agent: Any = None
         if settings.license_agent_inprocess:  # development / single-PC: run the agent's work in this process
-            from license_agent import __version__ as agent_version
             from license_agent.agent import Agent, ControlPlane
 
             plane = ControlPlane(settings.license_server_url) if settings.license_server_url else None
-            self._agent = Agent(
-                self.store, self.keyring, plane, agent_version, updates_dir=settings.data_dir.parent / "updates"
-            )
+            self._agent = Agent(self.store, self.keyring, plane, settings.app_version, updates_dir=settings.updates_dir)
+        # Starts the installer's scheduled task. Replaced in tests; never reaches the network.
+        self.run_update_task: Callable[[], None] = run_apply_task
 
     def status(self, *, fresh: bool = False) -> Status:
         if not self.settings.enforce_license:

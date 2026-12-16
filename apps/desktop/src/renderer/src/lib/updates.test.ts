@@ -1,0 +1,138 @@
+import type { UpdateRelease, UpdatesInfo } from '@invoice-parser/shared-types';
+import { describe, expect, it } from 'vitest';
+import {
+  applyView,
+  authenticodeText,
+  formatDateIST,
+  formatDateTimeIST,
+  licenceEndText,
+  licenceFromFileText,
+  updatesUntilText,
+  updateView,
+} from './updates';
+
+function release(over: Partial<UpdateRelease> = {}): UpdateRelease {
+  return {
+    version: '0.3.0',
+    notes: 'Fixes.',
+    released_at: '2027-01-10T06:00:00+00:00',
+    min_supported_version: '0.1.0',
+    rollback_to: null,
+    newer: true,
+    must_update: false,
+    included: true,
+    updates_until: null,
+    downloaded: true,
+    file: '0.3.0-InvoiceParser-Setup.exe',
+    size: 123,
+    sha256: 'a'.repeat(64),
+    sha256_verified: true,
+    authenticode: 'valid',
+    ...over,
+  };
+}
+
+function info(over: Partial<UpdatesInfo> = {}): UpdatesInfo {
+  return {
+    current_version: '0.2.0',
+    update: release(),
+    update_required: null,
+    last_check_at: null,
+    last_error: null,
+    apply: null,
+    apply_request: null,
+    ...over,
+  };
+}
+
+describe('dates in India time', () => {
+  it('shows the Indian calendar day, whatever the PC time zone', () => {
+    // 18:30 UTC on 31 March is midnight on 1 April in India
+    expect(formatDateIST('2027-03-31T18:30:00Z')).toBe('01-04-2027');
+    expect(formatDateIST('2027-03-31T18:29:00+00:00')).toBe('31-03-2027');
+    expect(formatDateTimeIST('2027-03-31T12:00:00Z')).toBe('31-03-2027 17:30');
+    expect(formatDateIST(null)).toBe('—');
+    expect(formatDateIST('not a date')).toBe('not a date');
+  });
+});
+
+describe('licence term', () => {
+  it('says No end date for a licence without one', () => {
+    expect(licenceEndText(null, true)).toBe('No end date');
+    expect(licenceEndText(null, false)).toBe('—');
+    expect(licenceEndText('2027-03-31T18:30:00Z', true)).toBe('01-04-2027');
+  });
+  it('names the end of the updates period', () => {
+    expect(updatesUntilText('2027-03-31T00:00:00Z')).toBe('Updates included until 31-03-2027');
+    expect(updatesUntilText(null)).toBeNull();
+    expect(updatesUntilText(undefined)).toBeNull();
+  });
+});
+
+describe('update view', () => {
+  it('offers to install a downloaded, verified, included update', () => {
+    const v = updateView(info());
+    expect(v).toMatchObject({ available: '0.3.0', required: false, notIncluded: false, downloaded: true, canInstall: true });
+  });
+  it('is quiet when up to date or never checked', () => {
+    expect(updateView(info({ update: release({ newer: false }) }))).toMatchObject({ available: null, canInstall: false });
+    expect(updateView(info({ update: null }))).toMatchObject({ available: null, canInstall: false, required: false });
+    expect(updateView(null).available).toBeNull();
+  });
+  it('does not offer a release the licence does not include', () => {
+    const v = updateView(info({ update: release({ included: false, downloaded: false, file: null }) }));
+    expect(v.notIncluded).toBe(true);
+    expect(v.canInstall).toBe(false);
+  });
+  it('waits for the download', () => {
+    expect(updateView(info({ update: release({ downloaded: false }) })).canInstall).toBe(false);
+  });
+  it('marks a required update, from the release or from a refused renewal', () => {
+    expect(updateView(info({ update: release({ must_update: true }) })).required).toBe(true);
+    const v = updateView(info({ update_required: { min_supported_version: '0.3.0' } }));
+    expect(v.required).toBe(true);
+    expect(v.requiredText).toContain('oldest supported: 0.3.0');
+    expect(updateView(info()).requiredText).toBeNull();
+  });
+  it('does not offer a second install while one is running', () => {
+    const v = updateView(info({ apply: { version: '0.3.0', status: 'running', message: null, finished_at: null } }));
+    expect(v.apply?.running).toBe(true);
+    expect(v.canInstall).toBe(false);
+  });
+});
+
+describe('apply status', () => {
+  it('reads the task report', () => {
+    expect(applyView(null)).toBeNull();
+    expect(applyView({ version: '0.3.0', status: 'running', message: 'Taking a backup.', finished_at: null })).toEqual({
+      tone: 'info',
+      text: 'Installing version 0.3.0. Taking a backup.',
+      running: true,
+    });
+    expect(
+      applyView({ version: '0.3.0', status: 'installed', message: null, finished_at: '2027-01-10T06:00:00Z' })?.text,
+    ).toBe('Installed version 0.3.0 on 10-01-2027 11:30.');
+    const failed = applyView({ version: '0.3.0', status: 'failed', message: 'Signature check failed.', finished_at: null });
+    expect(failed?.tone).toBe('error');
+    expect(failed?.text).toBe('Installing version 0.3.0 failed. Signature check failed.');
+  });
+  it('describes the signature check', () => {
+    expect(authenticodeText('valid')?.tone).toBe('success');
+    expect(authenticodeText('invalid')?.tone).toBe('error');
+    expect(authenticodeText(null)).toBeNull();
+    expect(authenticodeText('constructor')?.text).toBe('constructor');
+  });
+});
+
+describe('licence file', () => {
+  it('takes the token from the file text', () => {
+    const tok = `IPL1.${'a'.repeat(40)}.${'b'.repeat(40)}`;
+    expect(licenceFromFileText(`\uFEFF${tok}\r\n`)).toEqual({ token: tok });
+  });
+  it('explains files that are not licences', () => {
+    expect(licenceFromFileText('  \n')).toEqual({ error: 'The file is empty.' });
+    expect(licenceFromFileText('IPM1.abc.def')).toHaveProperty('error');
+    expect(licenceFromFileText('hello world, this is a text file')).toHaveProperty('error');
+    expect(licenceFromFileText(`IPL1.${'x'.repeat(70_000)}`)).toHaveProperty('error');
+  });
+});

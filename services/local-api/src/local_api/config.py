@@ -8,6 +8,8 @@ from pathlib import Path
 
 from pydantic import BaseModel, Field
 
+from . import __version__
+
 
 def _default_data_dir() -> Path:
     base = os.environ.get("PROGRAMDATA") or str(Path.home())
@@ -40,6 +42,7 @@ class Settings(BaseModel):
     license_keyring_path: str | None = None  # default: the keyring shipped inside the license agent package
     license_allow_test_keys: bool = False
     license_agent_inprocess: bool = False  # True only for development / single-PC installs without the agent service
+    app_version_override: str | None = None  # IP_APP_VERSION (stamped by the installer); default: the package version
     # Phone capture (docs/PHONE_CAPTURE.md). Off unless the administrator gives the server's office-network
     # address. A second listener on that address serves only the phone capture page, never the API.
     capture_host: str | None = None
@@ -51,6 +54,20 @@ class Settings(BaseModel):
     capture_max_photo_mb: int = 20
     capture_max_pages: int = 10  # pages of one invoice
     capture_max_invoices: int = 50  # invoices in one session
+
+    @property
+    def app_version(self) -> str:
+        return self.app_version_override or __version__
+
+    @property
+    def update_dir(self) -> Path:
+        """Hand-over folder with the update task (apply-request.json in, apply-result.json out)."""
+        return self.data_dir / "update"
+
+    @property
+    def updates_dir(self) -> Path:
+        """Where the license agent puts verified installers (next to the data folder, outside backups)."""
+        return self.data_dir.parent / "updates"
 
     @property
     def db_url(self) -> str:
@@ -153,6 +170,8 @@ def settings_from_env() -> Settings:
         kwargs["license_keyring_path"] = env["IP_LICENSE_KEYRING"]
     kwargs["license_allow_test_keys"] = env.get("IP_LICENSE_ALLOW_TEST_KEYS") == "1"
     kwargs["license_agent_inprocess"] = env.get("IP_LICENSE_AGENT_INPROCESS") == "1"
+    if env.get("IP_APP_VERSION"):
+        kwargs["app_version_override"] = env["IP_APP_VERSION"].strip()
     if env.get("IP_RETENTION_DAYS"):
         kwargs["retention_days"] = max(0, int(env["IP_RETENTION_DAYS"]))
     if env.get("IP_RUN_WORKER") == "0":

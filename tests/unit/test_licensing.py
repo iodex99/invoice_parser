@@ -11,7 +11,7 @@ from typing import Any
 
 import httpx
 import pytest
-from license_agent.agent import Agent, AgentError, ControlPlane
+from license_agent.agent import Agent, AgentError, ControlPlane, UpdateRequired
 from license_agent.envelope import EnvelopeError, b64url_encode, public_key_from_b64, verify
 from license_agent.licence import LicenseStore, State, current_status, evaluate, load_keyring
 
@@ -115,9 +115,16 @@ class FakePlane:
         self.bodies: list[tuple[str, dict[str, Any]]] = []
         self.manifest: str | None = None
         self.files: dict[str, bytes] = {}
+        self.refusals: dict[str, tuple[int, dict[str, Any]]] = {}  # path -> (status, JSON body)
+        self.gets: list[str] = []
 
     def handler(self, request: httpx.Request) -> httpx.Response:
         path = request.url.path
+        if request.method == "GET":
+            self.gets.append(path)
+        if path in self.refusals:
+            code, err = self.refusals[path]
+            return httpx.Response(code, json=err)
         if request.method == "POST":
             body = json.loads(request.content)
             self.bodies.append((path, body))
@@ -225,6 +232,134 @@ def test_update_manifest_verified_and_artifact_hash_checked(tmp_path: Path, lice
     plane.manifest = sign(_manifest(license_kit, payload), "IPM1", Ed25519PrivateKey.generate())
     with pytest.raises(AgentError):
         agent.check_updates()
+
+
+# ------------------------------------------------------------------------------------------ no end date, updates_until
+def test_licence_without_end_date_stays_active(license_kit: Any) -> None:
+    tok = license_kit.issue("inst_a", valid_until=None, updates_until=(NOW + timedelta(days=365)).isoformat())
+    for shift in (timedelta(0), timedelta(days=400), timedelta(days=3650)):
+        st, p = evaluate(tok, ring(license_kit), "inst_a", NOW + shift, None)
+        assert st.state == State.ACTIVE and not st.read_only
+        assert st.valid_until is None and st.grace_until is None
+        assert p is not None and st.updates_until == p.updates_until
+    # the other rules still apply
+    sus = license_kit.issue("inst_a", valid_until=None, status="suspended")
+    assert evaluate(sus, ring(license_kit), "inst_a", NOW, None)[0].state == State.SUSPENDED
+    later = license_kit.issue("inst_a", valid_until=None, valid_from=(NOW + timedelta(days=5)).isoformat())
+    assert evaluate(later, ring(license_kit), "inst_a", NOW, None)[0].state == State.NOT_YET_VALID
+    assert evaluate(tok, ring(license_kit), "inst_a", NOW, NOW + timedelta(days=10))[0].state == State.CLOCK_ERROR
+
+
+def test_licence_without_updates_until_field_parses(license_kit: Any) -> None:
+    """Licences issued before updates_until existed carry no such field: every update is included."""
+    st, p = evaluate(license_kit.issue("inst_a"), ring(license_kit), "inst_a", NOW, None)
+    assert st.state == State.ACTIVE and p is not None and p.updates_until is None and st.updates_until is None
+    assert st.grace_until == p.valid_until + timedelta(days=15)  # type: ignore[operator]
+
+
+def _install_licence(agent: Agent, kit: Any, **over: Any) -> None:
+    agent.store.save_token(kit.issue(agent.store.installation_id(), **over))
+
+
+def test_update_not_included_is_not_downloaded(tmp_path: Path, license_kit: Any) -> None:
+    plane = FakePlane(license_kit)
+    payload = b"MZ fake installer bytes"
+    plane.files["/dl/setup.exe"] = payload
+    plane.manifest = license_kit.sign_raw(_manifest(license_kit, payload), "IPM1")  # released NOW
+    agent = make_agent(tmp_path, license_kit, plane)
+    _install_licence(agent, license_kit, updates_until=(NOW - timedelta(days=1)).isoformat())
+    info = agent.check_updates()
+    assert info is not None and info["newer"] and info["included"] is False
+    assert info["updates_until"] == (NOW - timedelta(days=1)).isoformat()
+    assert "downloaded_path" not in info and "file" not in info and "sha256_verified" not in info
+    assert "/dl/setup.exe" not in plane.gets  # nothing was fetched
+    assert not (tmp_path / "updates").exists() or not list((tmp_path / "updates").iterdir())
+    # a release it does not include cannot be required of it
+    plane.manifest = license_kit.sign_raw(_manifest(license_kit, payload, min_supported_version="0.2.0"), "IPM1")
+    info = agent.check_updates()
+    assert info is not None and info["must_update"] is False and info["included"] is False
+
+
+def test_update_included_until_date_is_downloaded_with_file_details(tmp_path: Path, license_kit: Any) -> None:
+    plane = FakePlane(license_kit)
+    payload = b"MZ fake installer bytes"
+    plane.files["/dl/setup.exe"] = payload
+    plane.manifest = license_kit.sign_raw(_manifest(license_kit, payload, min_supported_version="0.2.0"), "IPM1")
+    agent = make_agent(tmp_path, license_kit, plane)
+    _install_licence(agent, license_kit, valid_until=None, updates_until=(NOW + timedelta(days=1)).isoformat())
+    info = agent.check_updates()
+    assert info is not None and info["included"] is True and info["must_update"] is True
+    assert info["sha256"] == hashlib.sha256(payload).hexdigest() and info["size"] == len(payload)
+    assert info["file"] == Path(info["downloaded_path"]).name and info["file"].startswith("0.2.0-")
+    assert (tmp_path / "updates" / info["file"]).read_bytes() == payload
+    assert info["sha256_verified"] is True and info["authenticode"] in {"valid", "invalid", "unsigned", "not_checked"}
+
+
+def test_refresh_426_keeps_the_licence_and_records_update_required(tmp_path: Path, license_kit: Any) -> None:
+    plane = FakePlane(license_kit)
+    agent = make_agent(tmp_path, license_kit, plane)
+    agent.activate("ABCD-EFGH-2345-6789")
+    token = agent.store.token()
+    plane.refusals["/api/v1/licenses/refresh"] = (
+        426,
+        {
+            "error": "update_required",
+            "message": "Install version 0.3.0 to keep renewing.",
+            "min_supported_version": "0.3.0",
+        },
+    )
+    with pytest.raises(UpdateRequired) as e:
+        agent.refresh()
+    assert e.value.min_supported_version == "0.3.0" and "Install version 0.3.0" in str(e.value)
+    agent.tick(NOW)
+    status = agent.store.agent_status()
+    assert status["update_required"] == {
+        "min_supported_version": "0.3.0",
+        "message": "Install version 0.3.0 to keep renewing.",
+    }
+    assert "0.3.0" in status["last_refresh_error"]
+    assert agent.store.token() == token  # the current licence is kept
+    assert current_status(agent.store, ring(license_kit)).state == State.ACTIVE
+    # an explicit renewal check from the app reports it too
+    rid = agent.store.submit("refresh")
+    agent.tick(NOW)
+    res = agent.store.take_result(rid)
+    assert res is not None and res["ok"] is False and "0.3.0" in res["error"]
+    # once a renewal is honoured again, the flag is cleared
+    del plane.refusals["/api/v1/licenses/refresh"]
+    agent.tick(NOW + timedelta(hours=25))
+    status = agent.store.agent_status()
+    assert status["update_required"] is None and status["last_refresh_error"] is None
+
+
+@pytest.mark.parametrize(
+    ("code", "body", "expected"),
+    [
+        (
+            403,
+            {"error": "awaiting_payment", "message": "Your plan starts when we receive the first payment."},
+            "Your plan starts when we receive the first payment.",
+        ),
+        (403, {"error": "awaiting_payment"}, "first payment is received"),
+        (403, {"error": "no_subscription"}, "no active subscription"),
+        (426, {"error": "agent_too_old"}, "needs Invoice Parser 0.2.0 or later"),
+        (404, {"error": "unknown_key", "message": "Unknown licence key."}, "answered 404: Unknown licence key."),
+    ],
+)
+def test_activation_refusals_are_explained(
+    tmp_path: Path, license_kit: Any, code: int, body: dict[str, Any], expected: str
+) -> None:
+    plane = FakePlane(license_kit)
+    plane.refusals["/api/v1/licenses/activate"] = (code, body)
+    agent = make_agent(tmp_path, license_kit, plane)
+    with pytest.raises(AgentError) as e:
+        agent.activate("ABCD-EFGH-2345-6789")
+    assert expected in str(e.value) and not isinstance(e.value, UpdateRequired)
+    assert agent.store.token() is None
+    rid = agent.store.submit("activate", license_key="ABCD-EFGH-2345-6789")
+    agent.tick(NOW)
+    res = agent.store.take_result(rid)
+    assert res is not None and res["ok"] is False and expected in res["error"]
 
 
 def test_cross_language_vectors_from_control_plane() -> None:

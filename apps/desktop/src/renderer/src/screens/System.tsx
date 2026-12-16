@@ -12,7 +12,17 @@ import type {
 import { useEffect, useId, useMemo, useRef, useState, type FormEvent, type ReactNode } from 'react';
 import { errorMessage, get, post } from '../api';
 import { DateField } from '../components/DateField';
-import { Button, Empty, ErrorBox, Loading, Notice, PageHeader, SortHeading, TextField } from '../components/ui';
+import {
+  Button,
+  Empty,
+  ErrorBox,
+  Loading,
+  Notice,
+  PageHeader,
+  PromptDialog,
+  SortHeading,
+  TextField,
+} from '../components/ui';
 import { ACTION_GROUPS, actionLabel, describeDetails } from '../lib/audit';
 import {
   BACKUP_SORTS,
@@ -42,7 +52,7 @@ import {
   type AuditPeriod,
 } from '../lib/auditFilter';
 import { useLoad } from '../hooks';
-import { formatBytes, formatDate, formatDateTime } from '../lib/format';
+import { formatBytes, formatDateTime } from '../lib/format';
 import {
   DEFAULT_SEAT_FILTER,
   SEAT_FILTERS,
@@ -60,6 +70,15 @@ import {
   type SeatRole,
   type SeatSortColumn,
 } from '../lib/seatList';
+import {
+  MAX_LICENCE_FILE_BYTES,
+  authenticodeText,
+  formatDateIST,
+  licenceEndText,
+  licenceFromFileText,
+  updatesUntilText,
+  updateView,
+} from '../lib/updates';
 import { ariaSort } from '../lib/userList';
 import { useSession } from '../state/session';
 
@@ -666,7 +685,12 @@ export function LicenseScreen(): ReactNode {
   const [how, setHow] = useState<'online' | 'offline'>('online');
   const [busy, setBusy] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const [confirmInstall, setConfirmInstall] = useState<string | null>(null);
+  // the version being installed, and the task's report as it was before (an earlier attempt's result is not this one's)
+  const [installing, setInstalling] = useState<{ version: string; before: string } | null>(null);
   const tokenId = useId();
+  const fileId = useId();
+  const fileRef = useRef<HTMLInputElement>(null);
 
   const act = async (what: string, fn: () => Promise<License | UpdatesInfo>, done: string): Promise<void> => {
     setBusy(what);
@@ -684,8 +708,72 @@ export function LicenseScreen(): ReactNode {
     }
   };
 
+  /** Offline activation from a licence file (.ipl): read here, sent as text through the same import as pasting. */
+  const importFile = async (file: File | undefined): Promise<void> => {
+    if (fileRef.current) fileRef.current.value = ''; // choosing the same file again still triggers a change
+    if (!file) return;
+    if (file.size > MAX_LICENCE_FILE_BYTES) {
+      setError('This file is too large to be a licence file.');
+      return;
+    }
+    let text: string;
+    try {
+      text = await file.text();
+    } catch {
+      setError('The licence file could not be read.');
+      return;
+    }
+    const got = licenceFromFileText(text);
+    if ('error' in got) {
+      setError(got.error);
+      return;
+    }
+    setToken(got.token);
+    await act('import', () => post<License>('/api/license/import', { token: got.token }), 'Licence file imported.');
+  };
+
+  const install = async (version: string): Promise<void> => {
+    setError(null);
+    try {
+      const r = await post<UpdatesInfo>('/api/updates/install', { version });
+      updates.setData(r);
+      setInstalling({ version, before: JSON.stringify(r.apply ?? null) });
+      notify(`Installing version ${version}. The server's services restart when it is done.`, 'success');
+    } catch (e) {
+      setError(errorMessage(e));
+    } finally {
+      setConfirmInstall(null);
+    }
+  };
+
+  // While the update task works (and the service restarts), check its report every few seconds. Errors are expected
+  // while the service is down and are not shown.
+  const setUpdates = updates.setData;
+  const applied = updates.data?.apply ?? null;
+  const appliedKey = JSON.stringify(applied);
+  const finished =
+    !!installing &&
+    appliedKey !== installing.before &&
+    applied?.version === installing.version &&
+    (applied.status === 'installed' || applied.status === 'failed');
+  useEffect(() => {
+    if (!installing) return undefined;
+    if (finished) {
+      setInstalling(null);
+      return undefined;
+    }
+    const t = window.setInterval(() => {
+      get<UpdatesInfo>('/api/updates').then(setUpdates, () => undefined);
+    }, 5000);
+    return () => window.clearInterval(t);
+  }, [installing, finished, setUpdates]);
+
   const l = lic.data;
   const st = l ? STATE_TEXT[l.state] ?? { label: l.state, kind: 'warning' as const } : null;
+  const licensed = !!l && l.state !== 'unlicensed' && l.state !== 'invalid';
+  const uv = updateView(updates.data);
+  const rel = updates.data?.update ?? null;
+  const sig = authenticodeText(rel?.authenticode);
   return (
     <div>
       <PageHeader title="Licence" />
@@ -707,9 +795,19 @@ export function LicenseScreen(): ReactNode {
             <dt>Seats</dt>
             <dd>{l.seats ?? '—'}</dd>
             <dt>Valid until</dt>
-            <dd>{formatDate(l.valid_until)}</dd>
-            <dt>Grace until</dt>
-            <dd>{formatDate(l.grace_until)}</dd>
+            <dd>{licenceEndText(l.valid_until, licensed)}</dd>
+            {l.valid_until ? (
+              <>
+                <dt>Grace until</dt>
+                <dd>{formatDateIST(l.grace_until)}</dd>
+              </>
+            ) : null}
+            {l.updates_until !== undefined && licensed ? (
+              <>
+                <dt>Updates</dt>
+                <dd>{updatesUntilText(l.updates_until) ?? 'All updates included'}</dd>
+              </>
+            ) : null}
             <dt>Last renewal check</dt>
             <dd>
               {formatDateTime(l.last_refresh_at)}
@@ -774,12 +872,27 @@ export function LicenseScreen(): ReactNode {
                 }}
               >
                 <p className="small muted">
-                  For a server without internet: paste the licence file text you received from Off Manual (quote the
-                  installation ID{l?.installation_id ? <> <span className="mono select-all">{l.installation_id}</span></> : ' above'} when
+                  For a server without internet: choose the licence file (.ipl) you received from Off Manual, or paste
+                  its text (quote the installation
+                  ID{l?.installation_id ? <> <span className="mono select-all">{l.installation_id}</span></> : ' above'} when
                   requesting it).
                 </p>
+                <div>
+                  <label className="label" htmlFor={fileId}>
+                    Licence file
+                  </label>
+                  <input
+                    ref={fileRef}
+                    id={fileId}
+                    className="input"
+                    type="file"
+                    accept=".ipl,.txt,text/plain"
+                    disabled={busy === 'import'}
+                    onChange={(e) => void importFile(e.target.files?.[0])}
+                  />
+                </div>
                 <label className="label" htmlFor={tokenId}>
-                  Licence file contents
+                  Or paste the licence file contents
                 </label>
                 <textarea id={tokenId} className="input mono" rows={6} value={token} spellCheck={false}
                   onChange={(e) => setToken(e.target.value)} />
@@ -797,14 +910,50 @@ export function LicenseScreen(): ReactNode {
         <section className="card" aria-labelledby="upd-h">
           <h2 id="upd-h">Updates</h2>
           <p className="small muted">
-            Updates are downloaded, verified and installed by the server agent, never by this app.
+            The server's agent downloads updates and checks them against Off Manual's signature. Installing one runs on
+            the server, never in this app.
           </p>
+          {uv.required && uv.requiredText ? <Notice kind="error">{uv.requiredText}</Notice> : null}
+          {uv.notIncluded ? (
+            <Notice kind="warning">
+              Not included in your licence: ask Off Manual to renew updates.
+              {rel?.updates_until ? ` ${updatesUntilText(rel.updates_until)}.` : ''}
+            </Notice>
+          ) : null}
+          {uv.apply ? <Notice kind={uv.apply.tone}>{uv.apply.text}</Notice> : null}
           {updates.data ? (
             <dl className="kv">
               <dt>Current version</dt>
               <dd>{updates.data.current_version}</dd>
               <dt>Available</dt>
-              <dd>{updates.data.update?.version ? String(updates.data.update.version) : 'None'}</dd>
+              <dd>
+                {uv.available ?? 'None (up to date)'}
+                {uv.available && rel?.released_at ? <span className="muted"> · released {formatDateIST(rel.released_at)}</span> : null}
+              </dd>
+              {uv.available && rel?.notes ? (
+                <>
+                  <dt>Release notes</dt>
+                  <dd className="pre-wrap">{rel.notes}</dd>
+                </>
+              ) : null}
+              {rel?.rollback_to ? (
+                <>
+                  <dt>Recommended version</dt>
+                  <dd>{rel.rollback_to} (the latest release was withdrawn)</dd>
+                </>
+              ) : null}
+              {uv.available && !uv.notIncluded ? (
+                <>
+                  <dt>Download</dt>
+                  <dd>{uv.downloaded ? 'Downloaded to the server and checked against the signed release' : 'Not downloaded yet'}</dd>
+                </>
+              ) : null}
+              {uv.available && sig ? (
+                <>
+                  <dt>Installer signature</dt>
+                  <dd className={sig.tone === 'error' ? 'hint-error' : undefined}>{sig.text}</dd>
+                </>
+              ) : null}
               <dt>Last check</dt>
               <dd>
                 {formatDateTime(updates.data.last_check_at)}
@@ -814,10 +963,33 @@ export function LicenseScreen(): ReactNode {
           ) : (
             <ErrorBox message={updates.error} />
           )}
-          <Button busy={busy === 'updates'} onClick={() => void act('updates', () => post<UpdatesInfo>('/api/updates/check'), 'Update check finished.')}>
-            Check for updates
-          </Button>
+          <div className="row gap wrap">
+            <Button busy={busy === 'updates'} onClick={() => void act('updates', () => post<UpdatesInfo>('/api/updates/check'), 'Update check finished.')}>
+              Check for updates
+            </Button>
+            {uv.canInstall && uv.available ? (
+              <Button variant="primary" busy={!!installing} onClick={() => setConfirmInstall(uv.available)}>
+                Install update
+              </Button>
+            ) : null}
+          </div>
         </section>
+      ) : null}
+      {confirmInstall ? (
+        <PromptDialog
+          title={`Install version ${confirmInstall}?`}
+          confirmLabel="Install update"
+          onClose={() => setConfirmInstall(null)}
+          onSubmit={() => install(confirmInstall)}
+        >
+          <p>
+            The server installs the update itself. It takes a backup first, then stops and restarts the Invoice Parser
+            services, so everyone is disconnected for a few minutes. Ask colleagues to finish what they are doing.
+          </p>
+          <p className="small muted">
+            The previous version's installer and the backup are kept so the update can be rolled back.
+          </p>
+        </PromptDialog>
       ) : null}
     </div>
   );

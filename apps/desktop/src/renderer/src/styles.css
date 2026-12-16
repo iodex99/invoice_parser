@@ -4813,3 +4813,8 @@ th[aria-sort='descending'] .th-sort-arrow {
   opacity: 1;
   color: var(--accent);
 }
+
+/* release notes keep their line breaks */
+.pre-wrap {
+  white-space: pre-wrap;
+}

@@ -35,6 +35,28 @@ class AgentError(RuntimeError):
     pass
 
 
+class UpdateRequired(AgentError):
+    """The control plane refused a refresh (426 ``update_required``): this version is older than the oldest one it
+    still renews, and the firm's licence includes the newer release. The current licence is kept and stays valid
+    until it ends."""
+
+    def __init__(self, message: str, min_supported_version: str | None) -> None:
+        super().__init__(message)
+        self.min_supported_version = min_supported_version
+
+
+# Plain-language messages for refusals the control plane signals with an ``error`` code. The server's own
+# ``message`` is shown when it sends one (it can name the firm's situation more precisely).
+_REFUSALS = {
+    "awaiting_payment": "The firm's plan starts when its first payment is received. Activate again after paying.",
+    "no_subscription": "This firm has no active subscription. Ask Off Manual to set up a plan.",
+    "agent_too_old": "This licence needs Invoice Parser 0.2.0 or later. Install the latest version, then activate "
+    "again.",
+    "update_required": "This version of Invoice Parser is no longer renewed. Install the latest update; the current "
+    "licence stays valid until it ends.",
+}
+
+
 # ------------------------------------------------------------------------------------------ wire formats
 class _Strict(BaseModel):
     model_config = ConfigDict(extra="forbid")
@@ -105,11 +127,7 @@ class ControlPlane:
         except httpx.HTTPError as e:
             raise AgentError(f"Could not reach the licence server ({type(e).__name__}).") from e
         if r.status_code != 200:
-            try:
-                msg = r.json().get("message") or r.json().get("error") or r.text[:200]
-            except ValueError:
-                msg = r.text[:200]
-            raise AgentError(f"Licence server answered {r.status_code}: {msg}")
+            raise _refusal(r)
         data: dict[str, Any] = r.json()
         return data
 
@@ -144,6 +162,28 @@ class ControlPlane:
                         raise AgentError("Download is larger than the manifest says.")
                     f.write(chunk)
         os.replace(tmp, dest)
+
+
+def _refusal(r: httpx.Response) -> AgentError:
+    """Turn a non-200 answer into an error a Firm Admin can act on."""
+    try:
+        body = r.json()
+    except ValueError:
+        body = None
+    if not isinstance(body, dict):
+        return AgentError(f"Licence server answered {r.status_code}: {r.text[:200]}")
+    code = str(body.get("error") or "")
+    server_msg = str(body.get("message") or "")[:300]
+    msg = server_msg or _REFUSALS.get(code) or code or r.text[:200]
+    if r.status_code == 426 and code == "update_required":
+        min_v = body.get("min_supported_version")
+        min_s = str(min_v)[:32] if min_v else None
+        if min_s and min_s not in msg:
+            msg = f"{msg} (oldest version still renewed: {min_s})"
+        return UpdateRequired(msg, min_s)
+    if code in _REFUSALS:
+        return AgentError(msg)
+    return AgentError(f"Licence server answered {r.status_code}: {msg}")
 
 
 def authenticode_status(path: Path) -> str:
@@ -230,6 +270,10 @@ class Agent:
             m = ManifestPayload.model_validate(verify(raw, MANIFEST_PREFIX, self.keyring))
         except (EnvelopeError, ValidationError) as e:
             raise AgentError(f"The release manifest failed verification ({str(e).splitlines()[0]}).") from e
+        # Entitlement: a licence with updates_until includes only releases dated on or before it. The rest are shown
+        # as available with an updates renewal, and are not downloaded.
+        updates_until = self._updates_until()
+        included = updates_until is None or m.released_at <= updates_until
         info: dict[str, Any] = {
             "version": m.version,
             "released_at": m.released_at.isoformat(),
@@ -237,9 +281,12 @@ class Agent:
             "min_supported_version": m.min_supported_version,
             "rollback_to": m.rollback_to,
             "newer": _version_tuple(m.version) > _version_tuple(self.app_version),
-            "must_update": _version_tuple(self.app_version) < _version_tuple(m.min_supported_version),
+            # a firm cannot be required to install an update its licence does not include
+            "must_update": included and _version_tuple(self.app_version) < _version_tuple(m.min_supported_version),
+            "included": included,
+            "updates_until": updates_until.isoformat() if updates_until else None,
         }
-        if info["newer"] and self.updates_dir is not None and m.artifacts:
+        if info["newer"] and included and self.updates_dir is not None and m.artifacts:
             art = m.artifacts[0]
             if urlparse(art.url).hostname != self.plane.host and urlparse(art.url).hostname is not None:
                 # artifacts may live on a CDN; it must still be HTTPS (checked in download) and match the hash
@@ -252,8 +299,24 @@ class Agent:
             if _sha256(dest) != art.sha256 or dest.stat().st_size != art.size:
                 dest.unlink(missing_ok=True)
                 raise AgentError("The downloaded update does not match the signed manifest; it was deleted.")
-            info.update(downloaded_path=str(dest), sha256_verified=True, authenticode=authenticode_status(dest))
+            info.update(
+                downloaded_path=str(dest),
+                file=dest.name,
+                sha256=art.sha256,
+                size=art.size,
+                sha256_verified=True,
+                authenticode=authenticode_status(dest),
+            )
         return info
+
+    def _updates_until(self) -> datetime | None:
+        """The installed licence's updates_until (signature checked; state not required, so a lapsed licence still
+        knows what it included)."""
+        token = self.store.token()
+        if not token:
+            return None
+        _, payload = evaluate(token, self.keyring, self.store.installation_id(), datetime.now(UTC), None)
+        return payload.updates_until if payload is not None else None
 
     # --- one iteration of the service loop
     def tick(self, now: datetime | None = None) -> None:
@@ -266,8 +329,12 @@ class Agent:
                     p = self.activate(str(req.get("license_key", "")))
                     self.store.put_result(rid, {"ok": True, "license_id": p.license_id})
                 elif kind == "refresh":
-                    self.refresh()
-                    status["last_refresh_at"], status["last_refresh_error"] = now.isoformat(), None
+                    try:
+                        self.refresh()
+                    except UpdateRequired as e:
+                        _note_update_required(status, e)
+                        raise
+                    _note_refreshed(status, now)
                     self.store.put_result(rid, {"ok": True})
                 elif kind == "check_updates":
                     status["update"] = self.check_updates()
@@ -282,7 +349,9 @@ class Agent:
             status["last_refresh_attempt_at"] = now.isoformat()
             try:
                 self.refresh()
-                status["last_refresh_at"], status["last_refresh_error"] = now.isoformat(), None
+                _note_refreshed(status, now)
+            except UpdateRequired as e:
+                _note_update_required(status, e)
             except AgentError as e:
                 status["last_refresh_error"] = str(e)[:300]
         last_u = _parse(status.get("last_update_check_at"))
@@ -306,6 +375,17 @@ class Agent:
 
     def stop(self) -> None:
         self._stop.set()
+
+
+def _note_refreshed(status: dict[str, Any], now: datetime) -> None:
+    status["last_refresh_at"], status["last_refresh_error"] = now.isoformat(), None
+    status["update_required"] = None  # a renewal was honoured: this version is supported again
+
+
+def _note_update_required(status: dict[str, Any], e: UpdateRequired) -> None:
+    """The licence is kept (nothing was accepted); the app shows that an update is required."""
+    status["update_required"] = {"min_supported_version": e.min_supported_version, "message": str(e)[:300]}
+    status["last_refresh_error"] = str(e)[:300]
 
 
 def _parse(s: Any) -> datetime | None:

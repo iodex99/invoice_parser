@@ -76,12 +76,13 @@ export const ROUTES: readonly Rule[] = [
   rule('GET', '/api/backups'),
   rule('POST', '/api/backups'),
   rule('GET', '/api/privacy'),
-  // licence and updates (updates are installed by the server-side agent; the client only shows status)
+  // licence and updates (the server's agent downloads and verifies updates; a Firm Admin can ask the server's update
+  // task to install the verified one; this app never downloads or runs an installer)
   rule('GET', '/api/license'),
   rule('GET', '/api/license/seats'),
   rule('POST', '/api/license/(activate|import|refresh)'),
   rule('GET', '/api/updates'),
-  rule('POST', '/api/updates/check'),
+  rule('POST', '/api/updates/(check|install)'),
 ];
 
 const METHODS: ReadonlySet<string> = new Set(['GET', 'POST', 'PATCH', 'DELETE']);

@@ -2,14 +2,16 @@
 
 from __future__ import annotations
 
-from datetime import datetime, timedelta
+import re
+from datetime import UTC, datetime, timedelta
+from pathlib import Path
 from typing import Any
 
 from fastapi import APIRouter
 from pydantic import Field
 from sqlalchemy import select
 
-from . import __version__, audit
+from . import audit, updater
 from .db import Session, User, utcnow
 from .deps import CanManageSettings, CanView, DbDep, StateDep, api_error, aware
 from .routes_auth import Strict, seats_in_use
@@ -32,6 +34,7 @@ def license_out(state: StateDep) -> dict[str, Any]:
         "license_id": st.license_id,
         "valid_until": st.valid_until.isoformat() if st.valid_until else None,
         "grace_until": st.grace_until.isoformat() if st.grace_until else None,
+        "updates_until": st.updates_until.isoformat() if st.updates_until else None,
         "installation_id": st.installation_id,
         "server_configured": bool(state.settings.license_server_url) or bool(agent.get("server_configured")),
         "last_refresh_at": agent.get("last_refresh_at"),
@@ -142,18 +145,127 @@ def license_seats(p: CanManageSettings, db: DbDep, state: StateDep) -> dict[str,
     }
 
 
+_UPDATE_FIELDS = (
+    "version",
+    "notes",
+    "released_at",
+    "min_supported_version",
+    "rollback_to",
+    "newer",
+    "must_update",
+    "updates_until",
+    "file",
+    "size",
+    "sha256",
+    "sha256_verified",
+    "authenticode",
+)
+# A request the task has not finished within this time no longer blocks a new one (the task may have been stopped).
+_APPLY_STALE = timedelta(hours=2)
+
+
+def _update_info(agent: dict[str, Any]) -> dict[str, Any] | None:
+    """The agent's last update check, as the app needs it. The full server path stays out; the file name is enough."""
+    raw = agent.get("update")
+    if not isinstance(raw, dict):
+        return None
+    out = {k: raw.get(k) for k in _UPDATE_FIELDS}
+    out["included"] = raw.get("included", True) is not False  # agents before 0.2.0 did not check entitlement
+    out["downloaded"] = bool(raw.get("sha256_verified") is True and raw.get("file"))
+    return out
+
+
 def updates_out(state: StateDep) -> dict[str, Any]:
     agent = state.license.agent_status()
+    s = state.settings
+    required = agent.get("update_required")
     return {
-        "current_version": __version__,
-        "update": agent.get("update"),
+        "current_version": s.app_version,
+        "update": _update_info(agent),
+        "update_required": required if isinstance(required, dict) else None,
         "last_check_at": agent.get("last_update_check_at"),
         "last_error": agent.get("last_update_error"),
+        "apply": updater.read_result(s.update_dir),
+        "apply_request": updater.read_request(s.update_dir),
     }
 
 
 @router.get("/updates")
 def get_updates(p: CanManageSettings, state: StateDep) -> dict[str, Any]:
+    return updates_out(state)
+
+
+class InstallUpdateIn(Strict):
+    version: str = Field(min_length=1, max_length=32, pattern=r"^[0-9A-Za-z][0-9A-Za-z.+-]*$")
+
+
+def _apply_running(update_dir: Path) -> bool:
+    res, req = updater.read_result(update_dir), updater.read_request(update_dir)
+    if not res or res.get("status") != "running":
+        return False
+    try:
+        asked = datetime.fromisoformat(str((req or {}).get("requested_at") or ""))
+    except ValueError:
+        return False
+    return datetime.now(UTC) - (asked if asked.tzinfo else asked.replace(tzinfo=UTC)) < _APPLY_STALE
+
+
+@router.post("/updates/install", status_code=202)
+def install_update(body: InstallUpdateIn, p: CanManageSettings, db: DbDep, state: StateDep) -> dict[str, Any]:
+    """Start installing the update the license agent downloaded and verified. The server's services restart and the
+    installer takes a backup first. Only a release the licence includes, and only the exact verified file."""
+    s = state.settings
+    upd = state.license.agent_status().get("update")
+    upd = upd if isinstance(upd, dict) else {}
+    if upd.get("version") != body.version:
+        raise api_error(
+            409, "update_not_ready", f"Version {body.version} is not the update this server found. Check for updates."
+        )
+    if not upd.get("newer"):
+        raise api_error(409, "update_not_ready", f"This server already runs version {s.app_version} or newer.")
+    if upd.get("included") is False:
+        raise api_error(
+            409,
+            "update_not_included",
+            "This update is not included in your licence: ask Off Manual to renew updates.",
+            updates_until=upd.get("updates_until"),
+        )
+    file, sha256, size = upd.get("file"), upd.get("sha256"), upd.get("size")
+    verified = (
+        upd.get("sha256_verified") is True
+        and isinstance(file, str)
+        and file not in ("", ".", "..")
+        and Path(file).name == file
+        and "\\" not in file
+        and isinstance(sha256, str)
+        and re.fullmatch(r"[0-9a-f]{64}", sha256) is not None
+        and isinstance(size, int)
+        and size > 0
+    )
+    if not verified:
+        raise api_error(
+            409, "update_not_ready", "The update has not been downloaded and verified yet. Check for updates."
+        )
+    assert isinstance(file, str) and isinstance(sha256, str) and isinstance(size, int)
+    path = s.updates_dir / file
+    if not path.is_file() or path.stat().st_size != size:
+        raise api_error(
+            409, "update_not_ready", "The downloaded update is missing or has changed. Check for updates again."
+        )
+    if _apply_running(s.update_dir):
+        raise api_error(409, "update_in_progress", "An update is being installed. Wait for it to finish.")
+    updater.write_request(s.update_dir, version=body.version, file=file, sha256=sha256, size=size)
+    try:
+        state.license.run_update_task()
+    except updater.UpdaterUnavailable as e:
+        updater.withdraw_request(s.update_dir)  # nothing may pick up a request that was not started
+        audit.record(db, "update.install_requested", user=p.user, details={"version": body.version, "ok": False})
+        db.commit()
+        raise api_error(
+            409, "updater_unavailable", f"{e} Run the downloaded installer by hand: {path}", file=str(path)
+        ) from e
+    audit.record(db, "update.install_requested", user=p.user, details={"version": body.version, "ok": True})
+    db.commit()
     return updates_out(state)
 
 

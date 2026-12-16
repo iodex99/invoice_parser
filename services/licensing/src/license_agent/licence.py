@@ -33,9 +33,10 @@ class LicensePayload(BaseModel):
     installation_id: str | None
     issued_at: datetime
     valid_from: datetime
-    valid_until: datetime
+    valid_until: datetime | None  # None: the licence has no end date (never enters grace or expires)
     grace_days: int = Field(ge=0, le=365)
     status: Literal["active", "suspended"]
+    updates_until: datetime | None = None  # releases dated later are not included; None: every update is included
 
 
 class State(StrEnum):
@@ -73,6 +74,7 @@ class Status(BaseModel):
     license_id: str | None = None
     valid_until: datetime | None = None
     grace_until: datetime | None = None
+    updates_until: datetime | None = None
     installation_id: str | None = None
     detail: str | None = None
 
@@ -111,7 +113,8 @@ def evaluate(
             seats=p.seats if p else None,
             license_id=p.license_id if p else None,
             valid_until=p.valid_until if p else None,
-            grace_until=(p.valid_until + timedelta(days=p.grace_days)) if p else None,
+            grace_until=_grace_until(p) if p else None,
+            updates_until=p.updates_until if p else None,
             installation_id=installation_id,
         )
 
@@ -132,11 +135,15 @@ def evaluate(
         return st(State.SUSPENDED, p), p
     if now < p.valid_from - NOT_YET_VALID_TOLERANCE:
         return st(State.NOT_YET_VALID, p), p
-    if now <= p.valid_until:
+    if p.valid_until is None or now <= p.valid_until:  # no end date: active for good once it has started
         return st(State.ACTIVE, p), p
     if now <= p.valid_until + timedelta(days=p.grace_days):
         return st(State.GRACE, p), p
     return st(State.EXPIRED, p), p
+
+
+def _grace_until(p: LicensePayload) -> datetime | None:
+    return p.valid_until + timedelta(days=p.grace_days) if p.valid_until is not None else None
 
 
 # ------------------------------------------------------------------------------------------ local store
