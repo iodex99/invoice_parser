@@ -57,6 +57,19 @@ All notable changes. Versions follow semantic versioning. Dates are IST.
   - A Help & glossary screen; a readable audit log, with filters by area.
   - Control plane: a "Needs attention" list (renewals due, overdue, suspended, installations gone quiet);
     dates shown as DD-MM-YYYY.
+- **Plan kinds (control plane):** recurring, one-time (no end date or a fixed term; every update or N months of
+  updates with an optional updates-renewal price) and free (no end date or a trial term). Optional one-time setup
+  fee per plan, overridable or waivable per firm, added once to the first payment link. Subscriptions can start
+  on the first payment. Offline licence files (`.ipl`) for servers without internet access.
+- **Licences without an end date and an updates period:** `valid_until` may be null, new `updates_until`. Agents
+  before 0.2.0 are told to update (426 `agent_too_old`) instead of receiving a licence they cannot read. Refresh
+  enforces `min_supported_version` (426 `update_required`) only for releases the firm's licence includes.
+- **Install update from the app (0.2.0):** the agent downloads only releases the licence includes. A Firm Admin
+  starts the install from the Licence screen. A SYSTEM scheduled task re-checks the file (SHA-256, size,
+  Authenticode, same signer), backs up and runs the installer silently. The result is shown in the app.
+- **Installer:** one file with a Licence page (server URL, optional key) that queues the first activation,
+  `/LICENSEKEY=` for silent installs, a finish page that opens the app, and the app version stamped into the
+  services. Upgrades keep settings and skip the setup pages.
 - **Queue API:** `GET /api/documents` takes `q`, `sort` and `order`, and returns per-status `counts`.
   `GET /api/dashboard` returns onboarding facts.
 - **Installer smoke test** in the Windows build (install, health, loopback binding, firewall, upgrade,
