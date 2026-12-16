@@ -13,8 +13,11 @@ function devCsp(): Plugin {
     name: 'ip-dev-csp',
     apply: 'serve',
     transformIndexHtml(html) {
+      // The tag may be split over several lines (formatter), so allow any whitespace between its attributes.
+      const tag = /<meta\s+http-equiv="Content-Security-Policy"\s+content="[^"]*"\s*\/?>/;
+      if (!tag.test(html)) throw new Error('ip-dev-csp: no Content-Security-Policy meta tag found in index.html');
       return html.replace(
-        /<meta http-equiv="Content-Security-Policy" content="[^"]*"\s*\/?>/,
+        tag,
         `<meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' 'unsafe-inline'; ` +
           `style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; ` +
           `connect-src ws://localhost:* http://localhost:*; object-src 'none'; base-uri 'none'; form-action 'none'" />`,
