@@ -47,12 +47,12 @@ export const GUIDES: Guide[] = [
       'Open Companies and click the pencil (Edit) on the company, then Tally file.',
       'Under “Created something in Tally after the file was read?”, type the name exactly as in Tally and click Add.',
       'For a supplier or customer, add its GSTIN too: its invoices then go to this ledger.',
-      'Click Save changes.',
+      'Click Save changes. A typo or wrong group later? Use Edit in the “Added by hand” list.',
     ],
     tip: 'After many changes in Tally, choose the Tally file again instead.',
     go: { screen: 'companies', label: 'Open Companies' },
     keywords:
-      'new ledger party supplier customer created later add manually by hand missing master tally file again update refresh gstin',
+      'new ledger party supplier customer created later add manually by hand edit rename correct typo missing master tally file again update refresh gstin',
   },
   {
     id: 'upload',

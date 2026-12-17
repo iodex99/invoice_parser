@@ -182,3 +182,16 @@ export const isCompanyFiltered = (f: CompanyFilter): boolean =>
 export function toggleCompanySort(current: CompanySort, by: CompanySortColumn): CompanySort {
   return current.by === by ? { by, desc: !current.desc } : { by, desc: false };
 }
+
+/**
+ * Whether a freshly loaded company list differs from the one shown: a company added, removed, renamed or changed
+ * (its version) by anyone. The list is reloaded often (window focus, the switcher, a timer), so an unchanged one is
+ * not set again.
+ */
+export function companiesChanged(shown: readonly Company[], fresh: readonly Company[]): boolean {
+  if (shown.length !== fresh.length) return true;
+  return fresh.some((c, i) => {
+    const s = shown[i]!;
+    return s.id !== c.id || s.version !== c.version || s.name !== c.name || s.archived !== c.archived;
+  });
+}

@@ -16,6 +16,7 @@ import {
   LEDGER_GROUPS,
   MASTER_KINDS,
   nowInFile,
+  replaceMaster,
   type FileNames,
 } from '../lib/masters';
 import { Button } from './ui';
@@ -26,6 +27,7 @@ export function TallyMastersPanel({
   added,
   editable,
   onAdd,
+  onEdit,
   onRemove,
 }: {
   /** The names read from the Tally file (saved, or just read and not yet saved). */
@@ -35,9 +37,12 @@ export function TallyMastersPanel({
   editable: boolean;
   /** Returns an error to show, or null when the entry was added. */
   onAdd: (entry: AddedMaster, list: AddedMaster[]) => string | null;
+  /** Replaces ``old`` with ``entry`` (``list`` is the whole new list); returns an error to show, or null. */
+  onEdit: (old: AddedMaster, entry: AddedMaster, list: AddedMaster[]) => string | null;
   onRemove: (entry: AddedMaster) => void;
 }): ReactNode {
   const id = useId();
+  const [editing, setEditing] = useState<AddedMaster | null>(null);
   const [q, setQ] = useState('');
   const [kind, setKind] = useState<MasterKind>('Ledger');
   const [name, setName] = useState('');
@@ -202,11 +207,29 @@ export function TallyMastersPanel({
                 <th>Kind</th>
                 <th>GSTIN</th>
                 <th>Added</th>
-                {editable ? <th aria-label="Remove" /> : null}
+                {editable ? <th aria-label="Edit or remove" /> : null}
               </tr>
             </thead>
             <tbody>
-              {added.map((m) => (
+              {added.map((m) =>
+                editing === m ? (
+                  <EditRow
+                    key={`${m.kind}:${m.name}`}
+                    entry={m}
+                    onCancel={() => setEditing(null)}
+                    onSave={(input) => {
+                      const r = replaceMaster(added, m, input, file);
+                      if (!r.ok) return r.error;
+                      const problem = onEdit(m, r.entry, r.list);
+                      if (!problem) {
+                        setEditing(null);
+                        setError(null);
+                        setDone(`“${r.entry.name}” changed. Save the company to keep it.`);
+                      }
+                      return problem;
+                    }}
+                  />
+                ) : (
                 <tr key={`${m.kind}:${m.name}`}>
                   <td>
                     <span className="mono">{m.name}</span>
@@ -222,14 +245,18 @@ export function TallyMastersPanel({
                   <td className="small mono">{m.gstin ?? ''}</td>
                   <td className="small muted">{m.added_at ? formatDateTime(m.added_at) : 'Not saved yet'}</td>
                   {editable ? (
-                    <td>
+                    <td className="tm-actions">
+                      <Button small variant="ghost" onClick={() => setEditing(m)} aria-label={`Edit ${m.name}`}>
+                        Edit
+                      </Button>
                       <Button small variant="ghost" onClick={() => onRemove(m)} aria-label={`Remove ${m.name}`}>
                         Remove
                       </Button>
                     </td>
                   ) : null}
                 </tr>
-              ))}
+                ),
+              )}
             </tbody>
           </table>
         </div>
@@ -241,5 +268,105 @@ export function TallyMastersPanel({
         </p>
       ) : null}
     </div>
+  );
+}
+
+/** One hand-added entry being changed, in place in the table: its kind, name, group and GSTIN. */
+function EditRow({
+  entry,
+  onSave,
+  onCancel,
+}: {
+  entry: AddedMaster;
+  /** Returns an error to show, or null when the change was taken. */
+  onSave: (input: { kind: MasterKind; name: string; under: LedgerGroup | null; gstin: string | null }) => string | null;
+  onCancel: () => void;
+}): ReactNode {
+  const [kind, setKind] = useState<MasterKind>(entry.kind);
+  const [name, setName] = useState(entry.name);
+  const [under, setUnder] = useState<LedgerGroup | ''>(entry.under ?? '');
+  const [gstin, setGstin] = useState(entry.gstin ?? '');
+  const [error, setError] = useState<string | null>(null);
+  const party = kind === 'Ledger' && isParty(under || null);
+  const save = (): void =>
+    setError(
+      onSave({
+        kind,
+        name,
+        under: kind === 'Ledger' ? under || null : null,
+        gstin: party ? gstin : null,
+      }),
+    );
+  return (
+    <tr className="tm-editing">
+      <td colSpan={5}>
+        <div
+          className="row gap wrap tm-add-row"
+          onKeyDown={(e) => {
+            if (e.key === 'Escape') onCancel();
+            if (e.key === 'Enter' && (e.target as HTMLElement).tagName === 'INPUT') {
+              e.preventDefault();
+              save();
+            }
+          }}
+        >
+          <label className="sort small">
+            <span className="muted">Kind</span>
+            <select className="input" value={kind} onChange={(e) => setKind(e.target.value as MasterKind)}>
+              {MASTER_KINDS.map((k) => (
+                <option key={k.value} value={k.value}>
+                  {k.label}
+                </option>
+              ))}
+            </select>
+          </label>
+          <input
+            className="input tm-name"
+            aria-label="Name exactly as in Tally"
+            value={name}
+            maxLength={256}
+            spellCheck={false}
+            autoFocus
+            onChange={(e) => setName(e.target.value)}
+          />
+          {kind === 'Ledger' ? (
+            <label className="sort small">
+              <span className="muted">Under</span>
+              <select className="input" value={under} onChange={(e) => setUnder(e.target.value as LedgerGroup | '')}>
+                <option value="">Not said</option>
+                {LEDGER_GROUPS.map((g) => (
+                  <option key={g.value} value={g.value}>
+                    {g.label}
+                  </option>
+                ))}
+              </select>
+            </label>
+          ) : null}
+          {party ? (
+            <input
+              className="input tm-gstin mono"
+              placeholder="GSTIN (optional)"
+              aria-label="The party's GSTIN (optional)"
+              value={gstin}
+              maxLength={20}
+              onChange={(e) => setGstin(e.target.value.toUpperCase())}
+            />
+          ) : null}
+          <Button variant="primary" onClick={save} disabled={!name.trim()}>
+            Done
+          </Button>
+          <Button variant="ghost" onClick={onCancel}>
+            Cancel
+          </Button>
+        </div>
+        {error ? (
+          <div className="hint hint-error" role="alert">
+            {error}
+          </div>
+        ) : (
+          <div className="hint">Change it to match Tally exactly. The change is kept when you save the company.</div>
+        )}
+      </td>
+    </tr>
   );
 }

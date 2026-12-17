@@ -118,8 +118,13 @@ The **Dashboard** shows a getting-started checklist. Work through it top to bott
      marked under its box, with *note it as created* if it was created after the file was read.
    * An export's import steps: after creating the masters it lists, click *I've created these in Tally*. Later
      exports of that company stop asking for them.
+   A name added by hand can be corrected with *Edit* in the *Added by hand* list (a typo, the wrong group, a GSTIN
+   added or changed; the party link follows the GSTIN) or taken off with *Remove*; then *Save changes*.
    The app does not check Tally: a name added by hand is taken on your word. After many changes in Tally, choose the
    file again instead; a name added by hand that the new file holds leaves the hand-added list when you save.
+
+   **A company added on another computer** appears in the company list at the top without signing in again: the
+   list is checked when you open it, when the app window comes back into use, and every minute.
 
    **Finding a company:** search by name, other name, GSTIN or PAN; filter by state (shown when the companies are in
    more than one) and, for Firm Admins, by who works on it (*Only Firm Admins* finds companies nobody else has yet).

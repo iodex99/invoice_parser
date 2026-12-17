@@ -104,7 +104,7 @@ function LicenseBanner(): ReactNode {
 }
 
 function CompanySwitcher(): ReactNode {
-  const { companies, companyId, setCompanyId, navigate } = useSession();
+  const { companies, companyId, setCompanyId, navigate, reloadCompanies } = useSession();
   const id = useId();
   if (!companies.length) {
     return (
@@ -121,7 +121,14 @@ function CompanySwitcher(): ReactNode {
       </span>
       <div className="company-select">
         <label htmlFor={id}>Company</label>
-        <select id={id} value={companyId ?? ''} onChange={(e) => setCompanyId(e.target.value)}>
+        <select
+          id={id}
+          value={companyId ?? ''}
+          onChange={(e) => setCompanyId(e.target.value)}
+          // opening the list loads it again, so a company a colleague just added is there
+          onFocus={() => void reloadCompanies()}
+          onMouseDown={() => void reloadCompanies()}
+        >
           {companies.map((c) => (
             <option key={c.id} value={c.id}>
               {c.name}

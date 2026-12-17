@@ -227,7 +227,13 @@ function CompanyEditor({
       ledger_mapping: ledger.value,
       settings: { received_credit_note_as: d.received },
       ...(tally ? { tally_import_id: tally.import_id } : {}),
-      added_masters: d.added.map(({ kind, name, under, gstin }) => ({ kind, name, under, gstin })),
+      added_masters: d.added.map(({ kind, name, under, gstin, added_at }) => ({
+        kind,
+        name,
+        under,
+        gstin,
+        added_at: added_at ?? null,
+      })),
       ...(isAdmin ? { people: d.people } : {}),
     };
     try {
@@ -299,6 +305,21 @@ function CompanyEditor({
     return null;
   };
 
+  /** An entry changed: its old GSTIN link goes (if it still points to it), the new one is made. */
+  const editMasterByHand = (old: AddedMaster, entry: AddedMaster, list: AddedMaster[]): string | null => {
+    if (!ledger.ok) return `Fix the ledger settings first: ${ledger.error}`;
+    let mapping = unlinkGstin(ledger.value, old.gstin, old.name);
+    if (entry.gstin) {
+      const linked = linkGstin(mapping, entry.gstin, entry.name);
+      if (!linked.ok) return linked.error;
+      mapping = linked.mapping;
+    }
+    const changed = mapping !== ledger.value;
+    setD((x) => ({ ...x, added: list, ledger: changed ? JSON.stringify(mapping, null, 2) : x.ledger }));
+    if (changed) setFills((n) => n + 1);
+    return null;
+  };
+
   const removeMasterByHand = (entry: AddedMaster): void => {
     const mapping = ledger.ok ? unlinkGstin(ledger.value, entry.gstin, entry.name) : null;
     setD((x) => ({
@@ -331,6 +352,7 @@ function CompanyEditor({
         added={d.added}
         editable={editable}
         onAdd={addMasterByHand}
+        onEdit={editMasterByHand}
         onRemove={removeMasterByHand}
       />
     </section>

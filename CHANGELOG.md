@@ -9,7 +9,10 @@ All notable changes. Versions follow semantic versioning. Dates are IST.
   the ledger's group and, for a party, its GSTIN (which links the party's invoices to it). Exports count them as
   present. An export's import steps have *I've created these in Tally* to note the masters it listed in one click,
   and the ledger name boxes offer the client's ledgers as you type and mark a name its Tally does not have. Reading
-  the file again drops the hand-added names it now holds. Migration `0008`.
+  the file again drops the hand-added names it now holds. A name added by hand can be edited (name, group, GSTIN;
+  the party link moves with the GSTIN) and keeps the date it was first added. Migration `0008`.
+- **The company list at the top refreshes** when it is opened, when the window is used again, and every minute, so a
+  company created by a colleague appears without signing in again.
 - **Template audit:** the supplied TallyPrime templates are inventoried and their field rules documented.
 - **Invoice engine (offline):**
   - file safety inspection; PDF text layer; image preprocessing (deskew, orientation, quality);

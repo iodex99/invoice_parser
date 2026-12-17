@@ -5,6 +5,7 @@ import {
   DEFAULT_COMPANY_FILTER,
   NO_STATE,
   ONLY_ADMINS,
+  companiesChanged,
   companySortFrom,
   companySortValue,
   filterCompanies,
@@ -141,5 +142,18 @@ describe('company list', () => {
     expect(isCompanyFiltered(DEFAULT_COMPANY_FILTER)).toBe(false);
     expect(isCompanyFiltered(f({ sort: { by: 'people', desc: true } }))).toBe(false);
     expect(isCompanyFiltered(f({ state: NO_STATE }))).toBe(true);
+  });
+});
+
+describe('reloading the company list', () => {
+  it('sees a company added, removed, renamed or changed elsewhere, and nothing else', () => {
+    const a = company({ name: 'A' });
+    const b = company({ name: 'B' });
+    expect(companiesChanged([a], [a])).toBe(false);
+    expect(companiesChanged([a], [{ ...a }])).toBe(false);
+    expect(companiesChanged([a], [a, b])).toBe(true);
+    expect(companiesChanged([a, b], [a])).toBe(true);
+    expect(companiesChanged([a], [{ ...a, name: 'A Traders' }])).toBe(true);
+    expect(companiesChanged([a], [{ ...a, version: 2 }])).toBe(true);
   });
 });

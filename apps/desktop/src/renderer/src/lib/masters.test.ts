@@ -8,6 +8,7 @@ import {
   linkGstin,
   mastersSummary,
   nowInFile,
+  replaceMaster,
   unlinkGstin,
   whereKnown,
   type FileNames,
@@ -39,6 +40,25 @@ describe('masters added by hand', () => {
     expect(ok.ok && ok.entry.gstin).toBe('27AAKFS4821M1ZQ');
     const unit = addMaster([], { kind: 'Unit', name: 'Box', under: 'Sundry Creditors', gstin: '27AAKFS4821M1ZQ' }, FILE);
     expect(unit.ok && unit.entry).toEqual({ kind: 'Unit', name: 'Box', under: null, gstin: null });
+  });
+
+  it('edits an entry in place, checked like a new one except against itself', () => {
+    const saved: AddedMaster = { ...courier, added_at: '2026-12-17T06:46:29+00:00' };
+    const patel: AddedMaster = { kind: 'Ledger', name: 'Patel Hardware', under: 'Sundry Creditors', gstin: null };
+    const list = [saved, patel];
+    // only the case of its own name changes: not a clash with itself
+    const same = replaceMaster(list, saved, { kind: 'Ledger', name: 'COURIER CHARGES', under: 'Indirect Expenses' }, FILE);
+    expect(same.ok && same.list.map((m) => m.name)).toEqual(['COURIER CHARGES', 'Patel Hardware']);
+    expect(same.ok && same.entry.added_at).toBe(saved.added_at); // keeps when it was first added
+    const gst = replaceMaster(list, patel, { kind: 'Ledger', name: 'Patel Hardware', under: 'Sundry Creditors', gstin: '27AAKFS4821M1ZQ' }, FILE);
+    expect(gst.ok && gst.list[1]).toEqual({ ...patel, gstin: '27AAKFS4821M1ZQ' });
+    expect(replaceMaster(list, saved, { kind: 'Ledger', name: 'patel hardware' }, FILE)).toEqual({
+      ok: false,
+      error: '“patel hardware” is already in the list.',
+    });
+    const inFile = replaceMaster(list, saved, { kind: 'Ledger', name: 'CGST' }, FILE);
+    expect(!inFile.ok && inFile.error).toContain('already in the client’s Tally file');
+    expect(replaceMaster([patel], saved, { kind: 'Ledger', name: 'X' }, FILE).ok).toBe(false);
   });
 
   it('knows where a name comes from, and which ones a new file takes over', () => {

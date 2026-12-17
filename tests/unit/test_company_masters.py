@@ -45,3 +45,14 @@ def test_clean_keeps_when_an_entry_was_added_and_drops_names_the_file_has() -> N
 def test_a_new_file_takes_over_the_names_it_holds() -> None:
     added = [{"kind": "Ledger", "name": "CGST"}, {"kind": "Ledger", "name": "Courier Charges"}]
     assert prune_added(added, FILE["names"]) == [{"kind": "Ledger", "name": "Courier Charges"}]
+
+
+def test_an_edited_entry_keeps_when_it_was_added_but_a_date_cannot_be_made_up() -> None:
+    old = [{"kind": "Ledger", "name": "Patel Hardware", "added_at": "2026-12-11T09:00:00+00:00", "added_by": "u1"}]
+    renamed = AddedMasterIn(name="Patel Hardware Stores", added_at="2026-12-11T09:00:00+00:00")
+    made_up = AddedMasterIn(name="Mehta Traders", added_at="2020-01-01T00:00:00+00:00")
+    out = clean_added([renamed, made_up], existing=old, file_names=None, user_id="u2", now=NOW)
+    assert [(e["name"], e["added_at"], e["added_by"]) for e in out] == [
+        ("Patel Hardware Stores", "2026-12-11T09:00:00+00:00", "u1"),
+        ("Mehta Traders", NOW.isoformat(), "u2"),
+    ]

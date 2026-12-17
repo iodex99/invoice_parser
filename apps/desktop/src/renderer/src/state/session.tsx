@@ -2,6 +2,7 @@ import type { Company, License, Permission, User } from '@invoice-parser/shared-
 import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { get, onApiError } from '../api';
 import { useInterval } from '../hooks';
+import { companiesChanged } from '../lib/companyList';
 import { leave as leaveNav, pop, push, type Nav } from '../lib/history';
 import type { Route } from '../lib/routes';
 
@@ -99,7 +100,9 @@ export function SessionProvider({
 
   const reloadCompanies = useCallback(async () => {
     try {
-      setCompanies(await get<Company[]>('/api/companies'));
+      const fresh = await get<Company[]>('/api/companies');
+      // reloaded often (focus, the switcher, a timer): keep the same list when nothing changed
+      setCompanies((shown) => (companiesChanged(shown, fresh) ? fresh : shown));
     } catch {
       /* shown on the companies page */
     }
@@ -127,6 +130,23 @@ export function SessionProvider({
   }, [companies, companyId, setCompanyId]);
 
   useInterval(() => void reloadLicense(), 10 * 60_000);
+  // a colleague may add, rename or archive a company on another computer: pick that up when this window comes back
+  // into use, and every minute as a fallback
+  useInterval(() => void (!gated && reloadCompanies()), 60_000);
+  useEffect(() => {
+    if (gated) return;
+    // focus means the window is in use, even when the system reports it covered by others
+    const focused = (): void => void reloadCompanies();
+    const shown = (): void => {
+      if (document.visibilityState === 'visible') void reloadCompanies();
+    };
+    window.addEventListener('focus', focused);
+    document.addEventListener('visibilitychange', shown);
+    return () => {
+      window.removeEventListener('focus', focused);
+      document.removeEventListener('visibilitychange', shown);
+    };
+  }, [gated, reloadCompanies]);
 
   useEffect(
     () =>

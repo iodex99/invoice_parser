@@ -3573,6 +3573,13 @@ tr.sev-warning > td:first-child {
 .tm-gstin {
   width: 190px;
 }
+.tm-actions {
+  white-space: nowrap;
+  text-align: right;
+}
+.tm-editing > td {
+  background: var(--surface-2);
+}
 .tm-found {
   max-height: 220px;
   overflow-y: auto;

@@ -79,6 +79,28 @@ export function addMaster(
   return { ok: true, list: [...list, entry], entry };
 }
 
+/**
+ * Change one hand-added entry (its name, kind, group or GSTIN), checked as a new one would be, except against
+ * itself. It keeps its place in the list and when it was first added.
+ */
+export function replaceMaster(
+  list: readonly AddedMaster[],
+  old: AddedMaster,
+  input: { kind: MasterKind; name: string; under?: LedgerGroup | null; gstin?: string | null },
+  file: FileNames,
+): AddResult {
+  const at = list.indexOf(old);
+  if (at < 0) return { ok: false, error: 'That entry is no longer in the list.' };
+  const r = addMaster(
+    list.filter((m) => m !== old),
+    input,
+    file,
+  );
+  if (!r.ok) return r;
+  const entry: AddedMaster = old.added_at ? { ...r.entry, added_at: old.added_at } : r.entry;
+  return { ok: true, list: list.map((m, i) => (i === at ? entry : m)), entry };
+}
+
 /** Hand-added entries a (newly read) Tally file now holds: the file takes over, so they leave the list on saving. */
 export function nowInFile(added: readonly AddedMaster[], file: FileNames): AddedMaster[] {
   return added.filter((m) => whereKnown(m.kind, m.name, file, []) === 'file');

@@ -46,6 +46,9 @@ class AddedMasterIn(Strict):
     name: str = Field(min_length=1, max_length=MAX_NAME)
     under: LedgerGroup | None = None
     gstin: str | None = Field(default=None, max_length=20)
+    # when an entry already in the list was first added, sent back so an edited (renamed) entry keeps it; kept only
+    # if it is the date of an entry the company already has, so a date cannot be made up
+    added_at: str | None = Field(default=None, max_length=40)
 
 
 def name_key(name: str) -> str:
@@ -68,8 +71,11 @@ def clean_added(
 ) -> list[dict[str, Any]]:
     """The hand-added list as it is saved: names checked, one entry per kind and name, none the file already holds.
 
-    An entry that was already in the list keeps when and by whom it was added."""
-    before = {(e.get("kind"), name_key(str(e.get("name", "")))): e for e in existing or [] if isinstance(e, dict)}
+    An entry that was already in the list keeps when and by whom it was added, also when it was edited: it is then
+    found by the ``added_at`` it was sent back with."""
+    kept = [e for e in existing or [] if isinstance(e, dict)]
+    before = {(e.get("kind"), name_key(str(e.get("name", "")))): e for e in kept}
+    by_date = {e["added_at"]: e for e in kept if isinstance(e.get("added_at"), str)}
     out: list[dict[str, Any]] = []
     seen: set[tuple[str, str]] = set()
     for e in entries:
@@ -88,7 +94,7 @@ def clean_added(
         if key in seen or key[1] in _file_keys(file_names, e.kind):
             continue
         seen.add(key)
-        old = before.get(key, {})
+        old = before.get(key) or (by_date.get(e.added_at, {}) if e.added_at else {})
         out.append(
             {
                 "kind": e.kind,
