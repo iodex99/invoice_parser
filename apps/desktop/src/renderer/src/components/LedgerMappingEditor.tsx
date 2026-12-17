@@ -8,6 +8,7 @@
 import { useEffect, useId, useMemo, useState, type ReactNode } from 'react';
 import { optionsSummary, sectionCount, voucherTypeCount, type SectionCount } from '../lib/companySteps';
 import { countOf, formatPairs, LEDGER_SECTIONS, PAIR_LISTS, parsePairs, previewName, VOUCHER_TYPES } from '../lib/ledger';
+import { ledgerNameKnown } from '../lib/masters';
 import {
   DEFAULT_LEDGER_FILTER,
   isLedgerFiltered,
@@ -37,20 +38,32 @@ export function parseLedgerJson(text: string): { ok: true; value: Obj } | { ok: 
 
 const str = (v: unknown): string => (typeof v === 'string' ? v : '');
 
+/** A typed ledger name the client's Tally does not have (as far as the app knows), and what can be done about it. */
+interface Unknown {
+  pattern: boolean;
+  onAdd?: () => string | null;
+}
+
 function Text({
   label,
   value,
   onChange,
   preview,
   placeholder,
+  list,
+  unknown,
 }: {
   label: string;
   value: string;
   onChange: (v: string) => void;
   preview?: string;
   placeholder?: string;
+  /** The id of a list of known ledger names to pick from. */
+  list?: string;
+  unknown?: Unknown;
 }): ReactNode {
   const id = useId();
+  const [addError, setAddError] = useState<string | null>(null);
   return (
     <div className="lm-row">
       <label htmlFor={id} className="lm-label">
@@ -63,11 +76,36 @@ function Text({
         maxLength={200}
         placeholder={placeholder}
         spellCheck={false}
-        onChange={(e) => onChange(e.target.value)}
+        list={list}
+        aria-describedby={unknown ? `${id}-unknown` : undefined}
+        onChange={(e) => {
+          setAddError(null);
+          onChange(e.target.value);
+        }}
       />
       <span className="lm-preview small muted" aria-label={preview ? `At 18%: ${preview}` : undefined}>
         {preview ? `18% → ${preview}` : ''}
       </span>
+      {unknown ? (
+        <div id={`${id}-unknown`} className="lm-unknown small">
+          {unknown.pattern ? (
+            'No ledger in the client’s Tally fits this at any rate. Pick one from the list as you type.'
+          ) : (
+            <>
+              Not in the client’s Tally. Pick one from the list as you type
+              {unknown.onAdd ? (
+                <>
+                  , or{' '}
+                  <button type="button" className="link" onClick={() => setAddError(unknown.onAdd?.() ?? null)}>
+                    note it as created in Tally since
+                  </button>
+                </>
+              ) : null}
+              .{addError ? <span className="hint-error"> {addError}</span> : null}
+            </>
+          )}
+        </div>
+      ) : null}
     </div>
   );
 }
@@ -129,6 +167,7 @@ function Fold({
   summary,
   hint,
   open,
+  unknown = 0,
   children,
 }: {
   title: string;
@@ -136,6 +175,8 @@ function Fold({
   summary?: string;
   hint?: string;
   open?: boolean;
+  /** Names in this group the client's Tally does not have. */
+  unknown?: number;
   children: ReactNode;
 }): ReactNode {
   const all = count ? count.set === count.total : true;
@@ -150,7 +191,11 @@ function Fold({
     <details className="lm-fold" open={open}>
       <summary>
         <span className="lm-fold-title">{title}</span>
-        {chip ? <span className={`lm-chip${count && all ? ' lm-chip-ok' : ''}`}>{chip}</span> : null}
+        {unknown ? (
+          <span className="lm-chip lm-chip-warn">{unknown} not in the client’s Tally</span>
+        ) : chip ? (
+          <span className={`lm-chip${count && all ? ' lm-chip-ok' : ''}`}>{chip}</span>
+        ) : null}
       </summary>
       <div className="lm-fold-body">
         {hint ? <div className="hint">{hint}</div> : null}
@@ -164,12 +209,25 @@ export function LedgerMappingEditor({
   text,
   onText,
   onValidity,
+  ledgerNames,
+  onAddLedger,
 }: {
   text: string;
   onText: (t: string) => void;
   /** Called with false while some part of the form cannot be saved. */
   onValidity: (ok: boolean) => void;
+  /** The client's ledgers (Tally file and added by hand), when its file was read: offered while typing, and checked. */
+  ledgerNames?: string[];
+  /** Notes a typed name as a ledger created in Tally after the file was read; returns an error, or null. */
+  onAddLedger?: (name: string) => string | null;
 }): ReactNode {
+  const listId = useId();
+  /** What to say under a ledger name box whose name the client's Tally does not have. */
+  const unknownOf = (key: string, v: string): Unknown | undefined => {
+    if (!ledgerNames || key === 'godown' || !v.trim() || ledgerNameKnown(v, ledgerNames)) return undefined;
+    const pattern = /\{(rate|half)\}/.test(v);
+    return { pattern, onAdd: pattern || !onAddLedger ? undefined : () => onAddLedger(v) };
+  };
   const [mode, setMode] = useState<'form' | 'json'>('form');
   const [pairErrors, setPairErrors] = useState<Record<string, string | null>>({});
   const [lf, setLf] = useState<LedgerFilter>(DEFAULT_LEDGER_FILTER);
@@ -196,6 +254,13 @@ export function LedgerMappingEditor({
 
   return (
     <div className="ledger-map ledger-map-part">
+      {ledgerNames ? (
+        <datalist id={listId}>
+          {ledgerNames.map((n) => (
+            <option key={n} value={n} />
+          ))}
+        </datalist>
+      ) : null}
       <div className="row between">
         <div className="hint">
           Type names exactly as in the client’s TallyPrime. An empty box uses the standard name shown in grey.
@@ -287,7 +352,14 @@ export function LedgerMappingEditor({
             if (!fields.length) return null;
             return (
                 // opened while filtering, so the boxes found are in view
-                <Fold key={`${s.title}${filtering ? '-found' : ''}`} title={s.title} count={sectionCount(s, m)} hint={s.hint} open={filtering || undefined}>
+                <Fold
+                  key={`${s.title}${filtering ? '-found' : ''}`}
+                  title={s.title}
+                  count={sectionCount(s, m)}
+                  hint={s.hint}
+                  open={filtering || undefined}
+                  unknown={s.fields.filter((f) => unknownOf(f.key, str(m[f.key]))).length}
+                >
                   {fields.map((f) => {
                     const v = str(m[f.key]);
                     return (
@@ -297,6 +369,8 @@ export function LedgerMappingEditor({
                         value={v}
                         placeholder={f.placeholder ?? (f.optional ? 'Same as in-state' : 'Standard name')}
                         preview={f.rated && v ? previewName(v, 18) : undefined}
+                        list={ledgerNames && f.key !== 'godown' ? listId : undefined}
+                        unknown={unknownOf(f.key, v)}
                         onChange={(x) => update(f.key, x.trim() ? x : f.optional ? null : undefined)}
                       />
                     );

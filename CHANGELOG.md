@@ -5,6 +5,11 @@ All notable changes. Versions follow semantic versioning. Dates are IST.
 ## [Unreleased]
 
 ### Added
+- **Ledgers created in Tally after its file was read** are added by name in the company form (*Tally file*), with
+  the ledger's group and, for a party, its GSTIN (which links the party's invoices to it). Exports count them as
+  present. An export's import steps have *I've created these in Tally* to note the masters it listed in one click,
+  and the ledger name boxes offer the client's ledgers as you type and mark a name its Tally does not have. Reading
+  the file again drops the hand-added names it now holds. Migration `0008`.
 - **Template audit:** the supplied TallyPrime templates are inventoried and their field rules documented.
 - **Invoice engine (offline):**
   - file safety inspection; PDF text layer; image preprocessing (deskew, orientation, quality);

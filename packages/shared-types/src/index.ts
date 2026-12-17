@@ -218,6 +218,11 @@ export interface Company {
   /** Set when the company's TallyPrime masters were read; exports are then checked against them. */
   tally_masters: TallyMastersInfo | null;
   /**
+   * Masters created in the client's Tally after its file was read, added here by name. Exports count them as present.
+   * Reading the file again drops the ones the new file holds.
+   */
+  added_masters: AddedMaster[];
+  /**
    * Who works on the company (user ids), besides the Firm Admins, who see every company. Given to Firm Admins only;
    * `null` for everyone else. Everyone else sees only the companies they are listed for.
    */
@@ -228,6 +233,38 @@ export interface Company {
 export interface TallyMastersInfo {
   imported_at: string | null;
   counts: Record<string, number>;
+}
+
+/** The kinds of master an export names, as the server keys them. */
+export type MasterKind = 'Ledger' | 'Voucher type' | 'Stock item' | 'Unit' | 'Godown';
+
+/** The Tally group a ledger added by hand was created under ("Other" for any other group). */
+export type LedgerGroup =
+  | 'Sundry Creditors'
+  | 'Sundry Debtors'
+  | 'Purchase Accounts'
+  | 'Sales Accounts'
+  | 'Direct Expenses'
+  | 'Indirect Expenses'
+  | 'Indirect Incomes'
+  | 'Duties & Taxes'
+  | 'Other';
+
+/** A master created in the client's Tally after its file was read. */
+export interface AddedMaster {
+  kind: MasterKind;
+  name: string;
+  under: LedgerGroup | null;
+  gstin: string | null;
+  /** Set by the server when it is first saved. */
+  added_at?: string | null;
+}
+
+/** GET /api/companies/{id}/masters: the names read from the Tally file, by kind, and those added by hand. */
+export interface CompanyMasters {
+  imported_at: string | null;
+  names: Partial<Record<MasterKind, string[]>>;
+  added: AddedMaster[];
 }
 
 /** One masters file read: what it looks like (All Masters, Accounting Masters, …) and how many masters. */
@@ -253,6 +290,8 @@ export interface TallyMastersSuggestion {
   ledger_mapping: Record<string, unknown>;
   notes: string[];
   counts: Record<string, number>;
+  /** The master names read, by kind: to find a name and check typed ones before the company is saved. */
+  names?: Partial<Record<MasterKind, string[]>>;
 }
 
 export interface CompanyInput {

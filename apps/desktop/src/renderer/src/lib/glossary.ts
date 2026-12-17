@@ -135,7 +135,7 @@ const TERMS: [string, string][] = [
   ],
   [
     'Tally masters',
-    'The client’s ledgers, parties, stock items and units, exported from TallyPrime as JSON (All Masters, or the Accounting, Inventory, Statutory and Payroll parts together). Read in the company form to fill its details and to check exports.',
+    'The client’s ledgers, parties, stock items and units, exported from TallyPrime as JSON (All Masters, or the Accounting, Inventory, Statutory and Payroll parts together). Read in the company form to fill its details and to check exports. A ledger created in Tally later is added there by name (Tally file step), without a new file.',
   ],
   [
     'Learned rule',

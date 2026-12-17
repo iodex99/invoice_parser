@@ -102,8 +102,24 @@ The **Dashboard** shows a getting-started checklist. Work through it top to bott
    * party ledgers kept in a foreign currency: those bills are left out of the export; enter them in Tally;
    * reverse charge: a bill marked so is exported with *Applicable for Reverse Charge* set.
 
-   Read the file again (Companies → pencil → *Tally file*) after masters or rates change in Tally. If you only have
-   the parts (Accounting, Inventory, Statutory, Payroll Masters), choose them together; they are read as one.
+   **One file is enough.** *All Masters* holds everything the app uses: the GST registration, groups, ledgers with
+   their GSTINs, GST and TDS details, stock items with rates and HSN, units, godowns and voucher types. Payroll,
+   cost centres and income-tax masters in it are counted and left alone. It does not hold the company's name (type
+   it once) or any vouchers, so the app cannot see what is already entered in Tally. If you only have the parts
+   (Accounting, Inventory, Statutory, Payroll Masters), choose them together; they are read as one.
+
+   **A ledger created in Tally later.** The file is read once, at set-up. For a new ledger or two (a new supplier, a
+   new expense head), open the company (pencil) → *Tally file* and use *Created something in Tally after the file
+   was read?*: type the name exactly as in Tally, choose what it is (supplier, customer, purchase, expense …) and,
+   for a party, its GSTIN, so its invoices go to that ledger. Click *Add*, then *Save changes*. Stock items, units,
+   voucher types and godowns are added the same way. *Is it in Tally?* above it searches every name the app knows.
+   The same list is reachable from two other places, so there is no need to look for it:
+   * *Ledger names:* the boxes offer the client's ledgers as you type. A name the client's Tally does not have is
+     marked under its box, with *note it as created* if it was created after the file was read.
+   * An export's import steps: after creating the masters it lists, click *I've created these in Tally*. Later
+     exports of that company stop asking for them.
+   The app does not check Tally: a name added by hand is taken on your word. After many changes in Tally, choose the
+   file again instead; a name added by hand that the new file holds leaves the hand-added list when you save.
 
    **Finding a company:** search by name, other name, GSTIN or PAN; filter by state (shown when the companies are in
    more than one) and, for Firm Admins, by who works on it (*Only Firm Admins* finds companies nobody else has yet).

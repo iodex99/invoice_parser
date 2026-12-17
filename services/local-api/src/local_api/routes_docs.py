@@ -23,6 +23,7 @@ from tally_templates.vouchers import BuildIssue, LedgerMapping, build_voucher
 
 from . import audit
 from .access import can_see, visible
+from .company_masters import known_names
 from .db import Batch, Company, Document, Export, Job, LearningRule, User, new_id, utcnow
 from .deps import (
     CanApprove,
@@ -895,9 +896,12 @@ def create_export(company_id: str, body: ExportIn, p: CanExport, db: DbDep, stat
             "workbooks": [{"name": w.name, "vouchers": w.vouchers, "rows": w.rows} for w in summary.workbooks],
             "warnings": summary.warnings[:200],
             "masters": summary.masters,
-            # checked against the masters read from the client's Tally, when the company has them
+            # checked against the masters read from the client's Tally, when the company has them, and those added
+            # by hand since (created in Tally after the file was read)
             "masters_missing": (
-                missing_masters(summary.masters, c.tally_masters.get("names", {})) if c.tally_masters else None
+                missing_masters(summary.masters, known_names(c.tally_masters, c.added_masters))
+                if c.tally_masters
+                else None
             ),
             "masters_checked_at": c.tally_masters.get("imported_at") if c.tally_masters else None,
             "excluded": [

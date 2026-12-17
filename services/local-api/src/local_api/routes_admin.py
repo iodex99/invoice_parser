@@ -41,6 +41,7 @@ from .access import (
     visible,
 )
 from .backup import BackupError, BackupInfo, create_backup, list_backups
+from .company_masters import AddedMasterIn, MasterError, added_out, clean_added, name_key, prune_added
 from .db import (
     AuditLog,
     Batch,
@@ -394,6 +395,8 @@ class CompanyIn(Strict):
     ledger_mapping: dict[str, Any] | None = None
     settings: CompanySettings | None = None
     tally_import_id: str | None = Field(default=None, max_length=32)
+    # masters created in the client's Tally after its file was read (see ``company_masters``)
+    added_masters: list[AddedMasterIn] | None = Field(default=None, max_length=2000)
     # Firm Admin only: who works on the company (user ids). Without it, whoever adds the company sees it.
     people: list[str] | None = Field(default=None, max_length=1000)
 
@@ -409,7 +412,14 @@ class CompanyPatch(Strict):
     settings: CompanySettings | None = None
     archived: bool | None = None
     tally_import_id: str | None = Field(default=None, max_length=32)
+    added_masters: list[AddedMasterIn] | None = Field(default=None, max_length=2000)
     people: list[str] | None = Field(default=None, max_length=1000)
+
+
+class AddMastersIn(Strict):
+    """Names an export asked for that are now created in the client's Tally."""
+
+    masters: list[AddedMasterIn] = Field(min_length=1, max_length=500)
 
 
 def company_out(c: Company, people: list[str] | None = None) -> dict[str, Any]:
@@ -429,6 +439,7 @@ def company_out(c: Company, people: list[str] | None = None) -> dict[str, Any]:
             if c.tally_masters
             else None
         ),
+        "added_masters": added_out(c.added_masters),
         "people": people,
         "version": c.version,
     }
@@ -483,6 +494,28 @@ def _mapping(raw: dict[str, Any]) -> dict[str, Any]:
         raise api_error(422, "invalid_ledger_mapping", str(e)) from e
 
 
+def _added(
+    entries: list[AddedMasterIn], c: Company | None, tally_masters: dict[str, Any] | None, user: User
+) -> list[dict[str, Any]]:
+    try:
+        return clean_added(
+            entries,
+            existing=c.added_masters if c else None,
+            file_names=(tally_masters or {}).get("names"),
+            user_id=user.id,
+            now=utcnow(),
+        )
+    except MasterError as e:
+        raise api_error(422, "invalid_master", str(e)) from e
+
+
+def _added_change(before: list[dict[str, Any]] | None, after: list[dict[str, Any]]) -> dict[str, int]:
+    """How many hand-added masters came and went: counts only, as names are client data."""
+    old = {(e.get("kind"), name_key(str(e.get("name", "")))) for e in before or [] if isinstance(e, dict)}
+    new = {(e["kind"], name_key(e["name"])) for e in after}
+    return {"added": len(new - old), "removed": len(old - new)}
+
+
 def _get_company(db: DbDep, company_id: str, viewer: User) -> Company:
     c = db.get(Company, company_id)
     if c is None or not can_see(db, viewer, c.id):
@@ -515,11 +548,15 @@ def create_company(body: CompanyIn, p: CanManageCompanies, db: DbDep, app: State
     )
     if body.tally_import_id:
         c.tally_masters = _take_tally_import(db, body.tally_import_id, p.user.id)
+    if body.added_masters:
+        c.added_masters = _added(body.added_masters, None, c.tally_masters, p.user)
     db.add(c)
     db.flush()
     details: dict[str, Any] = {"name": c.name}
     if c.tally_masters:
         details["tally_masters"] = c.tally_masters["counts"]
+    if c.added_masters:
+        details["added_masters"] = len(c.added_masters)
     audit.record(db, "company.created", user=p.user, entity="company", entity_id=c.id, details=details)
     add_creator(db, c, p.user)
     if body.people:
@@ -565,12 +602,23 @@ def update_company(
         proposed["archived"] = body.archived
     if body.tally_import_id:
         proposed["tally_masters"] = _take_tally_import(db, body.tally_import_id, p.user.id)
+    masters = proposed.get("tally_masters", c.tally_masters)
+    if body.added_masters is not None:
+        proposed["added_masters"] = _added(body.added_masters, c, masters, p.user)
+    elif "tally_masters" in proposed:
+        # the new file is the record again: a hand-added name it holds is no longer kept as added by hand
+        proposed["added_masters"] = prune_added(c.added_masters, (masters or {}).get("names"))
+    if (proposed.get("added_masters") or []) == [] and not c.added_masters:
+        proposed.pop("added_masters", None)  # nothing then, nothing now: not a change
     # the client sends the whole form; only what actually differs is written and audited
     changed = [k for k, v in proposed.items() if getattr(c, k) != v]
+    details: dict[str, Any] = {"fields": changed}
+    if "added_masters" in changed:
+        details["added_masters"] = _added_change(c.added_masters, proposed["added_masters"])
     for k in changed:
         setattr(c, k, proposed[k])
     if changed:
-        audit.record(db, "company.updated", user=p.user, entity="company", entity_id=c.id, details={"fields": changed})
+        audit.record(db, "company.updated", user=p.user, entity="company", entity_id=c.id, details=details)
     # who works on it is not part of the company's details: changing it does not change the company's version
     if body.people is not None:
         _access_change(set_people, db, state.settings, c, body.people, p.user)
@@ -580,6 +628,46 @@ def update_company(
         db.rollback()
         raise api_error(status.HTTP_409_CONFLICT, "stale", "Someone else changed this company. Reload it.") from e
     return _company_view(db, c, p.user)
+
+
+@router.get("/companies/{company_id}/masters")
+def company_masters(company_id: str, p: CanView, db: DbDep) -> dict[str, Any]:
+    """The master names read from the client's Tally file (by kind), for finding a name and checking typed ones."""
+    c = _get_company(db, company_id, p.user)
+    tm = c.tally_masters or {}
+    return {"imported_at": tm.get("imported_at"), "names": tm.get("names") or {}, "added": added_out(c.added_masters)}
+
+
+@router.post("/companies/{company_id}/masters")
+def add_company_masters(company_id: str, body: AddMastersIn, p: CanManageCompanies, db: DbDep) -> dict[str, Any]:
+    """Note masters as created in the client's Tally (from an export's "create these first" list).
+
+    Adds to the hand-added list and keeps what is there, so it needs no version: names already known are skipped."""
+    c = _get_company(db, company_id, p.user)
+    before = list(c.added_masters or [])
+    current = [AddedMasterIn.model_validate({k: e.get(k) for k in ("kind", "name", "under", "gstin")}) for e in before]
+    after = _added([*current, *body.masters], c, c.tally_masters, p.user)
+    change = _added_change(before, after)
+    if change["added"]:
+        c.added_masters = after
+        audit.record(
+            db,
+            "company.masters_added",
+            user=p.user,
+            entity="company",
+            entity_id=c.id,
+            details={"added": change["added"]},
+        )
+    try:
+        db.commit()
+    except StaleDataError as e:
+        db.rollback()
+        raise api_error(status.HTTP_409_CONFLICT, "stale", "Someone else changed this company. Try again.") from e
+    return {
+        "added": change["added"],
+        "skipped": len(body.masters) - change["added"],
+        "company": _company_view(db, c, p.user),
+    }
 
 
 @router.delete("/companies/{company_id}")
@@ -678,7 +766,7 @@ def read_tally_masters(
     # counts only: ledger and party names are client data and stay out of the audit trail
     audit.record(db, "tally_masters.read", user=p.user, entity="tally_import", entity_id=imp.id, details=sug.counts)
     db.commit()
-    return {"import_id": imp.id, **sug.model_dump(mode="json")}
+    return {"import_id": imp.id, **sug.model_dump(mode="json"), "names": imp.data["names"]}
 
 
 # ------------------------------------------------------------------------------------------ audit

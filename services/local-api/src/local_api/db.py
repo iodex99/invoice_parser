@@ -88,6 +88,8 @@ class Company(Base):
     settings: Mapped[dict[str, Any]] = mapped_column(JSON, default=dict)
     # names of the masters in the client's TallyPrime company, from its masters export: {imported_at, counts, names}
     tally_masters: Mapped[dict[str, Any] | None] = mapped_column(JSON)
+    # masters created in the client's Tally after its file was read, added here by name (see ``company_masters``)
+    added_masters: Mapped[list[Any] | None] = mapped_column(JSON)
     archived: Mapped[bool] = mapped_column(Boolean, default=False)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
     version: Mapped[int] = mapped_column(Integer, default=1)

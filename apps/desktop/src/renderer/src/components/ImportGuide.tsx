@@ -3,9 +3,10 @@
  * A checklist made from the export (the company, missing masters, the menu, the voucher count), ticks kept on this
  * computer, and what to do when Tally reports a problem. It never says the import worked: Tally's own count does.
  */
-import type { ExportRecord } from '@invoice-parser/shared-types';
+import type { CompanyMasters, ExportRecord, MasterKind } from '@invoice-parser/shared-types';
 import { useState, type ReactNode } from 'react';
-import { errorMessage, unwrap } from '../api';
+import { errorMessage, get, post, unwrap } from '../api';
+import { useLoad } from '../hooks';
 import { formatCount, formatDateTime } from '../lib/format';
 import {
   expectedVouchers,
@@ -13,6 +14,7 @@ import {
   importSteps,
   missingMastersText,
 } from '../lib/importGuide';
+import { MASTER_KINDS, whereKnown } from '../lib/masters';
 import { useSession } from '../state/session';
 import { Icon } from './Icon';
 import { Button, Modal, Notice } from './ui';
@@ -62,8 +64,21 @@ export function ImportGuide({
   /** Offered when the file has not been saved here yet. */
   onDownload?: () => void;
 }): ReactNode {
-  const { notify } = useSession();
+  const { notify, can, readOnly } = useSession();
   const steps = importSteps(e, companyName);
+  const missing = Object.entries(e.summary.masters_missing ?? {}).flatMap(([kind, names]) =>
+    MASTER_KINDS.some((k) => k.value === kind) ? names.map((name) => ({ kind: kind as MasterKind, name })) : [],
+  );
+  // which of the names this export asked for are noted as created in Tally since (here or in the company form)
+  const known = useLoad(
+    () => (missing.length ? get<CompanyMasters>(`/api/companies/${e.company_id}/masters`) : Promise.resolve(null)),
+    [e.company_id, e.id],
+  );
+  const noted = (kind: string, name: string): boolean =>
+    !!known.data && whereKnown(kind as MasterKind, name, known.data.names, known.data.added) !== null;
+  const allNoted = missing.length > 0 && missing.every((m) => noted(m.kind, m.name));
+  const [noting, setNoting] = useState(false);
+  const canNote = can('manage_companies') && !readOnly;
   const [ticks, setTicks] = useState(() => readTicks(e.id));
   const vouchers = expectedVouchers(e);
   const done = steps.filter((s) => ticks.has(s.key)).length;
@@ -82,6 +97,28 @@ export function ImportGuide({
       notify(`${what} copied.`, 'success');
     } catch (err) {
       notify(errorMessage(err), 'error');
+    }
+  };
+
+  /** The person says the missing masters now exist in Tally: later exports of this company stop asking for them. */
+  const noteCreated = async (): Promise<void> => {
+    setNoting(true);
+    try {
+      const r = await post<{ added: number; skipped: number }>(`/api/companies/${e.company_id}/masters`, {
+        masters: missing,
+      });
+      await known.reload();
+      if (!ticks.has('masters')) toggle('masters');
+      notify(
+        r.added
+          ? `Noted ${formatCount(r.added)} name(s) as created in ${companyName}’s Tally. Later exports will not ask for them.`
+          : 'These names were already noted.',
+        'success',
+      );
+    } catch (err) {
+      notify(errorMessage(err), 'error');
+    } finally {
+      setNoting(false);
     }
   };
 
@@ -171,14 +208,38 @@ export function ImportGuide({
                         </strong>
                         <ul className="compact-list small mono">
                           {g.names.map((x) => (
-                            <li key={x}>{x}</li>
+                            <li key={x}>
+                              {x}
+                              {noted(g.kind, x) ? (
+                                <span className="muted ig-noted"> · noted as created</span>
+                              ) : null}
+                            </li>
                           ))}
                         </ul>
                       </div>
                     ))}
-                    <Button small variant="ghost" onClick={() => void copy(missingMastersText(e), 'The list')}>
-                      <Icon name="copy" size={14} /> Copy the list
-                    </Button>
+                    <div className="row gap wrap">
+                      <Button small variant="ghost" onClick={() => void copy(missingMastersText(e), 'The list')}>
+                        <Icon name="copy" size={14} /> Copy the list
+                      </Button>
+                      {canNote && missing.length ? (
+                        allNoted ? (
+                          <span className="small muted">
+                            <Icon name="check" size={14} /> Noted for {companyName}: later exports will not ask for these.
+                          </span>
+                        ) : (
+                          <Button small busy={noting} onClick={() => void noteCreated()}>
+                            <Icon name="check" size={14} /> I’ve created these in Tally
+                          </Button>
+                        )
+                      ) : null}
+                    </div>
+                    {canNote && missing.length && !allNoted ? (
+                      <div className="hint">
+                        After creating them in TallyPrime, click this so later exports stop asking. The app does not
+                        check Tally: it takes your word for it. The names are listed under the company’s Tally file.
+                      </div>
+                    ) : null}
                   </div>
                 ) : null}
               </div>

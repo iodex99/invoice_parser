@@ -3537,6 +3537,46 @@ tr.sev-warning > td:first-child {
   overflow: hidden;
   text-overflow: ellipsis;
 }
+.lm-chip.lm-chip-warn {
+  background: var(--warn-soft);
+  color: var(--warn-text);
+}
+/* under a ledger name box: the client's Tally has no ledger of that name */
+.lm-unknown {
+  grid-column: 2 / -1;
+  margin-top: -2px;
+  color: var(--warn-text);
+}
+/* the client's ledgers in the company form: find a name, add those created in Tally after its file was read */
+.tm-section {
+  border-top: 1px solid var(--line);
+  padding-top: 14px;
+}
+.tm-title {
+  margin: 0 0 2px;
+  font-size: 14px;
+}
+.tm-add {
+  border: 1px solid var(--line);
+  border-radius: var(--radius-lg);
+  background: var(--surface-2);
+  padding: 10px 12px;
+}
+.tm-add-row {
+  margin-top: 8px;
+  align-items: flex-end;
+}
+.tm-name {
+  flex: 1 1 220px;
+  min-width: 180px;
+}
+.tm-gstin {
+  width: 190px;
+}
+.tm-found {
+  max-height: 220px;
+  overflow-y: auto;
+}
 .ledger-map .check {
   display: flex;
   margin: 4px 0;
@@ -4524,6 +4564,15 @@ fieldset.wizard-body {
 .ig-title {
   font-weight: 600;
   margin: 3px 0 2px;
+}
+/* the buttons and the note under the names take the whole width */
+.ig-masters > .row,
+.ig-masters > .hint {
+  grid-column: 1 / -1;
+}
+.ig-noted {
+  font-family: var(--font);
+  white-space: nowrap;
 }
 .ig-masters {
   margin-top: 8px;

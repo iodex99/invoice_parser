@@ -36,6 +36,7 @@ const company = (over: Partial<Company>): Company => ({
   settings: { received_credit_note_as: 'debit_note' } as Company['settings'],
   archived: false,
   tally_masters: null,
+  added_masters: [],
   people: [],
   version: 1,
   ...over,

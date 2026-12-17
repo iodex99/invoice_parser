@@ -11,8 +11,8 @@ export interface ImportStep {
   key: 'file' | 'company' | 'masters' | 'import' | 'check';
   title: string;
   detail: string;
-  /** Names to create, grouped by kind, in the order Tally needs them. */
-  groups?: { label: string; names: string[] }[];
+  /** Names to create, grouped by kind (as the server keys it), in the order Tally needs them. */
+  groups?: { kind: string; label: string; names: string[] }[];
 }
 
 const n = (count: number, one: string, many = `${one}s`): string => `${count} ${count === 1 ? one : many}`;
@@ -22,11 +22,11 @@ export function expectedVouchers(e: ExportRecord): number {
   return e.summary.workbooks.reduce((total, w) => total + w.vouchers, 0);
 }
 
-export function missingGroups(e: ExportRecord): { label: string; names: string[] }[] {
+export function missingGroups(e: ExportRecord): { kind: string; label: string; names: string[] }[] {
   const missing = e.summary.masters_missing ?? {};
   return orderedKinds(missing)
     .filter((k) => missing[k]?.length)
-    .map((k) => ({ label: masterLabel(k), names: missing[k] ?? [] }));
+    .map((k) => ({ kind: k, label: masterLabel(k), names: missing[k] ?? [] }));
 }
 
 /** The missing masters as plain text, to paste into a note or a message to the client. */

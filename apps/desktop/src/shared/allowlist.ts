@@ -46,6 +46,9 @@ export const ROUTES: readonly Rule[] = [
   rule('GET', '/api/companies/{id}/exports'),
   rule('POST', '/api/companies/{id}/exports'),
   rule('DELETE', '/api/exports/{id}'),
+  // the client's Tally master names, and masters noted as created in Tally after its file was read
+  rule('GET', '/api/companies/{id}/masters'),
+  rule('POST', '/api/companies/{id}/masters'),
   rule('GET', '/api/companies/{id}/rules'),
   rule('POST', '/api/rules/{id}/deactivate'),
   rule('GET', '/api/batches/{id}'),

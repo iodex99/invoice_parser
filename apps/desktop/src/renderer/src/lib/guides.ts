@@ -39,6 +39,22 @@ export const GUIDES: Guide[] = [
       'tally masters json all masters accounting inventory statutory payroll ledger gstin new company client setup import tds sac reverse charge export currency file',
   },
   {
+    id: 'ledger-added-in-tally',
+    title: 'A new ledger was created in Tally',
+    summary: 'Add it by name. No need to export the Tally file again for a ledger or two.',
+    perm: 'manage_companies',
+    steps: [
+      'Open Companies and click the pencil (Edit) on the company, then Tally file.',
+      'Under “Created something in Tally after the file was read?”, type the name exactly as in Tally and click Add.',
+      'For a supplier or customer, add its GSTIN too: its invoices then go to this ledger.',
+      'Click Save changes.',
+    ],
+    tip: 'After many changes in Tally, choose the Tally file again instead.',
+    go: { screen: 'companies', label: 'Open Companies' },
+    keywords:
+      'new ledger party supplier customer created later add manually by hand missing master tally file again update refresh gstin',
+  },
+  {
     id: 'upload',
     title: 'Upload invoices',
     summary: 'Send PDFs, scans and photos to be read.',
@@ -98,7 +114,7 @@ export const GUIDES: Guide[] = [
     steps: [
       'Open Tally exports and click Export approved invoices.',
       'Click Download Excel… and save the file. The import steps open by themselves.',
-      'In TallyPrime, open the client’s company and create any masters the steps list.',
+      'In TallyPrime, create any masters the steps list, then click I’ve created these in Tally.',
       'Gateway of Tally → Import → Transactions. Choose the file, mapping template Default.',
     ],
     tip: 'Check that Tally’s voucher count matches. The import is not verified automatically.',

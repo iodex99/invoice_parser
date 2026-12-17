@@ -525,6 +525,109 @@ def test_company_filled_from_tally_masters(client: TestClient, synth: ModuleType
     assert "Voucher type" not in missing
 
 
+def _approve_and_export(client: TestClient, token: str, company_id: str, pdf: Path) -> dict[str, Any]:
+    batch = client.post(f"/api/companies/{company_id}/batches", headers=auth(token), json={"name": pdf.stem}).json()
+    files = [("files", (pdf.name, pdf.read_bytes(), "application/pdf"))]
+    assert client.post(f"/api/batches/{batch['id']}/files", headers=auth(token), files=files).status_code == 201
+    drain(client)
+    doc = client.get("/api/documents", headers=auth(token), params={"batch_id": batch["id"]}).json()["items"][0]
+    cur = client.get(f"/api/documents/{doc['id']}", headers=auth(token)).json()
+    r = client.post(f"/api/documents/{doc['id']}/approve", headers=auth(token), json={"version": cur["version"]})
+    assert r.status_code == 200, r.text
+    r = client.post(f"/api/companies/{company_id}/exports", headers=auth(token), json={})
+    assert r.status_code == 201 and r.json()["exported"] == 1, r.text
+    summary: dict[str, Any] = r.json()["summary"]
+    return summary
+
+
+def test_ledgers_added_by_hand_after_the_tally_file(client: TestClient, synth: ModuleType, tmp_path: Path) -> None:
+    admin = setup_admin(client)
+    seller = synth.SELLERS[0]
+    supplier = "27AAKFS4821M1ZQ"
+
+    def read(raw: bytes) -> dict[str, Any]:
+        r = client.post("/api/tally-masters", headers=auth(admin), files={"file": ("Master.json", raw)})
+        assert r.status_code == 201, r.text
+        return r.json()
+
+    sug = read(_tally_masters(seller.gstin))
+    assert "CGST" in sug["names"]["Ledger"]  # the names come back to check typed names against
+    body = {"name": seller.name, "gstins": [seller.gstin], "tally_import_id": sug["import_id"]}
+
+    # names are checked: a GSTIN must be valid, and only a ledger has one
+    for bad in (
+        {"name": "Sharma Traders", "gstin": "27AAKFS4821M1Z0"},
+        {"kind": "Unit", "name": "Box", "gstin": supplier},
+    ):
+        r = client.post("/api/companies", headers=auth(admin), json={**body, "added_masters": [bad]})
+        assert r.status_code == 422 and r.json()["detail"]["code"] == "invalid_master", r.text
+
+    added = [
+        {"kind": "Ledger", "name": "Courier Charges", "under": "Indirect Expenses"},
+        {"kind": "Ledger", "name": " cgst "},  # already in the file: not kept as added by hand
+        {"kind": "Ledger", "name": "Sharma Traders", "under": "Sundry Creditors", "gstin": supplier.lower()},
+        {"kind": "Ledger", "name": "courier charges"},  # the same name again
+    ]
+    r = client.post("/api/companies", headers=auth(admin), json={**body, "added_masters": added})
+    assert r.status_code == 201, r.text
+    company = r.json()
+    assert [(m["name"], m["under"], m["gstin"]) for m in company["added_masters"]] == [
+        ("Courier Charges", "Indirect Expenses", None),
+        ("Sharma Traders", "Sundry Creditors", supplier),
+    ]
+    assert all(m["added_at"] and "added_by" not in m for m in company["added_masters"])
+    got = client.get(f"/api/companies/{company['id']}/masters", headers=auth(admin)).json()
+    assert "CGST" in got["names"]["Ledger"] and len(got["added"]) == 2
+
+    # an export does not ask for a name added by hand; the names it asked for can be noted as created in Tally
+    pdfs = _invoices(synth, tmp_path, 2)
+    first = _approve_and_export(client, admin, company["id"], pdfs[0])
+    missing = first["masters_missing"]
+    assert missing.get("Ledger"), first
+    assert "Courier Charges" not in missing["Ledger"]
+    asked = [{"kind": k, "name": n} for k, names in missing.items() for n in names]
+    r = client.post(f"/api/companies/{company['id']}/masters", headers=auth(admin), json={"masters": asked})
+    assert r.status_code == 200, r.text
+    assert r.json()["added"] == len(asked) and r.json()["skipped"] == 0
+    # noting them twice adds nothing, and needs no version
+    r = client.post(f"/api/companies/{company['id']}/masters", headers=auth(admin), json={"masters": asked[:1]})
+    assert r.json()["added"] == 0 and r.json()["skipped"] == 1
+    second = _approve_and_export(client, admin, company["id"], pdfs[1])
+    again = {n for names in (second["masters_missing"] or {}).values() for n in names}
+    assert not again & {m["name"] for m in asked}
+
+    # the audit trail counts what was added, never the names
+    trail = json.dumps(client.get("/api/audit", headers=auth(admin)).json())
+    assert "company.masters_added" in trail and "Courier Charges" not in trail and "Sharma Traders" not in trail
+
+    # reading the Tally file again makes it the record: a name it now holds is no longer "added by hand"
+    def led(name: str, parent: str) -> dict[str, Any]:
+        return {"metadata": {"type": "Ledger", "name": name}, "parent": parent}
+
+    raw = json.loads(_tally_masters(seller.gstin)[2:].decode("utf-16-le"))
+    raw["tallymessage"].append(led("Courier Charges", "Indirect Expenses"))
+    newer = read(codecs.BOM_UTF16_LE + json.dumps(raw).encode("utf-16-le"))
+    cur = client.get(f"/api/companies/{company['id']}", headers=auth(admin)).json()
+    r = client.patch(
+        f"/api/companies/{company['id']}",
+        headers=auth(admin),
+        json={"version": cur["version"], "tally_import_id": newer["import_id"]},
+    )
+    assert r.status_code == 200, r.text
+    names = [m["name"] for m in r.json()["added_masters"]]
+    assert "Courier Charges" not in names and "Sharma Traders" in names
+
+    # the company form sends the whole list: what it leaves out is removed, and that is audited as a count
+    cur = r.json()
+    r = client.patch(
+        f"/api/companies/{company['id']}", headers=auth(admin), json={"version": cur["version"], "added_masters": []}
+    )
+    assert r.status_code == 200 and r.json()["added_masters"] == []
+    updates = client.get("/api/audit", headers=auth(admin), params={"action": "company.updated"}).json()
+    last = next(u for u in updates if u["action"] == "company.updated")
+    assert last["details"]["added_masters"] == {"added": 0, "removed": len(names)}
+
+
 def test_a_line_rate_unlike_tallys_stock_item_needs_review(
     client: TestClient, synth: ModuleType, tmp_path: Path
 ) -> None:
@@ -1308,7 +1411,9 @@ def test_migrations_keep_existing_users(tmp_path: Path) -> None:
         assert conn.execute(text("SELECT count(*) FROM sessions")).scalar() == 1
         # people keep seeing the companies they saw before; a Firm Admin sees every company without a row
         assert conn.execute(text("SELECT company_id, user_id FROM company_members")).all() == [("c1", "u1")]
-    assert current(eng) == "0007"
+        # a company from before has nothing added by hand
+        assert conn.execute(text("SELECT added_masters FROM companies")).all() == [(None,)]
+    assert current(eng) == "0008"
     eng.dispose()
 
 

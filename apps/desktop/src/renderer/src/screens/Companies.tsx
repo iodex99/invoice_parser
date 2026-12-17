@@ -1,9 +1,18 @@
-import type { Company, LearnedRule, TallyMastersSuggestion, User, VoucherCategory } from '@invoice-parser/shared-types';
+import type {
+  AddedMaster,
+  Company,
+  CompanyMasters,
+  LearnedRule,
+  TallyMastersSuggestion,
+  User,
+  VoucherCategory,
+} from '@invoice-parser/shared-types';
 import { useEffect, useId, useMemo, useState, type ReactNode } from 'react';
 import { ApiError, del, errorMessage, get, patch, post, unwrap } from '../api';
 import { LedgerMappingEditor, parseLedgerJson } from '../components/LedgerMappingEditor';
 import { PickList } from '../components/PickList';
 import { Stepper } from '../components/Stepper';
+import { TallyMastersPanel } from '../components/TallyMastersPanel';
 import {
   Button,
   Empty,
@@ -57,6 +66,7 @@ import {
   type RuleFilter,
   type RuleSortColumn,
 } from '../lib/ruleList';
+import { addMaster, knownLedgers, linkGstin, mastersSummary, unlinkGstin, type FileNames } from '../lib/masters';
 import { mergeMapping, sourceLine } from '../lib/tally';
 import { ariaSort } from '../lib/userList';
 import { useSession } from '../state/session';
@@ -78,6 +88,8 @@ interface Draft {
   received: VoucherCategory;
   archived: boolean;
   people: string[];
+  /** Masters created in the client's Tally after its file was read. */
+  added: AddedMaster[];
 }
 
 /** Add new lines (GSTINs, PANs) to what is already typed, without repeats. */
@@ -108,6 +120,7 @@ function toDraft(c: Company | null): Draft {
     received: c?.settings.received_credit_note_as ?? 'debit_note',
     archived: c?.archived ?? false,
     people: c?.people ?? [],
+    added: c?.added_masters ?? [],
   };
 }
 
@@ -153,6 +166,14 @@ function CompanyEditor({
   const [reading, setReading] = useState(false);
   const [fills, setFills] = useState(0); // remounts the ledger form so it shows names filled from Tally
   const editable = can('manage_companies') && !readOnly;
+  // the names in the client's Tally file: the one just read, else the one saved with the company
+  const saved = useLoad(
+    () => (company?.tally_masters ? get<CompanyMasters>(`/api/companies/${company.id}/masters`) : Promise.resolve(null)),
+    [company?.id],
+  );
+  const fileNames: FileNames = tally?.names ?? saved.data?.names ?? {};
+  const hasFile = !!tally || !!company?.tally_masters;
+  const ledgerNames = useMemo(() => knownLedgers(fileNames, d.added), [fileNames, d.added]);
   // leaving with unsaved changes (Back, the sidebar, Cancel) asks first
   const dirty = editable && (snapshot(d) !== opened || !!tally);
   useEffect(() => {
@@ -206,6 +227,7 @@ function CompanyEditor({
       ledger_mapping: ledger.value,
       settings: { received_credit_note_as: d.received },
       ...(tally ? { tally_import_id: tally.import_id } : {}),
+      added_masters: d.added.map(({ kind, name, under, gstin }) => ({ kind, name, under, gstin })),
       ...(isAdmin ? { people: d.people } : {}),
     };
     try {
@@ -262,6 +284,57 @@ function CompanyEditor({
       setError(errorMessage(e));
     }
   };
+
+  /** A master created in Tally after the file was read; a party ledger with a GSTIN is linked to it too. */
+  const addMasterByHand = (entry: AddedMaster, list: AddedMaster[]): string | null => {
+    if (!ledger.ok) return `Fix the ledger settings first: ${ledger.error}`;
+    let mapping = ledger.value;
+    if (entry.gstin) {
+      const linked = linkGstin(mapping, entry.gstin, entry.name);
+      if (!linked.ok) return linked.error;
+      mapping = linked.mapping;
+    }
+    setD((x) => ({ ...x, added: list, ledger: entry.gstin ? JSON.stringify(mapping, null, 2) : x.ledger }));
+    if (entry.gstin) setFills((n) => n + 1);
+    return null;
+  };
+
+  const removeMasterByHand = (entry: AddedMaster): void => {
+    const mapping = ledger.ok ? unlinkGstin(ledger.value, entry.gstin, entry.name) : null;
+    setD((x) => ({
+      ...x,
+      added: x.added.filter((m) => m !== entry),
+      ledger: mapping && mapping !== (ledger.ok ? ledger.value : null) ? JSON.stringify(mapping, null, 2) : x.ledger,
+    }));
+    if (mapping && ledger.ok && mapping !== ledger.value) setFills((n) => n + 1);
+  };
+
+  const mastersStep = (
+    <section className="stack tm-section" aria-labelledby="tm-title">
+      <div>
+        <h3 id="tm-title" className="tm-title">
+          The client’s ledgers in Tally
+        </h3>
+        <p className="small muted">
+          {mastersSummary(tally?.counts ?? company?.tally_masters?.counts, d.added)
+            ? `${mastersSummary(tally?.counts ?? company?.tally_masters?.counts, d.added)}.`
+            : 'No Tally file read yet: ledgers created in Tally can still be noted here.'}
+          {hasFile ? ' Exports are checked against these names.' : ''}
+        </p>
+      </div>
+      {saved.error ? (
+        <ErrorBox message={`The names from the Tally file could not be loaded: ${saved.error}`} onRetry={() => void saved.reload()} />
+      ) : null}
+      <TallyMastersPanel
+        file={fileNames}
+        hasFile={hasFile}
+        added={d.added}
+        editable={editable}
+        onAdd={addMasterByHand}
+        onRemove={removeMasterByHand}
+      />
+    </section>
+  );
 
   const detailsStep = (
     <div className="stack">
@@ -406,12 +479,13 @@ function CompanyEditor({
         </>
       ) : company?.tally_masters ? (
         <p className="small muted">
-          Read on {formatDateTime(company.tally_masters.imported_at)}. Read it again after new ledgers or items are
-          added in Tally.
+          Read on {formatDateTime(company.tally_masters.imported_at)}. One or two new ledgers in Tally since? Add them
+          below. After many changes in Tally, read the file again.
         </p>
       ) : (
         <p className="small muted">No file? Click Skip. Standard names are used, and you can change them any time.</p>
       )}
+      {mastersStep}
     </div>
   );
 
@@ -439,6 +513,15 @@ function CompanyEditor({
             text={d.ledger}
             onText={(t) => set('ledger', t)}
             onValidity={setLedgerFormOk}
+            ledgerNames={hasFile ? ledgerNames : undefined}
+            onAddLedger={
+              editable
+                ? (name) => {
+                    const r = addMaster(d.added, { kind: 'Ledger', name }, fileNames);
+                    return r.ok ? addMasterByHand(r.entry, r.list) : r.error;
+                  }
+                : undefined
+            }
           />
         </div>
       </fieldset>
