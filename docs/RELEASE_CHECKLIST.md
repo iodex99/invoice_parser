@@ -47,7 +47,10 @@ box below is checked.
 - [ ] Upgrade from the previous release on a VM with data: pre-upgrade backup created, migrations applied,
       data intact, then `rollback.ps1` returns to the previous version successfully.
 - [ ] *Install update* from the previous release on a VM: register the build on the `beta` channel, let the
-      license agent download it, click *Install update* as a Firm Admin, and confirm the app reports the new
+      license agent download it, click *Install update* as a Firm Admin **with the app open in a second Windows
+      session too** (RDP), and confirm: the progress bar moves through its steps; the app restarts by itself as the
+      new version; the second session shows *Invoice Parser was updated* and *Restart now* opens the new version;
+      only the new and the previous `app-<version>` folders remain; the app reports the new
       version and `logs\apply-update.log` ends with `installed`.
 - [ ] **Tally import check (manual):** import the generated sample package into a scratch TallyPrime company
       and confirm vouchers, ledgers, GST and totals. Record the TallyPrime version used. Never claim Tally

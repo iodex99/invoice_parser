@@ -1,6 +1,12 @@
 ; Invoice Parser by Off Manual - Windows server installer (NSIS 3, Unicode).
 ; Built by installer/windows/build.ps1, which prepares build\stage\{server,services,scripts,desktop}.
 ;
+; The desktop app goes into a folder of its own per version, $INSTDIR\app-<version>, and the shortcuts point at the
+; newest. Windows does not let a running program's files be replaced, and staff often have the app open (on the
+; server or over RDP) while an update installs, so a new version never writes over the one that is running. The
+; app finds the new folder and restarts into it (apps/desktop/src/main/relaunch.ts). An upgrade keeps the previous
+; version's folder (it may still be open) and removes older ones.
+;
 ; Wizard: Welcome, Licence agreement, Folder, Licence (server address and optional licence key), Install, Finish
 ; ("Open Invoice Parser"). On an upgrade (an existing installation is found) the folder and Licence pages are
 ; skipped and every setting is kept.
@@ -36,6 +42,8 @@ SetCompressor /SOLID lzma
 !define COMPANY "Off Manual"
 !define REGKEY "Software\Microsoft\Windows\CurrentVersion\Uninstall\InvoiceParser"
 !define STAGE "..\..\build\stage"
+!define APPDIR "app-${VERSION}"
+!define APPEXE "Invoice Parser.exe"
 
 Name "${PRODUCT}"
 OutFile "..\..\build\InvoiceParser-Server-Setup-${VERSION}.exe"
@@ -84,6 +92,7 @@ Var Upgrade
 Var LicDialog
 Var LicServerField
 Var LicKeyField
+Var PrevAppDir
 
 ; Value of a /NAME= option whose value may contain "/" (a URL). ${GetOptions} ends a value at the next "/", which
 ; cuts "https://..." to "https:". Reads up to the next " /" or the end; a value in double quotes is read up to
@@ -290,7 +299,23 @@ FunctionEnd
 
 Function OpenApp
   ; through Explorer, so the app runs as the signed-in user and not elevated like this installer
-  Exec '"$WINDIR\explorer.exe" "$INSTDIR\desktop\Invoice Parser.exe"'
+  Exec '"$WINDIR\explorer.exe" "$INSTDIR\${APPDIR}\${APPEXE}"'
+FunctionEnd
+
+; Remove the desktop app folders of older versions: every $INSTDIR\app-* except this version's and $PrevAppDir
+; (the version being replaced, which may still be open), and the folder layout used before versioned folders.
+Function RemoveOldAppDirs
+  RMDir /r "$INSTDIR\desktop"
+  FindFirst $0 $1 "$INSTDIR\app-*"
+  ${DoWhile} $1 != ""
+    ${If} $1 != "${APPDIR}"
+    ${AndIf} $1 != $PrevAppDir
+    ${AndIf} ${FileExists} "$INSTDIR\$1\*.*"
+      RMDir /r "$INSTDIR\$1"
+    ${EndIf}
+    FindNext $0 $1
+  ${Loop}
+  FindClose $0
 FunctionEnd
 
 Function PS
@@ -306,6 +331,7 @@ FunctionEnd
 Section "Server" SecServer
   SectionIn RO
   SetShellVarContext all
+  ReadRegStr $PrevAppDir HKLM "${REGKEY}" "AppDir"
   ${If} $Upgrade == "1"
     ${AndIf} ${FileExists} "$INSTDIR\scripts\pre-upgrade.ps1"
     DetailPrint "Upgrading: backing up and stopping services"
@@ -323,15 +349,16 @@ Section "Server" SecServer
   File /r "${STAGE}\services\*.*"
   SetOutPath "$INSTDIR\scripts"
   File /r "${STAGE}\scripts\*.*"
-  SetOutPath "$INSTDIR\desktop"
+  SetOutPath "$INSTDIR\${APPDIR}"
   File /r "${STAGE}\desktop\*.*"
   SetOutPath "$INSTDIR"
   File "EULA.txt"
   File "..\..\THIRD_PARTY_NOTICES.md"
 
   CreateDirectory "$SMPROGRAMS\${PRODUCT}"
-  CreateShortcut "$SMPROGRAMS\${PRODUCT}\${PRODUCT}.lnk" "$INSTDIR\desktop\Invoice Parser.exe"
-  CreateShortcut "$DESKTOP\${PRODUCT}.lnk" "$INSTDIR\desktop\Invoice Parser.exe"
+  CreateShortcut "$SMPROGRAMS\${PRODUCT}\${PRODUCT}.lnk" "$INSTDIR\${APPDIR}\${APPEXE}"
+  CreateShortcut "$DESKTOP\${PRODUCT}.lnk" "$INSTDIR\${APPDIR}\${APPEXE}"
+  Call RemoveOldAppDirs
 
   ; The licence server URL is passed only on a first install or when /LICENSESERVER= was given: an upgrade keeps
   ; the one in service.env. The database URL (it may hold a password) goes through the environment, because the
@@ -369,6 +396,8 @@ Section "Server" SecServer
   WriteRegStr HKLM "${REGKEY}" "DisplayVersion" "${VERSION}"
   WriteRegStr HKLM "${REGKEY}" "Publisher" "${COMPANY}"
   WriteRegStr HKLM "${REGKEY}" "InstallLocation" "$INSTDIR"
+  WriteRegStr HKLM "${REGKEY}" "AppDir" "${APPDIR}"
+  WriteRegStr HKLM "${REGKEY}" "DisplayIcon" "$INSTDIR\${APPDIR}\${APPEXE}"
   WriteRegStr HKLM "${REGKEY}" "UninstallString" '"$INSTDIR\Uninstall.exe"'
   WriteRegDWORD HKLM "${REGKEY}" "NoModify" 1
   WriteRegDWORD HKLM "${REGKEY}" "NoRepair" 1
@@ -392,6 +421,12 @@ Section "Uninstall"
   RMDir /r "$INSTDIR\services"
   RMDir /r "$INSTDIR\scripts"
   RMDir /r "$INSTDIR\desktop"
+  FindFirst $0 $1 "$INSTDIR\app-*"
+  ${DoWhile} $1 != ""
+    RMDir /r "$INSTDIR\$1"
+    FindNext $0 $1
+  ${Loop}
+  FindClose $0
   Delete "$INSTDIR\EULA.txt"
   Delete "$INSTDIR\THIRD_PARTY_NOTICES.md"
   Delete "$INSTDIR\Uninstall.exe"

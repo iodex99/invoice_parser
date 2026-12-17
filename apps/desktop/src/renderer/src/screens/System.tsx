@@ -12,6 +12,7 @@ import type {
 import { useEffect, useId, useMemo, useRef, useState, type FormEvent, type ReactNode } from 'react';
 import { errorMessage, get, post } from '../api';
 import { DateField } from '../components/DateField';
+import { UpdateProgress } from '../components/UpdateProgress';
 import {
   Button,
   Empty,
@@ -738,35 +739,12 @@ export function LicenseScreen(): ReactNode {
       const r = await post<UpdatesInfo>('/api/updates/install', { version });
       updates.setData(r);
       setInstalling({ version, before: JSON.stringify(r.apply ?? null) });
-      notify(`Installing version ${version}. The server's services restart when it is done.`, 'success');
     } catch (e) {
       setError(errorMessage(e));
     } finally {
       setConfirmInstall(null);
     }
   };
-
-  // While the update task works (and the service restarts), check its report every few seconds. Errors are expected
-  // while the service is down and are not shown.
-  const setUpdates = updates.setData;
-  const applied = updates.data?.apply ?? null;
-  const appliedKey = JSON.stringify(applied);
-  const finished =
-    !!installing &&
-    appliedKey !== installing.before &&
-    applied?.version === installing.version &&
-    (applied.status === 'installed' || applied.status === 'failed');
-  useEffect(() => {
-    if (!installing) return undefined;
-    if (finished) {
-      setInstalling(null);
-      return undefined;
-    }
-    const t = window.setInterval(() => {
-      get<UpdatesInfo>('/api/updates').then(setUpdates, () => undefined);
-    }, 5000);
-    return () => window.clearInterval(t);
-  }, [installing, finished, setUpdates]);
 
   const l = lic.data;
   const st = l ? STATE_TEXT[l.state] ?? { label: l.state, kind: 'warning' as const } : null;
@@ -976,6 +954,14 @@ export function LicenseScreen(): ReactNode {
           </div>
         </section>
       ) : null}
+      {installing ? (
+        <UpdateProgress
+          version={installing.version}
+          before={installing.before}
+          onReport={updates.setData}
+          onClose={() => setInstalling(null)}
+        />
+      ) : null}
       {confirmInstall ? (
         <PromptDialog
           title={`Install version ${confirmInstall}?`}
@@ -986,6 +972,10 @@ export function LicenseScreen(): ReactNode {
           <p>
             The server installs the update itself. It takes a backup first, then stops and restarts the Invoice Parser
             services, so everyone is disconnected for a few minutes. Ask colleagues to finish what they are doing.
+          </p>
+          <p>
+            A progress bar shows each step. When the update is installed, this app restarts into the new version and
+            asks you to sign in again; colleagues who have the app open are asked to restart it.
           </p>
           <p className="small muted">
             The previous version's installer and the backup are kept so the update can be rolled back.

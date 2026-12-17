@@ -125,12 +125,15 @@ export function Modal({
   children,
   footer,
   wide,
+  closable = true,
 }: {
   title: string;
   onClose: () => void;
   children: ReactNode;
   footer?: ReactNode;
   wide?: boolean;
+  /** false: no close button, and Escape or a click outside does nothing (work that cannot be left half done) */
+  closable?: boolean;
 }): ReactNode {
   const ref = useRef<HTMLDivElement>(null);
   const titleId = useId();
@@ -143,7 +146,7 @@ export function Modal({
     return () => prev?.focus?.();
   }, []);
   return (
-    <div className="modal-backdrop" onMouseDown={(e) => e.target === e.currentTarget && onClose()}>
+    <div className="modal-backdrop" onMouseDown={(e) => closable && e.target === e.currentTarget && onClose()}>
       <div
         ref={ref}
         className={`modal${wide ? ' modal-wide' : ''}`}
@@ -154,7 +157,7 @@ export function Modal({
         onKeyDown={(e) => {
           if (e.key === 'Escape') {
             e.stopPropagation();
-            onClose();
+            if (closable) onClose();
           }
           if (e.key === 'Tab' && ref.current) {
             const items = [
@@ -177,9 +180,11 @@ export function Modal({
       >
         <div className="modal-head">
           <h2 id={titleId}>{title}</h2>
-          <button type="button" className="icon-btn" aria-label="Close" data-close onClick={onClose}>
-            ×
-          </button>
+          {closable ? (
+            <button type="button" className="icon-btn" aria-label="Close" data-close onClick={onClose}>
+              ×
+            </button>
+          ) : null}
         </div>
         <div className="modal-body">{children}</div>
         {footer ? <div className="modal-foot">{footer}</div> : null}

@@ -19,6 +19,7 @@ export const CH = {
   saveUsersTemplate: 'ip:save-users-template',
   readUsersFile: 'ip:read-users-file',
   appInfo: 'ip:app-info',
+  restartUpdated: 'ip:restart-updated',
   // main -> renderer events
   sessionExpired: 'ip:session-expired',
   uploadProgress: 'ip:upload-progress',
@@ -82,6 +83,11 @@ export interface IpBridge {
   /** Choose a filled-in Users template; the service reads and checks it. Nobody is created. */
   chooseUsersFile(): Promise<Result<UsersFileOutcome>>;
   appInfo(): Promise<AppInfo>;
+  /**
+   * After the server installed version `version`: sign out and start that version of the app (installed next to
+   * this one), closing this one. Fails, and leaves the app open, when that version is not on this computer.
+   */
+  restartUpdated(version: string): Promise<Result<null>>;
   onSessionExpired(cb: (reason: string) => void): () => void;
   onUploadProgress(cb: (p: UploadProgress) => void): () => void;
 }

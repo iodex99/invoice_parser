@@ -67,7 +67,11 @@ def read_result(update_dir: Path) -> dict[str, Any] | None:
     data = _read(update_dir / RESULT_FILE)
     if data is None:
         return None
-    return {k: data.get(k) for k in ("version", "status", "message", "finished_at")}
+    out = {k: data.get(k) for k in ("version", "status", "message", "finished_at")}
+    step = data.get("step")
+    # only the steps the task reports; anything else is not shown
+    out["step"] = step if step in ("checking", "installing") else None
+    return out
 
 
 def read_request(update_dir: Path) -> dict[str, Any] | None:

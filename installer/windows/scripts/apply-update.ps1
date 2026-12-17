@@ -9,7 +9,10 @@
     request  <DataDir>\update\apply-request.json
              {"version", "file", "sha256", "size", "requested_at"}       written by the API
     result   <DataDir>\update\apply-result.json
-             {"version", "status": "running"|"installed"|"failed", "message", "finished_at"}   written here
+             {"version", "status": "running"|"installed"|"failed", "step", "message", "finished_at"}   written here
+             step, while running: "checking" (the file is checked), then "installing" (the installer runs: it
+             backs up the data, stops the services, installs and starts them again, so the API is unreachable
+             for part of it). The desktop app shows these as the steps of its progress bar.
 
   DataDir is IP_DATA_DIR from service.env (default %ProgramData%\InvoiceParser\data). The installer must be
   %ProgramData%\InvoiceParser\updates\<file>. Before anything runs, this script:
@@ -121,7 +124,7 @@ try {
   $file = [string](Get-Field $req "file")
   $sha256 = ([string](Get-Field $req "sha256")).ToLowerInvariant()
   $sizeRaw = Get-Field $req "size"
-  Write-JsonAtomic $ResultFile ([ordered]@{ version = $version; status = "running"; message = "Installing update $version."; finished_at = $null })
+  Write-JsonAtomic $ResultFile ([ordered]@{ version = $version; status = "running"; step = "checking"; message = "Checking the update file."; finished_at = $null })
   Write-Log "request: version '$version', file '$file', sha256 $sha256, size $sizeRaw"
 
   if ($version -notmatch '^\d+\.\d+\.\d+([-+][0-9A-Za-z.+-]{1,64})?$') { throw "The update request has an invalid version." }
@@ -178,6 +181,7 @@ try {
   }
 
   # Silent upgrade. The installer reads the existing installation from the registry and keeps service.env.
+  Write-JsonAtomic $ResultFile ([ordered]@{ version = $version; status = "running"; step = "installing"; message = "Backing up and installing."; finished_at = $null })
   Write-Log "running the installer silently"
   if ($InstallerRunner) {
     & powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -File $InstallerRunner -Installer $copy -Arguments "/S"
@@ -201,7 +205,7 @@ try {
 } finally {
   try {
     Write-JsonAtomic $ResultFile ([ordered]@{
-      version = $version; status = $status; message = $message
+      version = $version; status = $status; step = $null; message = $message
       finished_at = (Get-Date).ToUniversalTime().ToString("yyyy-MM-dd'T'HH:mm:ss'Z'")
     })
   } catch { Write-Log "could not write the result file: $($_.Exception.Message)" }

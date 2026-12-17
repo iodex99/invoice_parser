@@ -9,6 +9,7 @@ import { formatCount } from '../lib/format';
 import { findGuides } from '../lib/guides';
 import { routeLabel } from '../lib/history';
 import { licenceNotice } from '../lib/licence';
+import { serverNewerThanApp } from '../lib/updates';
 import { useTheme, type ThemePref } from '../state/theme';
 import { useSession, type Route } from '../state/session';
 import { AccountScreen, ForcedTotpSetup, UsersScreen } from './Admin';
@@ -99,6 +100,55 @@ function LicenseBanner(): ReactNode {
           Licence details
         </Button>
       ) : null}
+    </div>
+  );
+}
+
+/**
+ * Shown when the server was updated while this app was open (by a colleague, or before this app was restarted):
+ * the new version of the app is installed next to this one, and Restart opens it.
+ */
+function AppUpdatedBanner(): ReactNode {
+  const [app, setApp] = useState<{ version: string; packaged: boolean } | null>(null);
+  const [newer, setNewer] = useState<string | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  const [busy, setBusy] = useState(false);
+  useEffect(() => {
+    void window.ip.appInfo().then(setApp, () => undefined);
+  }, []);
+  const check = useCallback(() => {
+    if (!app?.packaged) return;
+    void window.ip.health().then((r) => {
+      if (r.ok) setNewer(serverNewerThanApp(app, (r.data as { version?: unknown } | null)?.version));
+    });
+  }, [app]);
+  useEffect(() => {
+    check();
+    window.addEventListener('focus', check);
+    return () => window.removeEventListener('focus', check);
+  }, [check]);
+  useInterval(check, 60_000);
+  if (!newer) return null;
+  const restart = async (): Promise<void> => {
+    setBusy(true);
+    setError(null);
+    const r = await window.ip.restartUpdated(newer);
+    if (!r.ok) {
+      setError(r.error.message);
+      setBusy(false);
+    }
+  };
+  return (
+    <div className="banner banner-warning" role="status">
+      <Icon name="alert" size={18} />
+      <span>
+        Invoice Parser was updated to version {newer} on the server. Save your work and restart the app to use it;
+        you will be asked to sign in again.
+        {error ? <span className="hint-error"> {error}</span> : null}
+      </span>
+      <Button small variant="primary" busy={busy} onClick={() => void restart()}>
+        Restart now
+      </Button>
     </div>
   );
 }
@@ -550,6 +600,7 @@ export function Shell(): ReactNode {
           </button>
           <UserMenu />
         </header>
+        <AppUpdatedBanner />
         <LicenseBanner />
         <main className="content" id="content">
           <div className="screen" key={route.name === 'review' ? `review-${route.docId}` : route.name}>

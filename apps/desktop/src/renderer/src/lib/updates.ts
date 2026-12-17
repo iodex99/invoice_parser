@@ -145,3 +145,62 @@ export function licenceFromFileText(text: string): { token: string } | { error: 
   if (token.length < 20 || token.length > MAX_LICENCE_FILE_BYTES) return { error: 'This licence file is not valid.' };
   return { token };
 }
+
+/** The steps of *Install update*, as the progress bar shows them. */
+export const INSTALL_STEPS = ['Checking the update', 'Backing up and installing', 'Restarting Invoice Parser'] as const;
+
+export interface InstallProgress {
+  /** Index into INSTALL_STEPS. */
+  step: number;
+  phase: 'working' | 'installed' | 'failed';
+  text: string;
+}
+
+/**
+ * Where an *Install update* stands, from the update task's report and whether the server answered the last check.
+ * `apply` is the report for this attempt only (null until the task has written one). The installer stops the
+ * server's services while it works, so an unanswered check during an install means "installing", not an error.
+ * Steps are what the task reports; nothing here estimates a percentage.
+ */
+export function installProgress(
+  version: string,
+  apply: UpdateApplyResult | null,
+  serverAnswered: boolean,
+): InstallProgress {
+  const mine = apply && apply.version === version ? apply : null;
+  if (mine?.status === 'failed') {
+    return { step: mine.step === 'installing' ? 1 : 0, phase: 'failed', text: mine.message?.trim() || 'The update was not installed.' };
+  }
+  if (mine?.status === 'installed') {
+    return { step: 2, phase: 'installed', text: `Version ${version} is installed. Restarting Invoice Parser…` };
+  }
+  if (!serverAnswered) {
+    return {
+      step: 1,
+      phase: 'working',
+      text: 'The server is installing the update and restarting its services. It is unavailable for a few minutes.',
+    };
+  }
+  if (mine?.status === 'running' && mine.step === 'installing') {
+    return { step: 1, phase: 'working', text: 'Backing up the firm’s data, then installing.' };
+  }
+  return { step: 0, phase: 'working', text: 'Checking the downloaded file and its signature.' };
+}
+
+/** "4 min 05 s" */
+export function elapsedText(ms: number): string {
+  const s = Math.max(0, Math.floor(ms / 1000));
+  const m = Math.floor(s / 60);
+  return m ? `${m} min ${String(s % 60).padStart(2, '0')} s` : `${s} s`;
+}
+
+const RELEASE_VERSION = /^\d+\.\d+\.\d+([-+][0-9A-Za-z.+-]{1,64})?$/;
+
+/**
+ * The server's version when it is newer than this app's: the server was updated while the app was open, and the
+ * new app is installed next to this one. Null for a development build (its version is not the release's).
+ */
+export function serverNewerThanApp(app: { version: string; packaged: boolean } | null, serverVersion: unknown): string | null {
+  if (!app?.packaged || typeof serverVersion !== 'string' || !RELEASE_VERSION.test(serverVersion)) return null;
+  return compareVersions(serverVersion, app.version) > 0 ? serverVersion : null;
+}

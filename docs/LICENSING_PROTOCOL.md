@@ -149,6 +149,13 @@ against the agent's status, requires a valid Authenticode signature unless the s
 installer and a pre-upgrade backup, which together allow a rollback. No network access is involved: the file was
 downloaded and verified beforehand.
 
+The task reports in `<data>/update/apply-result.json`: `status` `running` with `step` `checking`, then `installing`
+(the installer stops and restarts the services, so the API is unreachable for part of it), and finally `installed`
+or `failed` with a `message`. The app shows these steps as a progress bar. Each version of the desktop app is
+installed in a folder of its own (`app-<version>`), because Windows does not let a running program's files be
+replaced; once the task reports `installed`, the app restarts from the new version's folder. An app that is still
+open when its server runs a newer version offers to restart.
+
 ## Offline licence file
 
 For a server without internet access, the control plane issues a licence file from the firm's page: the same

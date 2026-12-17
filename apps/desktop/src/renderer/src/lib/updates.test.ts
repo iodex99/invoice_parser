@@ -4,10 +4,13 @@ import {
   applyView,
   authenticodeText,
   compareVersions,
+  elapsedText,
   formatDateIST,
   formatDateTimeIST,
+  installProgress,
   licenceEndText,
   licenceFromFileText,
+  serverNewerThanApp,
   updatesUntilText,
   updateView,
 } from './updates';
@@ -158,5 +161,57 @@ describe('licence file', () => {
     expect(licenceFromFileText('IPM1.abc.def')).toHaveProperty('error');
     expect(licenceFromFileText('hello world, this is a text file')).toHaveProperty('error');
     expect(licenceFromFileText(`IPL1.${'x'.repeat(70_000)}`)).toHaveProperty('error');
+  });
+});
+
+describe('installProgress', () => {
+  const run = (step: 'checking' | 'installing' | null, version = '0.4.0') =>
+    ({ version, status: 'running', step, message: null, finished_at: null }) as const;
+
+  it('follows the steps the update task reports', () => {
+    expect(installProgress('0.4.0', null, true)).toMatchObject({ step: 0, phase: 'working' });
+    expect(installProgress('0.4.0', run('checking'), true)).toMatchObject({ step: 0, phase: 'working' });
+    expect(installProgress('0.4.0', run('installing'), true)).toMatchObject({ step: 1, phase: 'working' });
+  });
+
+  it('reads an unanswered check as the services restarting, not as an error', () => {
+    const p = installProgress('0.4.0', run('installing'), false);
+    expect(p).toMatchObject({ step: 1, phase: 'working' });
+    expect(p.text).toMatch(/unavailable for a few minutes/);
+  });
+
+  it('ends installed or failed, with the task’s own message', () => {
+    const done = { version: '0.4.0', status: 'installed', step: null, message: 'Version 0.4.0 was installed.', finished_at: 'x' } as const;
+    expect(installProgress('0.4.0', done, true)).toMatchObject({ step: 2, phase: 'installed' });
+    const bad = { version: '0.4.0', status: 'failed', step: null, message: 'The update file does not have a valid Authenticode signature.', finished_at: 'x' } as const;
+    expect(installProgress('0.4.0', bad, true)).toEqual({ step: 0, phase: 'failed', text: bad.message });
+    expect(installProgress('0.4.0', { ...bad, message: null }, true).text).toBe('The update was not installed.');
+  });
+
+  it('ignores a report about another version', () => {
+    const other = { version: '0.3.9', status: 'installed', step: null, message: null, finished_at: 'x' } as const;
+    expect(installProgress('0.4.0', other, true)).toMatchObject({ step: 0, phase: 'working' });
+  });
+});
+
+describe('elapsedText', () => {
+  it('reads as minutes and seconds', () => {
+    expect(elapsedText(5_400)).toBe('5 s');
+    expect(elapsedText(245_000)).toBe('4 min 05 s');
+  });
+});
+
+describe('serverNewerThanApp', () => {
+  const app = { version: '0.3.0', packaged: true };
+  it('names the server’s version when the server was updated after the app opened', () => {
+    expect(serverNewerThanApp(app, '0.4.0')).toBe('0.4.0');
+    expect(serverNewerThanApp(app, '0.3.0')).toBeNull();
+    expect(serverNewerThanApp(app, '0.2.9')).toBeNull();
+  });
+  it('says nothing for a development build or an unexpected answer', () => {
+    expect(serverNewerThanApp({ version: '0.2.0', packaged: false }, '0.4.0')).toBeNull();
+    expect(serverNewerThanApp(null, '0.4.0')).toBeNull();
+    expect(serverNewerThanApp(app, '../1.0.0')).toBeNull();
+    expect(serverNewerThanApp(app, undefined)).toBeNull();
   });
 });

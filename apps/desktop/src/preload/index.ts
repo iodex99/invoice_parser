@@ -36,6 +36,7 @@ const bridge: IpBridge = {
   saveUsersTemplate: (kind) => ipcRenderer.invoke(CH.saveUsersTemplate, kind),
   chooseUsersFile: () => ipcRenderer.invoke(CH.readUsersFile),
   appInfo: () => ipcRenderer.invoke(CH.appInfo),
+  restartUpdated: (version) => ipcRenderer.invoke(CH.restartUpdated, version),
   onSessionExpired: (cb) => subscribe<string>(CH.sessionExpired, cb),
   onUploadProgress: (cb) => subscribe<UploadProgress>(CH.uploadProgress, cb),
 };

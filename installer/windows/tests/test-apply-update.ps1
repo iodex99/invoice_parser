@@ -37,13 +37,14 @@ function Sha256Hex([byte[]] $bytes) {
   try { return (-join ($h.ComputeHash($bytes) | ForEach-Object { $_.ToString("x2") })) } finally { $h.Dispose() }
 }
 
-# The fake installer runner: records its arguments, exits with IP_TEST_RUNNER_EXIT.
+# The fake installer runner: records its arguments and the progress report it sees, exits with IP_TEST_RUNNER_EXIT.
 New-Item -ItemType Directory -Force -Path $Base | Out-Null
 $Runner = Join-Path $Base "fake-runner.ps1"
 [System.IO.File]::WriteAllText($Runner, @'
 param([string] $Installer, [string] $Arguments)
 $exists = Test-Path -LiteralPath $Installer
-Set-Content -Path $env:IP_TEST_RUNNER_MARKER -Value "installer=$Installer`r`nargs=$Arguments`r`nexists=$exists"
+$seen = if (Test-Path -LiteralPath $env:IP_TEST_RESULT_FILE) { [System.IO.File]::ReadAllText($env:IP_TEST_RESULT_FILE) } else { "" }
+Set-Content -Path $env:IP_TEST_RUNNER_MARKER -Value "installer=$Installer`r`nargs=$Arguments`r`nexists=$exists`r`nresult=$seen"
 exit [int]$env:IP_TEST_RUNNER_EXIT
 '@, $Utf8)
 
@@ -92,6 +93,7 @@ function Invoke-Case {
   $marker = Join-Path $root "runner-called.txt"
   $env:IP_TEST_RUNNER_MARKER = $marker
   $env:IP_TEST_RUNNER_EXIT = "$RunnerExit"
+  $env:IP_TEST_RESULT_FILE = Join-Path $data "update\apply-result.json"
   & powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -File $Apply -Root $root -InstallerRunner $Runner | Out-Null
   $code = $LASTEXITCODE
   $resultPath = Join-Path $data "update\apply-result.json"
@@ -116,6 +118,8 @@ try {
   Check ($r.Result.finished_at -match '^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ$') "finished_at is UTC ISO 8601 ($($r.Result.finished_at))"
   Check ($r.RunnerCalled) "installer runner called"
   Check ($r.RunnerLog -match "args=/S") "installer run with /S"
+  Check ($r.RunnerLog -match '"status":"running"' -and $r.RunnerLog -match '"step":"installing"') "while the installer runs, the report says running, step installing"
+  Check ($null -eq $r.Result.step) "the final report has no step ($($r.Result.step))"
   Check ($r.RunnerLog -match "update-staging" -and $r.RunnerLog -match "exists=True") "the verified private copy is run, not the file in updates\"
   Check (-not $r.RequestLeft) "request file deleted"
   Check (-not $r.StagingLeft) "staging copy removed"

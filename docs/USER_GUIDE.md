@@ -58,15 +58,19 @@ so where that is turned on, prefer leaving the key out and entering it in the ap
 
 **Updates.** The licence agent checks for updates once a day, downloads the new installer and checks it
 against Off Manual's signed release list. The app then shows that an update is ready. A Firm Admin clicks
-**Install update**. The server then:
+**Install update** (*Licence* → *Updates*). A progress bar shows the steps as the server does them:
 
-1. checks the file again (size, SHA-256 and Off Manual's digital signature);
-2. takes a backup;
-3. installs the new version.
+1. *Checking the update:* the file again (size, SHA-256 and Off Manual's digital signature);
+2. *Backing up and installing:* a backup, then the new version. The server's services stop and start again, so
+   the app cannot reach the server for a few minutes; the progress bar waits for it;
+3. *Restarting Invoice Parser:* the app closes and opens again as the new version. Sign in again.
 
-All settings and data are kept. The app is unavailable for a few minutes; sign in again afterwards. You can
-also update by running the newer `InvoiceParser-Server-Setup-<version>.exe` on the server. An upgrade skips the
-folder and licence questions and keeps everything.
+All settings and data are kept. Colleagues who had the app open (on the server or over Remote Desktop) see a
+banner, *Invoice Parser was updated*, with **Restart now**; nothing is lost by finishing what they are doing first.
+If the update fails, the progress bar says why and nothing else changes.
+
+You can also update by running the newer `InvoiceParser-Server-Setup-<version>.exe` on the server. An upgrade
+skips the folder and licence questions and keeps everything.
 
 **Going back (rollback).** Every upgrade keeps the previous version and a backup made just before it. If the new
 version does not work, an administrator runs, on the server:

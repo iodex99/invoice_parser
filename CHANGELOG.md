@@ -11,6 +11,12 @@ All notable changes. Versions follow semantic versioning. Dates are IST.
   and the ledger name boxes offer the client's ledgers as you type and mark a name its Tally does not have. Reading
   the file again drops the hand-added names it now holds. A name added by hand can be edited (name, group, GSTIN;
   the party link moves with the GSTIN) and keeps the date it was first added. Migration `0008`.
+- **Install update shows its progress and restarts the app.** The steps (checking, backing up and installing,
+  restarting) are shown as the server's update task reports them, through the minutes when its services restart.
+  The app then restarts as the new version. Each version of the desktop app is installed in its own folder
+  (`app-<version>`), because Windows does not let a running program be replaced: before, an update installed while
+  the app was open could not replace the app. Colleagues with the app open are offered *Restart now*. The release
+  build stamps its version into the desktop app.
 - **The company list at the top refreshes** when it is opened, when the window is used again, and every minute, so a
   company created by a colleague appears without signing in again.
 - **Template audit:** the supplied TallyPrime templates are inventoried and their field rules documented.

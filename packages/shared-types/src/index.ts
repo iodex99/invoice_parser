@@ -110,6 +110,8 @@ export interface UpdateRelease {
 export interface UpdateApplyResult {
   version: string | null;
   status: 'running' | 'installed' | 'failed' | null;
+  /** While running: the file is being checked, then the installer runs (the API is down for part of it). */
+  step?: 'checking' | 'installing' | null;
   message: string | null;
   finished_at: string | null;
 }

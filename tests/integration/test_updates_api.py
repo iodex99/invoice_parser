@@ -162,7 +162,7 @@ def test_updates_info_and_apply_status(client: TestClient, settings: Settings) -
     assert upd["newer"] is True and upd["must_update"] is False and upd["rollback_to"] is None
     assert "downloaded_path" not in upd  # the server's folder layout is not needed by the app
     assert out["update_required"] == {"min_supported_version": "0.9.0", "message": "Install the latest update."}
-    assert out["apply"] == result
+    assert out["apply"] == {**result, "step": None}
 
     tok = staff(client, admin)
     assert client.get("/api/updates", headers=auth(tok)).status_code == 403
@@ -198,12 +198,27 @@ def test_install_update_writes_the_request_and_starts_the_task(client: TestClien
 
     # the task reports it is installing: a second request waits
     (settings.update_dir / "apply-result.json").write_text(
-        json.dumps({"version": "0.9.0", "status": "running", "message": "Taking a backup.", "finished_at": None})
+        json.dumps(
+            {
+                "version": "0.9.0",
+                "status": "running",
+                "step": "installing",
+                "message": "Taking a backup.",
+                "finished_at": None,
+            }
+        )
     )
     r = client.post("/api/updates/install", headers=auth(admin), json={"version": "0.9.0"})
     assert r.status_code == 409 and r.json()["detail"]["code"] == "update_in_progress"
     assert runner.calls == 1
-    assert client.get("/api/updates", headers=auth(admin)).json()["apply"]["status"] == "running"
+    apply = client.get("/api/updates", headers=auth(admin)).json()["apply"]
+    assert apply["status"] == "running" and apply["step"] == "installing"
+
+    # a step the task does not report is not passed on
+    (settings.update_dir / "apply-result.json").write_text(
+        json.dumps({"version": "0.9.0", "status": "running", "step": "<b>x</b>", "message": "", "finished_at": None})
+    )
+    assert client.get("/api/updates", headers=auth(admin)).json()["apply"]["step"] is None
 
 
 @pytest.mark.parametrize(

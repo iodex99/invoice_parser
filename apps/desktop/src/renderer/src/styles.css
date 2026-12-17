@@ -4874,3 +4874,86 @@ th[aria-sort='descending'] .th-sort-arrow {
 .pre-wrap {
   white-space: pre-wrap;
 }
+
+/* Install update: progress by the steps the server's update task reports */
+.upd-progress {
+  display: grid;
+  gap: 14px;
+}
+.upd-bar {
+  position: relative;
+  height: 10px;
+  border-radius: 999px;
+  background: var(--accent-soft);
+  overflow: hidden;
+}
+.upd-bar-fill {
+  position: relative;
+  height: 100%;
+  border-radius: 999px;
+  background: var(--grad);
+  transition: width 0.6s var(--ease);
+  overflow: hidden;
+}
+/* the step is under way: a moving sheen, not a made-up percentage */
+.upd-bar-working .upd-bar-fill::after {
+  content: '';
+  position: absolute;
+  inset: 0;
+  background: linear-gradient(90deg, transparent, rgb(255 255 255 / 0.45), transparent);
+  transform: translateX(-100%);
+  animation: upd-sheen 1.6s ease-in-out infinite;
+}
+.upd-bar-failed .upd-bar-fill {
+  background: var(--err-text);
+}
+@keyframes upd-sheen {
+  to {
+    transform: translateX(100%);
+  }
+}
+.upd-steps {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: grid;
+  gap: 8px;
+}
+.upd-step {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  color: var(--muted);
+}
+.upd-dot {
+  display: inline-grid;
+  place-items: center;
+  width: 22px;
+  height: 22px;
+  border-radius: 50%;
+  border: 1px solid var(--line);
+  font-size: 12px;
+  font-weight: 600;
+}
+.upd-step-current {
+  color: inherit;
+  font-weight: 600;
+}
+.upd-step-current .upd-dot {
+  border-color: var(--accent);
+  color: var(--accent-text);
+  background: var(--accent-soft);
+}
+.upd-step-done .upd-dot {
+  border-color: var(--ok-line);
+  color: var(--ok-text);
+  background: var(--ok-soft);
+}
+.upd-step-failed {
+  color: var(--err-text);
+  font-weight: 600;
+}
+.upd-step-failed .upd-dot {
+  border-color: var(--err-line);
+  background: var(--err-soft);
+}

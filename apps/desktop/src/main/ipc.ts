@@ -25,6 +25,7 @@ import {
 } from '../shared/ipc';
 import { filenameFromDisposition } from '../shared/filename';
 import { ApiClient, failure } from './api-client';
+import { isReleaseVersion, updatedAppPath } from './relaunch';
 
 const UPLOAD_EXTENSIONS = ['pdf', 'png', 'jpg', 'jpeg', 'tif', 'tiff', 'bmp', 'webp'];
 const MIME: Record<string, string> = {
@@ -317,6 +318,24 @@ export function registerIpc(ctx: IpcContext): void {
   });
 
   handle(ctx, CH.readUsersFile, async () => readUsersFile(ctx));
+
+  handle(ctx, CH.restartUpdated, async (_e, version): Promise<Result<null>> => {
+    if (!isReleaseVersion(version)) throw new IpcValidationError('Invalid version.');
+    const target = app.isPackaged ? updatedAppPath(process.execPath, version) : null;
+    const found = target ? await stat(target).then((s) => s.isFile(), () => false) : false;
+    if (!target || !found) {
+      return failure(
+        0,
+        'restart_unavailable',
+        `Version ${version} of the app is not on this computer yet. Close Invoice Parser and open it again from the Start menu.`,
+      );
+    }
+    await ctx.api.logout().catch(() => undefined);
+    app.relaunch({ execPath: target, args: [] });
+    // after this reply reaches the window
+    setTimeout(() => app.quit(), 200);
+    return { ok: true, status: 200, data: null };
+  });
 
   handle(ctx, CH.appInfo, async (): Promise<AppInfo> => ({
     version: app.getVersion(),

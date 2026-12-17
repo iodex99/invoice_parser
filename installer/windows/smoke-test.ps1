@@ -6,6 +6,7 @@
   Also: /LICENSEKEY= queues an activation request that the license agent reads, and the key appears in no
   setting, log or registry value; the on-demand task \InvoiceParser\ApplyUpdate exists (SYSTEM, no triggers,
   runnable by the API's account) and is removed on uninstall; IP_APP_VERSION is stamped into service.env;
+  the desktop app is in its version's folder (app-<version>) and an upgrade removes older versions' folders;
   an upgrade keeps the settings; /ALLOWUNSIGNEDUPDATES; and "Install update" end to end: the task, started the
   way the API starts it, installs a verified installer from the updates folder.
 
@@ -183,7 +184,15 @@ function Test-Installed([string] $label) {
   }
 
   Step "Files ($label)"
-  Expect (Test-Path (Join-Path $InstallDir "desktop\Invoice Parser.exe")) "desktop app installed"
+  Expect (Test-Path (Join-Path $InstallDir "app-$Version\Invoice Parser.exe")) "desktop app installed in app-$Version"
+  $appDirs = @(Get-ChildItem $InstallDir -Directory -Filter "app-*" | ForEach-Object Name)
+  Expect ($appDirs.Count -eq 1) "one desktop app folder ($($appDirs -join ', '))"
+  Expect (-not (Test-Path (Join-Path $InstallDir "desktop"))) "no unversioned desktop folder"
+  $reg = Get-ItemProperty "HKLM:\Software\Microsoft\Windows\CurrentVersion\Uninstall\InvoiceParser" -ErrorAction SilentlyContinue
+  Expect ($reg -and $reg.AppDir -eq "app-$Version") "registry AppDir is app-$Version ($($reg.AppDir))"
+  $lnk = Join-Path $env:ProgramData "Microsoft\Windows\Start Menu\Programs\Invoice Parser\Invoice Parser.lnk"
+  $target = if (Test-Path $lnk) { (New-Object -ComObject WScript.Shell).CreateShortcut($lnk).TargetPath } else { "" }
+  Expect ($target -like "*\app-$Version\Invoice Parser.exe") "Start menu shortcut opens app-$Version ($target)"
   Expect (Test-Path (Join-Path $InstallDir "Uninstall.exe")) "uninstaller present"
   Expect (Test-Path (Join-Path $DataRoot "data")) "data folder created"
   $acl = (Get-Acl (Join-Path $DataRoot "data")).Access | ForEach-Object { $_.IdentityReference.Value }
@@ -240,8 +249,19 @@ try {
   Expect (Test-Path $marker) "marker written"
 
   Step "Upgrade in place (same installer again, /ALLOWUNSIGNEDUPDATES)"
+  # Desktop app folders of older versions: the one being replaced (registry AppDir, it may still be open) is
+  # kept, older ones are removed.
+  $regPath = "HKLM:\Software\Microsoft\Windows\CurrentVersion\Uninstall\InvoiceParser"
+  foreach ($old in @("app-0.0.1", "app-0.0.2")) {
+    New-Item -ItemType Directory -Force -Path (Join-Path $InstallDir $old) | Out-Null
+    Set-Content -Path (Join-Path $InstallDir "$old\Invoice Parser.exe") -Value "old"
+  }
+  Set-ItemProperty -Path $regPath -Name AppDir -Value "app-0.0.2"
   $code = Invoke-Setup $Installer @("/S", "/ALLOWUNSIGNEDUPDATES")
   Expect ($code -eq 0) "upgrade exit code 0 ($code)"
+  Expect (-not (Test-Path (Join-Path $InstallDir "app-0.0.1"))) "an older desktop app folder is removed"
+  Expect (Test-Path (Join-Path $InstallDir "app-0.0.2\Invoice Parser.exe")) "the replaced version's folder is kept (it may be open)"
+  Remove-Item -Recurse -Force (Join-Path $InstallDir "app-0.0.2") -ErrorAction SilentlyContinue
   Expect (Test-Path (Join-Path $InstallDir "server.previous")) "previous server build kept for rollback"
   Test-Installed "after upgrade"
   Test-UpdateTask "after upgrade"

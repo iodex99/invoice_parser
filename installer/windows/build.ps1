@@ -67,7 +67,10 @@ Copy-Item (Join-Path $PSScriptRoot "scripts\*.ps1") (Join-Path $Stage "scripts")
 if (-not $SkipDesktop) {
   Step "Desktop app (Electron)"
   pnpm install --frozen-lockfile; Check "pnpm install"
-  pnpm --filter "./apps/desktop" run package; Check "desktop package"
+  # the release version, as the server reports it, so a running app can tell that the server was updated
+  pnpm --filter "./apps/desktop" exec electron-vite build; Check "desktop build"
+  pnpm --filter "./apps/desktop" exec electron-builder --config electron-builder.yml --win --x64 --publish never "-c.extraMetadata.version=$Version"
+  Check "desktop package"
   $unpacked = Get-ChildItem -Path (Join-Path $Root "apps\desktop\release") -Directory -Filter "win-unpacked" -Recurse | Select-Object -First 1
   if (-not $unpacked) { throw "Desktop build output (win-unpacked) not found" }
   Copy-Item -Recurse $unpacked.FullName (Join-Path $Stage "desktop")
