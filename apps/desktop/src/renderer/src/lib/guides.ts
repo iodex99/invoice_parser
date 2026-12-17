@@ -75,7 +75,7 @@ export const GUIDES: Guide[] = [
     perm: 'upload',
     steps: [
       'In Batches & upload, click Photograph with phone….',
-      'Click Show QR code and scan it with a phone on the office Wi-Fi.',
+      'Click Show QR code. Connect the phone to the Wi-Fi named beside the code, then scan it.',
       'Photograph each page, then tap Send invoice.',
       'Click Done when finished.',
     ],

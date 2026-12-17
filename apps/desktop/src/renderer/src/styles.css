@@ -3748,6 +3748,10 @@ tr.sev-warning > td:first-child {
 .capture-steps li + li {
   margin-top: 4px;
 }
+.capture-wifi {
+  color: var(--ink);
+  overflow-wrap: anywhere;
+}
 .capture-h {
   font-size: 14px;
   margin: 16px 0 8px;

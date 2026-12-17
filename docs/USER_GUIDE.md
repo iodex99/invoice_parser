@@ -188,10 +188,11 @@ chips, or sort each topic A to Z (steps stay in order). Topics with a match open
 1. **Upload.** Open *Batches & upload* and drag invoices onto the dashed box, or click *Choose files…*. Files
    go into the open batch (or a new, dated one). Reading starts at once; the progress bar shows how far it got.
    **Paper invoices without a scanner:** *Photograph with phone…* shows a QR code. Scan it with a phone on the
-   office Wi-Fi, photograph each page (the phone says if a photo is too dark, too far or blurred) and tap *Send
-   invoice*. Photos already on the phone can be chosen several at a time, as the pages of one invoice or as one
-   invoice each. Before the code appears, choose how long it should work; with two-step sign-in on, also enter the
-   current code from your authenticator app. The code works for one phone, until its time runs out, and is closed
+   office Wi-Fi (the steps beside the code name the Wi-Fi the server is on, when it is on Wi-Fi), photograph each
+   page (the phone says if a photo is too dark, too far or blurred) and tap *Send invoice*. Photos already on the
+   phone can be chosen several at a time, as the pages of one invoice or as one invoice each. Before the code
+   appears, choose how long it should work; with two-step sign-in on, also enter the current code from your
+   authenticator app. The code works for one phone, until its time runs out, and is closed
    when you click *Done*. A Firm Admin must turn phone capture on first; see `docs/PHONE_CAPTURE.md`.
    **Finding a batch:** below the upload box, search by batch name, filter by status (*Open*, *Paused*, *Done*,
    *Cancelled*) or when it was made (*Today* in India time, *Last 7 days*, *Last 30 days*), and use the chips for

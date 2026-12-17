@@ -9,7 +9,11 @@ the office network. Nothing goes through the internet, a cloud service or Off Ma
 1. On the desktop, open **Batches & upload** and choose **Photograph with phone…**. A QR code appears. It adds to
    the batch chosen beside it, or to a new batch named "Phone photos DD-MM-YYYY HH:mm".
 2. Connect the phone to the office Wi-Fi and point its camera at the code. The phone opens the capture page; no app
-   is installed.
+   is installed. When the server's capture address is on Wi-Fi, the steps beside the code name that Wi-Fi network,
+   so the phone joins the right one (an office often has a guest Wi-Fi too). The server asks Windows for the name
+   locally (the adapter that holds the capture address, then `netsh wlan show interfaces`, or the network profile
+   name when Windows withholds the Wi-Fi name without location access). It is not stored or logged. A server on a
+   cable, or one where Windows gives no name, shows "Connect the phone to the office Wi-Fi."
 3. Photograph the first page of an invoice. Within a second or two the page says whether the photo is good:
    * **Good:** nothing to do.
    * **Usable:** a warning (a little dark, some glare, the phone moved). It will probably read, with some values

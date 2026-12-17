@@ -9,7 +9,7 @@ from fastapi import APIRouter, status
 from pydantic import Field
 from sqlalchemy import select
 
-from . import audit
+from . import audit, office_network
 from .access import can_see
 from .capture import IST, close_session, ends_at, expire_if_due, pending_pages, start_session, sweep
 from .config import capture_host_problem
@@ -93,6 +93,17 @@ def capture_config(p: CanUpload, state: StateDep) -> dict[str, Any]:
         "code_required": p.user.totp_enabled,
         "max_pages": st.capture_max_pages,
     }
+
+
+@router.get("/capture/network")
+def capture_network(p: CanUpload, state: StateDep) -> dict[str, Any]:
+    """The Wi-Fi name the phone should join: that of the server's capture address, when it is on Wi-Fi.
+
+    Asked separately from the configuration so a slow answer from Windows never holds up the dialog."""
+    host = state.settings.capture_host
+    if not host or capture_host_problem(host):
+        return {"wifi_name": None}
+    return {"wifi_name": office_network.wifi_names.get(host)}
 
 
 @router.post("/capture-sessions", status_code=201)

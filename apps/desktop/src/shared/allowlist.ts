@@ -57,6 +57,7 @@ export const ROUTES: readonly Rule[] = [
   rule('POST', '/api/batches/{id}/(pause|resume|cancel)'),
   // phone capture (the session's address and QR picture are shown, never stored by the client)
   rule('GET', '/api/capture/config'),
+  rule('GET', '/api/capture/network'), // the Wi-Fi name the phone should join
   rule('POST', '/api/capture-sessions'),
   rule('GET', '/api/capture-sessions/{id}'),
   rule('POST', '/api/capture-sessions/{id}/close'),

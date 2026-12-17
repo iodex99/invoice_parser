@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { countdown, endedReason, minutesLabel, phoneStatus, type CaptureSessionView } from './capture';
+import { countdown, endedReason, minutesLabel, phoneStatus, wifiStep, type CaptureSessionView } from './capture';
 
 const base: CaptureSessionView = {
   id: 's1',
@@ -44,5 +44,21 @@ describe('code length', () => {
     expect(minutesLabel(60)).toBe('1 hour');
     expect(minutesLabel(90)).toBe('1 hour 30 minutes');
     expect(minutesLabel(240)).toBe('4 hours');
+  });
+});
+
+describe('which Wi-Fi the phone joins', () => {
+  it('names the Wi-Fi the server is on', () => {
+    const w = wifiStep({ wifi_name: 'Sharma & Co Office' });
+    expect(w.name).toBe('Sharma & Co Office');
+    expect(`${w.before}${w.name}${w.after}`).toBe(
+      'Connect the phone to the Wi-Fi Sharma & Co Office, the network this server is on.',
+    );
+  });
+
+  it('keeps the general wording when the name is not known', () => {
+    for (const n of [null, { wifi_name: null }, { wifi_name: '  ' }]) {
+      expect(wifiStep(n)).toEqual({ before: 'Connect the phone to the office Wi-Fi.', name: null, after: '' });
+    }
   });
 });

@@ -17,6 +17,10 @@ All notable changes. Versions follow semantic versioning. Dates are IST.
   (`app-<version>`), because Windows does not let a running program be replaced: before, an update installed while
   the app was open could not replace the app. Colleagues with the app open are offered *Restart now*. The release
   build stamps its version into the desktop app.
+- **Phone capture names the Wi-Fi to join.** Beside the QR code, the first step names the Wi-Fi network the
+  server's capture address is on (for example "Connect the phone to the Wi-Fi *Sharma & Co Office*"), so the phone
+  is not left on a guest network or mobile data. Windows is asked on the server itself; the name is not stored or
+  logged. When the server is on a cable or Windows gives no name, the general wording stays.
 - **The company list at the top refreshes** when it is opened, when the window is used again, and every minute, so a
   company created by a colleague appears without signing in again.
 - **Template audit:** the supplied TallyPrime templates are inventoried and their field rules documented.

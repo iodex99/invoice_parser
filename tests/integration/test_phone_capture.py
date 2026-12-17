@@ -167,8 +167,32 @@ def test_capture_is_off_unless_configured(tmp_path: Path, license_kit: Any) -> N
     with TestClient(create_app(s)) as c:
         token, company = admin_and_company(c)
         assert c.get("/api/capture/config", headers=auth(token)).json()["enabled"] is False
+        assert c.get("/api/capture/network", headers=auth(token)).json() == {"wifi_name": None}
         r = c.post("/api/capture-sessions", headers=auth(token), json={"company_id": company})
         assert r.status_code == 409 and r.json()["detail"]["code"] == "capture_disabled"
+
+
+def test_the_wifi_name_of_the_capture_address_is_shown(desk: TestClient, monkeypatch: pytest.MonkeyPatch) -> None:
+    from local_api import office_network
+
+    asked: list[str] = []
+
+    def fake(address: str) -> str | None:
+        asked.append(address)
+        return "Sharma & Co Office"
+
+    monkeypatch.setattr(office_network, "lookup", fake)
+    monkeypatch.setattr(office_network, "wifi_names", office_network.WifiNameCache())
+    token, _ = admin_and_company(desk)
+    assert desk.get("/api/capture/network").status_code == 401
+    r = desk.get("/api/capture/network", headers=auth(token))
+    assert r.status_code == 200 and r.json() == {"wifi_name": "Sharma & Co Office"}
+    assert asked == [HOST]
+    desk.get("/api/capture/network", headers=auth(token))
+    assert asked == [HOST]  # cached
+    # not stored anywhere: the audit log never sees it
+    with desk.app_state.sessionmaker() as db:  # type: ignore[attr-defined]
+        assert not [a for a in db.query(AuditLog).all() if "Sharma & Co Office" in json.dumps(a.details or {})]
 
 
 # ------------------------------------------------------------------------------------------ the whole flow

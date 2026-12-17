@@ -14,7 +14,9 @@ import {
   endedReason,
   minutesLabel,
   phoneStatus,
+  wifiStep,
   type CaptureConfig,
+  type CaptureNetwork,
   type CaptureSessionView,
 } from '../lib/capture';
 import { Button, DOC_STATUS_LABEL, ErrorBox, Loading, Modal, Notice, SelectField, TextField } from './ui';
@@ -31,6 +33,7 @@ export function PhoneCaptureDialog({
   onOpenBatch: (batchId: string) => void;
 }): ReactNode {
   const [config, setConfig] = useState<CaptureConfig | null>(null);
+  const [network, setNetwork] = useState<CaptureNetwork | null>(null);
   const [session, setSession] = useState<CaptureSessionView | null>(null);
   const [qr, setQr] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -75,6 +78,14 @@ export function PhoneCaptureDialog({
         if (cancelled) return;
         setConfig(c);
         setMinutes(String(c.default_minutes));
+        // which Wi-Fi the phone should join; asked on its own so a slow answer never holds up the dialog
+        if (c.enabled) {
+          void get<CaptureNetwork>('/api/capture/network')
+            .then((n) => {
+              if (!cancelled) setNetwork(n);
+            })
+            .catch(() => undefined);
+        }
       } catch (e) {
         if (!cancelled) setError(errorMessage(e));
       }
@@ -119,6 +130,7 @@ export function PhoneCaptureDialog({
   };
 
   const status = session ? phoneStatus(session) : null;
+  const wifi = wifiStep(network);
   const received = session?.invoices ?? [];
 
   return (
@@ -208,7 +220,11 @@ export function PhoneCaptureDialog({
           <div className="capture-side">
             {status ? <div className={`capture-status capture-status-${status.tone}`}>{status.text}</div> : null}
             <ol className="capture-steps">
-              <li>Connect the phone to the office Wi-Fi.</li>
+              <li>
+                {wifi.before}
+                {wifi.name ? <strong className="capture-wifi">{wifi.name}</strong> : null}
+                {wifi.after}
+              </li>
               <li>Point the phone camera at the code and open the link.</li>
               <li>Photograph each page of an invoice, then tap <strong>Send invoice</strong>. Repeat for the next.</li>
             </ol>

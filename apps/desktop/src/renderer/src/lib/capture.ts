@@ -14,6 +14,18 @@ export interface CaptureConfig {
   code_required: boolean;
 }
 
+/** The Wi-Fi the phone should join: the one the server's phone capture address is on, when Windows says. */
+export interface CaptureNetwork {
+  wifi_name: string | null;
+}
+
+/** The first step on the phone, split so the Wi-Fi name can be shown in bold. */
+export function wifiStep(n: CaptureNetwork | null): { before: string; name: string | null; after: string } {
+  const name = n?.wifi_name?.trim() || null;
+  if (!name) return { before: 'Connect the phone to the office Wi-Fi.', name: null, after: '' };
+  return { before: 'Connect the phone to the Wi-Fi ', name, after: ', the network this server is on.' };
+}
+
 /** "15 minutes", "1 hour", "1 hour 30 minutes". */
 export function minutesLabel(m: number): string {
   const h = Math.floor(m / 60);
