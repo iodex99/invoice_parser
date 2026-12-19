@@ -1,6 +1,9 @@
 # Release checklist (Off Manual)
 
-A tag `vX.Y.Z` builds the installer and creates a **draft** GitHub release. A person publishes it only after every
+A tag `vX.Y.Z` builds the installer and creates a **draft** GitHub release with `InvoiceParser-X.Y.Z.zip`, the file
+sent to firms (setup, *READ ME FIRST*, checksum, notices). The draft's notes list what still stops it from being sent.
+Every change to the app ends with such a build. Raise the version in `services/*/pyproject.toml` and `__init__.py`
+(licensing, local-api) and `apps/desktop/package.json` first. A person publishes it only after every
 box below is checked.
 
 ## One-time prerequisites (owner decisions / credentials)

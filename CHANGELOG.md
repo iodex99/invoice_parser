@@ -4,6 +4,8 @@ All notable changes. Versions follow semantic versioning. Dates are IST.
 
 ## [Unreleased]
 
+## [0.3.0] - 2026-12-19
+
 ### Added
 - **A company is set up from two TallyPrime files: masters and transactions** (JSON, read together or one after the
   other). The transactions show how the client books: the sales and purchase ledgers in use, the ledger each

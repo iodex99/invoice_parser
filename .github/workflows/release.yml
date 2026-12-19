@@ -23,16 +23,41 @@ jobs:
     permissions:
       contents: write # create the draft release only
     steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: invoice-parser-windows-${{ github.ref_name }}
           path: dist
+      - name: Make the zip that is sent to firms
+        env:
+          TAG: ${{ github.ref_name }}
+        run: |
+          mkdir zip
+          cp dist/build/InvoiceParser-Server-Setup-*.exe dist/build/SHA256SUMS.txt dist/THIRD_PARTY_NOTICES.md zip/
+          cp "installer/windows/READ ME FIRST.txt" zip/
+          (cd zip && zip -q -r "../InvoiceParser-${TAG#v}.zip" .)
+      - name: List what still stops this build from going to a firm
+        env:
+          SIGNED: ${{ secrets.SIGN_PFX_BASE64 != '' }}
+          SERVER: ${{ secrets.LICENSE_SERVER_URL != '' }}
+        run: |
+          {
+            echo "Draft. Send firms the zip, after docs/RELEASE_CHECKLIST.md is complete."
+            echo "Tally import of the generated files is verified manually, not by CI."
+            [ "$(jq '[.keys[] | select(.test != true)] | length' services/licensing/src/license_agent/keyring.json)" -gt 0 ] \
+              || echo "- NOT READY: no production licence key is built in, so this build accepts no licence and stays read-only."
+            [ "$SERVER" = true ] || echo "- NOT READY: no licence server address is built in."
+            if grep -q PLACEHOLDER installer/windows/EULA.txt; then echo "- NOT READY: the licence agreement is still a placeholder."; fi
+            [ "$SIGNED" = true ] || echo "- Unsigned: Windows shows a warning when the setup is opened."
+          } > notes.md
+          cat notes.md >> "$GITHUB_STEP_SUMMARY"
       - name: Create a DRAFT release (published by a person after the release checklist)
         env:
           GH_TOKEN: ${{ github.token }}
           TAG: ${{ github.ref_name }}
         run: |
           gh release create "$TAG" --repo "$GITHUB_REPOSITORY" --draft --verify-tag \
-            --title "Invoice Parser $TAG" \
-            --notes "Draft. Complete docs/RELEASE_CHECKLIST.md before publishing. Tally import of the generated files is verified manually, not by CI." \
-            dist/build/* dist/THIRD_PARTY_NOTICES.md
+            --title "Invoice Parser $TAG" --notes-file notes.md \
+            InvoiceParser-*.zip dist/build/* dist/THIRD_PARTY_NOTICES.md

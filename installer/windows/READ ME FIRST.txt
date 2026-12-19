@@ -1,0 +1,26 @@
+INVOICE PARSER BY OFF MANUAL
+
+Run the setup file on the firm's server, signed in as a Windows administrator.
+Extract this zip first; do not run the setup from inside it.
+
+
+FIRST INSTALL
+
+1. Open InvoiceParser-Server-Setup-<version>.exe.
+2. Keep the folder and the licence server address shown.
+   Enter the licence key Off Manual sent you (XXXX-XXXX-XXXX-XXXX).
+3. Click Install. It takes a few minutes.
+4. Invoice Parser opens. Create the first Firm Admin with a strong password.
+
+
+UPDATE
+
+1. Ask everyone to finish the invoice they are on.
+2. Open the new setup file on the same server. It does not ask for the folder or the key again.
+   It makes a backup first. Invoices, companies, users and settings are kept.
+3. Open Invoice Parser again and sign in.
+
+
+IF SOMETHING GOES WRONG
+
+Send Off Manual a photo of the message. Do not uninstall: your data is safe where it is.
