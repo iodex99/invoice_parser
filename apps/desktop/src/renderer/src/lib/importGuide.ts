@@ -8,11 +8,13 @@ import type { ExportRecord } from '@invoice-parser/shared-types';
 import { masterLabel, orderedKinds } from './exportReadiness';
 
 export interface ImportStep {
-  key: 'file' | 'company' | 'masters' | 'import' | 'check';
+  key: 'file' | 'company' | 'byhand' | 'masters' | 'import' | 'check';
   title: string;
   detail: string;
   /** Names to create, grouped by kind (as the server keys it), in the order Tally needs them. */
   groups?: { kind: string; label: string; names: string[] }[];
+  /** A workbook with the missing masters comes with the export: import it first. */
+  mastersFile?: boolean;
 }
 
 const n = (count: number, one: string, many = `${one}s`): string => `${count} ${count === 1 ? one : many}`;
@@ -23,15 +25,21 @@ export function expectedVouchers(e: ExportRecord): number {
 }
 
 export function missingGroups(e: ExportRecord): { kind: string; label: string; names: string[] }[] {
-  const missing = e.summary.masters_missing ?? {};
+  return grouped(e.summary.masters_missing ?? {});
+}
+
+function grouped(missing: Record<string, string[]>): { kind: string; label: string; names: string[] }[] {
   return orderedKinds(missing)
     .filter((k) => missing[k]?.length)
     .map((k) => ({ kind: k, label: masterLabel(k), names: missing[k] ?? [] }));
 }
 
+const count = (groups: { names: string[] }[]): number => groups.reduce((t, g) => t + g.names.length, 0);
+
 /** The missing masters as plain text, to paste into a note or a message to the client. */
 export function missingMastersText(e: ExportRecord): string {
-  return missingGroups(e)
+  const file = e.summary.masters_file;
+  return (file?.sha256 ? grouped(file.by_hand) : missingGroups(e))
     .map((g) => `${g.label}:\n${g.names.map((x) => `  ${x}`).join('\n')}`)
     .join('\n\n');
 }
@@ -41,7 +49,8 @@ export function importSteps(e: ExportRecord, companyName: string): ImportStep[] 
   const vouchers = expectedVouchers(e);
   const total = Object.values(s.masters ?? {}).reduce((t, names) => t + names.length, 0);
   const groups = missingGroups(e);
-  const missing = groups.reduce((t, g) => t + g.names.length, 0);
+  const missing = count(groups);
+  const file = s.masters_file?.sha256 ? s.masters_file : null;
   const excel = e.file_kind === 'xlsx';
   const steps: ImportStep[] = [
     {
@@ -55,7 +64,26 @@ export function importSteps(e: ExportRecord, companyName: string): ImportStep[] 
       detail: 'The client company these invoices belong to. Vouchers go into the company that is open.',
     },
   ];
-  if (missing) {
+  if (missing && file) {
+    const created = count(grouped(file.created));
+    const byHand = grouped(file.by_hand);
+    if (byHand.length) {
+      steps.push({
+        key: 'byhand',
+        title: `Create ${n(count(byHand), 'master')} by hand`,
+        detail: 'The invoices do not say enough to create these. Gateway of Tally → Create, with exactly these names.',
+        groups: byHand,
+      });
+    }
+    steps.push({
+      key: 'masters',
+      title: `Import the masters file (${n(created, 'new master')})`,
+      detail:
+        'These names are not in Tally yet. In TallyPrime press Alt+O → Masters, choose the masters file, File Format Excel, Mapping Template Default Template, Type of Master All Masters. Look through what it creates: groups and tax details come from the invoices.',
+      groups: grouped(file.created),
+      mastersFile: true,
+    });
+  } else if (missing) {
     steps.push({
       key: 'masters',
       title: `Create the ${n(missing, 'missing master')} first`,
@@ -68,14 +96,14 @@ export function importSteps(e: ExportRecord, companyName: string): ImportStep[] 
       key: 'masters',
       title: `Make sure the ${n(total, 'master')} the file uses exist`,
       detail:
-        'They were not checked, because the company has no Tally masters file. Details lists them. Add the client’s Tally file to the company (Companies, then the pencil) to have them checked next time.',
+        'They were not checked, because the company has no Tally files. Details lists them. Add the client’s Tally files to the company (Companies, then the pencil) to have them checked next time.',
     });
   }
   steps.push({
     key: 'import',
-    title: 'Import the file',
+    title: missing && file ? 'Then import the vouchers file' : 'Import the file',
     detail: excel
-      ? 'Gateway of Tally → Import → Transactions. Choose this Excel file, with the mapping template Default.'
+      ? 'Press Alt+O → Transactions. Choose the Excel file, File Format Excel, Mapping Template Default Template.'
       : `Gateway of Tally → Import → Transactions, once for each workbook in the package (${s.workbooks.map((w) => w.name).join(', ')}).`,
   });
   steps.push({

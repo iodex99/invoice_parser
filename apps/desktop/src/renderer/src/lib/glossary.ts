@@ -134,8 +134,12 @@ const TERMS: [string, string][] = [
     'Ledgers, stock items and units that must already exist in Tally before vouchers referring to them can be imported. Every export lists the ones it needs.',
   ],
   [
-    'Tally masters',
-    'The client’s ledgers, parties, stock items and units, exported from TallyPrime as JSON (All Masters, or the Accounting, Inventory, Statutory and Payroll parts together). Read in the company form to fill its details and to check exports. A ledger created in Tally later is added there by name (Tally file step), without a new file.',
+    'Tally files',
+    'Two JSON files exported from the client’s TallyPrime and read in the company form. Masters: its ledgers, parties, stock items and units. Transactions: its vouchers, which show how it books and which bills are in Tally already. A ledger created in Tally later can be added by name in the same step.',
+  ],
+  [
+    'Masters file',
+    'Comes with an export when its bills use names Tally does not have. It creates those ledgers, units, godowns and stock items. Import it before the vouchers.',
   ],
   [
     'Learned rule',
@@ -176,7 +180,7 @@ const TROUBLE: [string, string][] = [
   ],
   [
     'Tally refuses the import',
-    'create the masters listed under the export’s Details first, then import again. Details also lists anything left out.',
+    'import the export’s masters file first and create anything else listed under Details, then import again. Details also lists anything left out.',
   ],
   [
     '“Service not reachable”',

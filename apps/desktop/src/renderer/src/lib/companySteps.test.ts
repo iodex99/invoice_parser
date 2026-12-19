@@ -5,6 +5,8 @@ const draft = (over: Partial<CompanyDraftView> = {}): CompanyDraftView => ({
   name: 'Maharashtra Demo Traders',
   gstins: ['27AAKFM4521Q1ZR'],
   tallyRead: false,
+  transactionsRead: false,
+  openQuestions: 0,
   mapping: {},
   ...over,
 });
@@ -26,7 +28,7 @@ describe('gstinProblem', () => {
 });
 
 describe('companySteps', () => {
-  it('starts with the company, then the Tally file, then ledger names', () => {
+  it('starts with the company, then the Tally files, then ledger names', () => {
     expect(companySteps(draft()).map((s) => s.key)).toEqual(['details', 'tally', 'ledgers']);
   });
   it('asks for the name first and flags a bad or missing GSTIN', () => {
@@ -35,9 +37,12 @@ describe('companySteps', () => {
     expect(byKey(draft({ gstins: [] })).details).toMatchObject({ state: 'check', summary: 'No GSTIN yet' });
     expect(byKey(draft()).details).toMatchObject({ state: 'done', summary: '27AAKFM4521Q1ZR' });
   });
-  it('keeps the Tally file optional', () => {
+  it('keeps the Tally files optional, says what was read and counts open questions', () => {
     expect(byKey(draft()).tally).toMatchObject({ state: 'optional', summary: 'Optional' });
-    expect(byKey(draft({ tallyRead: true })).tally).toMatchObject({ state: 'done', summary: 'Read' });
+    expect(byKey(draft({ tallyRead: true })).tally).toMatchObject({ state: 'done', summary: 'Masters only' });
+    const both = draft({ tallyRead: true, transactionsRead: true });
+    expect(byKey(both).tally).toMatchObject({ state: 'done', summary: 'Masters and transactions' });
+    expect(byKey({ ...both, openQuestions: 2 }).tally).toMatchObject({ state: 'check', summary: '2 questions to answer' });
   });
   it('never blocks on ledger names: empty ones use the standard names', () => {
     expect(byKey(draft()).ledgers).toMatchObject({ state: 'done', summary: 'Standard names' });

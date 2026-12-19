@@ -140,7 +140,7 @@ def test_goods_and_a_service_on_one_bill() -> None:
 def test_reverse_charge_bill_is_marked_and_written(tmp_path: Path) -> None:
     inv = bill(
         [("Freight Bhiwandi to Andheri", "996511", "12000", "5")],
-        supplier="Shree Krishna Roadlines",
+        supplier="Sample Roadways",
         supplier_gstin=None,
         reverse_charge=True,
     )
@@ -151,7 +151,7 @@ def test_reverse_charge_bill_is_marked_and_written(tmp_path: Path) -> None:
     v = r.voucher
     assert v is not None and v.reverse_charge
     assert sides(v) == {
-        "Shree Krishna Roadlines": ("Cr", Decimal("12000.00")),
+        "Sample Roadways": ("Cr", Decimal("12000.00")),
         "Freight Inward": ("Dr", Decimal("12000.00")),
     }
     out = tmp_path / "rcm.xlsx"
@@ -167,7 +167,7 @@ def test_an_export_sale_uses_the_export_ledger() -> None:
         [("Smartphone 6.5 inch", "8517", "250000", "0")],
         supplier="Alpha Traders Pvt Ltd",
         supplier_gstin=OURS,
-        buyer="Gulf Gadgets Trading LLC",
+        buyer="Overseas Sample Buyer LLC",
         buyer_gstin=None,
         country="United Arab Emirates",
     )
@@ -176,6 +176,6 @@ def test_an_export_sale_uses_the_export_ledger() -> None:
     assert r.ok, r.issues
     assert r.voucher is not None and sides(r.voucher)["Export Sales - Under LUT"] == ("Cr", Decimal("250000.00"))
     # a party ledger kept in dollars cannot be written: the template has no currency columns
-    m = mapping(foreign_currency_ledgers={"Gulf Gadgets Trading LLC": "$"})
+    m = mapping(foreign_currency_ledgers={"Overseas Sample Buyer LLC": "$"})
     r = build_voucher(inv, classify(inv, US), m)
     assert r.voucher is None and [i.code for i in r.issues] == ["foreign_currency_party"]

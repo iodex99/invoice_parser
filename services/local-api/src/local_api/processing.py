@@ -32,6 +32,7 @@ from tally_templates.vouchers import LedgerMapping
 from .config import Settings
 from .db import Batch, Company, Document, Job, utcnow
 from .security import SecretBox
+from .tally_files import IN_TALLY, find_bill, in_tally_issue
 
 log = logging.getLogger(__name__)
 
@@ -245,6 +246,10 @@ def evaluate_document(db: DbSession, doc: Document, inv: ExtractedInvoice, compa
     """Classify, score and duplicate-check one extracted invoice and set the document's status."""
     check_tally_rates(inv, company)
     cls = effective_classification(inv, company, (doc.classification or {}).get("override_category"))
+    inv.issues = [i for i in inv.issues if i.code != IN_TALLY]  # looked up afresh each time, like the rates
+    booked = find_bill(db, company, inv, cls, LedgerMapping.model_validate(company.ledger_mapping or {}))
+    if booked:
+        inv.issues.append(in_tally_issue(booked))
     override = (doc.classification or {}).get("override_category") if cls.perspective else None
     doc.classification = classification_dict(cls, override)
     sc = score_document(inv)
@@ -276,10 +281,28 @@ def evaluate_document(db: DbSession, doc: Document, inv: ExtractedInvoice, compa
         doc.status, doc.status_reason = "blocked", "; ".join(reasons[:3])
     elif dups:
         doc.status, doc.status_reason = "needs_review", f"Possible duplicate: {dups[0].detail}"
+    elif booked:
+        doc.status, doc.status_reason = "needs_review", in_tally_issue(booked).message
     elif sc.route == Route.AUTO_READY and not cls.needs_review:
         doc.status, doc.status_reason = "auto_ready", None
     else:
         doc.status, doc.status_reason = "needs_review", "; ".join(reasons[:3]) or (cls.reason or None)
+
+
+def recheck_open_documents(db: DbSession, company: Company) -> int:
+    """Look up the documents still waiting for a decision among bills just read from Tally. Returns how many are there."""
+    mapping = LedgerMapping.model_validate(company.ledger_mapping or {})
+    q = select(Document).where(Document.company_id == company.id, Document.status.in_(("needs_review", "auto_ready")))
+    found = 0
+    for doc in db.execute(q).scalars():
+        if not doc.extraction:
+            continue
+        inv = load_invoice(doc)
+        cls = effective_classification(inv, company, (doc.classification or {}).get("override_category"))
+        if find_bill(db, company, inv, cls, mapping):
+            evaluate_document(db, doc, inv, company)
+            found += 1
+    return found
 
 
 def process_job(db: DbSession, job: Job, settings: Settings, engine: Any = None, box: SecretBox | None = None) -> None:

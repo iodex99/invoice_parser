@@ -45,14 +45,16 @@ export function readiness(s: ExportSummary): ReadinessCheck[] {
           key: 'masters',
           label: 'Masters in Tally',
           state: 'info',
-          detail: `Not checked. Make sure the ${plural(total, 'master')} the file uses exist in Tally, or add the client's Tally file to the company (Companies, then the pencil) to have them checked.`,
+          detail: `Not checked. Make sure the ${plural(total, 'master')} the file uses exist in Tally, or add the client's Tally files to the company (Companies, then the pencil) to have them checked.`,
         }
       : missing
         ? {
             key: 'masters',
             label: 'Masters in Tally',
             state: 'act',
-            detail: `${plural(missing, 'master')} of ${total} not in Tally. Create them in the client's company first, or correct the company's ledger settings and export again.`,
+            detail: s.masters_file?.sha256
+              ? `${plural(missing, 'master')} of ${total} not in Tally. Import the masters file that comes with this export first.`
+              : `${plural(missing, 'master')} of ${total} not in Tally. Create them in the client's company first, or correct the company's ledger settings and export again.`,
           }
         : { key: 'masters', label: 'Masters in Tally', state: 'ok', detail: `All ${total} are in the client's Tally.` };
   const excluded: ReadinessCheck = s.excluded.length

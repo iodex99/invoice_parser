@@ -25,6 +25,7 @@ from . import audit
 from .capture import close_session
 from .config import Settings
 from .db import Batch, CaptureSession, Company, Document, Export, Job, LearningRule, User, utcnow
+from .tally_files import delete_bills
 
 log = logging.getLogger(__name__)
 
@@ -94,9 +95,15 @@ def delete_document(
     return removed
 
 
+def masters_path(export: Path) -> Path:
+    """Where the masters to import before an export's vouchers are kept: beside it."""
+    return export.with_name(f"{export.stem}_masters.xlsx")
+
+
 def delete_export(db: DbSession, settings: Settings, e: Export, *, user: User | None, reason: str, action: str) -> bool:
     """Delete an export package (the server's copy). Documents in it stay exported. The caller commits."""
     removed = _unlink_inside(Path(e.path), settings.exports_dir)
+    _unlink_inside(masters_path(Path(e.path)), settings.exports_dir)
     export_id = e.id
     db.delete(e)
     db.flush()
@@ -171,6 +178,7 @@ def delete_company(db: DbSession, settings: Settings, c: Company, *, user: User 
     for r in rules:
         db.delete(r)
     removed["learned_corrections"] = len(rules)
+    removed["tally_bills"] = delete_bills(db, company_id)
     db.delete(c)  # who works on it goes with it (ON DELETE CASCADE)
     db.flush()
     audit.record(

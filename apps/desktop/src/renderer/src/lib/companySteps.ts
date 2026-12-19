@@ -23,6 +23,9 @@ export interface CompanyDraftView {
   gstins: string[];
   /** Masters were read now, or before (saved with the company). */
   tallyRead: boolean;
+  transactionsRead: boolean;
+  /** Questions the Tally files leave open that nobody answered yet. */
+  openQuestions: number;
   mapping: Record<string, unknown>;
 }
 
@@ -74,8 +77,8 @@ export function optionsSummary(m: Record<string, unknown>): string {
 }
 
 /**
- * The three steps: the company itself first (only its name is required), then the client's Tally file (optional;
- * it fills the ledger names), then the ledger names (empty ones use the standard names, so nothing there blocks).
+ * The three steps: the company itself first (only its name is required), then the client's Tally files (optional;
+ * they fill the ledger names), then the ledger names (empty ones use the standard names, so nothing there blocks).
  */
 export function companySteps(d: CompanyDraftView): StepInfo[] {
   const bad = d.gstins.filter((g) => gstinProblem(g)).length;
@@ -97,9 +100,15 @@ export function companySteps(d: CompanyDraftView): StepInfo[] {
     },
     {
       key: 'tally',
-      label: 'Tally file',
-      state: d.tallyRead ? 'done' : 'optional',
-      summary: d.tallyRead ? 'Read' : 'Optional',
+      label: 'Tally files',
+      state: !d.tallyRead ? 'optional' : d.openQuestions ? 'check' : 'done',
+      summary: !d.tallyRead
+        ? 'Optional'
+        : d.openQuestions
+          ? `${d.openQuestions} question${d.openQuestions === 1 ? '' : 's'} to answer`
+          : d.transactionsRead
+            ? 'Masters and transactions'
+            : 'Masters only',
     },
     {
       key: 'ledgers',
@@ -111,7 +120,7 @@ export function companySteps(d: CompanyDraftView): StepInfo[] {
 }
 
 /**
- * Progress for the bar: steps seen (or open now) with nothing left to do. Skipping the optional Tally file counts
+ * Progress for the bar: steps seen (or open now) with nothing left to do. Skipping the optional Tally files counts
  * once the user has moved past it.
  */
 export function progressOf(steps: StepInfo[], seen: ReadonlySet<StepKey>): { done: number; total: number } {

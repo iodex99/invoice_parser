@@ -49,9 +49,10 @@ describe('glossary', () => {
       'Evidence',
       'Learned rule',
       'Masters',
+      'Masters file',
       'Place of supply',
       'Read-only mode',
-      'Tally masters',
+      'Tally files',
       'Voucher type',
     ]);
     expect(labels({ topic: 'doc', sort: 'az' })[0]).toBe('Approved');

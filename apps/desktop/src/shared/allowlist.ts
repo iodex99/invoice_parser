@@ -69,6 +69,9 @@ export const ROUTES: readonly Rule[] = [
   rule('GET', '/api/documents/{id}'),
   rule('PATCH', '/api/documents/{id}'),
   rule('DELETE', '/api/documents/{id}'),
+  // how the bill will be entered in Tally, and the reviewer's choices about it
+  rule('GET', '/api/documents/{id}/booking'),
+  rule('PATCH', '/api/documents/{id}/booking'),
   rule('POST', '/api/documents/{id}/lock'),
   rule('DELETE', '/api/documents/{id}/lock'),
   rule('POST', '/api/documents/{id}/(approve|reject|exclude|mark-duplicate|reopen|retry)'),

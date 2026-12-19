@@ -103,8 +103,8 @@ def demo_company() -> list[dict[str, Any]]:
         duty("SGST", "SGST/UTGST"),
         duty("IGST", "IGST"),
         ledger("Round Off", "Indirect Expenses"),
-        party("Shree Ganesh Mobiles - Pune", "Debtors - Mumbai", PARTY_A, mailing="Shree Ganesh Mobiles"),
-        party("Northstar Computers - Delhi", "Sundry Creditors", PARTY_B, in_reg_details=True),
+        party("Demo Retail Stores - Pune", "Debtors - Mumbai", PARTY_A, mailing="Demo Retail Stores"),
+        party("Sample Supplies - Delhi", "Sundry Creditors", PARTY_B, in_reg_details=True),
         party("Reddy Tech (customer)", "Sundry Debtors", SHARED),
         party("Reddy Tech (supplier)", "Sundry Creditors", SHARED),
         party("Bad GSTIN Traders", "Sundry Creditors", "27AAAAA0000A1Z0"),
@@ -146,9 +146,9 @@ def test_parties_are_linked_by_gstin_only_when_unambiguous() -> None:
     s = suggest(read_masters(export(demo_company())))
     links = s.ledger_mapping["party_ledger_by_gstin"]
     # a sub-group of Sundry Debtors counts; a GSTIN only in the registration details counts
-    assert links == {PARTY_A: "Shree Ganesh Mobiles - Pune", PARTY_B: "Northstar Computers - Delhi"}
+    assert links == {PARTY_A: "Demo Retail Stores - Pune", PARTY_B: "Sample Supplies - Delhi"}
     assert SHARED not in links and any("more than one ledger" in n for n in s.notes)
-    assert s.ledger_mapping["party_ledger_by_name"] == {"Shree Ganesh Mobiles": "Shree Ganesh Mobiles - Pune"}
+    assert s.ledger_mapping["party_ledger_by_name"] == {"Demo Retail Stores": "Demo Retail Stores - Pune"}
     assert s.counts["parties_linked"] == 2
 
 
@@ -205,8 +205,16 @@ def test_ambiguity_is_left_to_the_reviewer() -> None:
     s = suggest(read_masters(export(msgs)))
     assert "sales_ledger" not in s.ledger_mapping and "round_off_ledger" not in s.ledger_mapping
     assert "voucher_type_names" not in s.ledger_mapping
-    text = " ".join(s.notes)
-    assert "Several local sales ledgers" in text and "round-off" in text and "Sales voucher types" in text
+    # what the file cannot decide is asked, with nothing chosen beforehand
+    asked = {q.id: q for q in s.questions}
+    vt = asked["voucher_type:sales"]
+    assert vt.default is None and [o.label for o in vt.options] == ["Tax Invoice A", "Tax Invoice B"]
+    assert vt.options[1].apply == {"voucher_type_names": {"sales": "Tax Invoice B"}}
+    assert asked["ledger:round_off"].default is None
+    led = asked["ledger:sales"]
+    assert led.default is None and [o.label for o in led.options] == ["Sales - Retail", "Sales - Wholesale"]
+    for o in led.options:  # each answer is a valid ledger setting as it stands
+        LedgerMapping.model_validate(o.apply)
 
 
 def test_names_with_braces_never_become_templates() -> None:
@@ -546,7 +554,9 @@ def test_godowns_and_automatic_numbering_are_read() -> None:
     s = suggest(m)
     assert "godown" not in s.ledger_mapping  # the default: Tally's primary godown
     assert LedgerMapping.model_validate(s.ledger_mapping).godown == "Main Location"
-    assert any("3 godowns" in n and "“Main Location”" in n for n in s.notes)
+    (q,) = [q for q in s.questions if q.id == "godown"]
+    assert [o.label for o in q.options] == ["Main Location", "Andheri Showroom", "Bhiwandi Warehouse"]
+    assert q.default == 0
     assert any("“Sales”" in n and "automatically" in n for n in s.notes)
     assert not any("“Purchase”" in n and "automatically" in n for n in s.notes)
     assert master_names(m)["Godown"] == ["Andheri Showroom", "Bhiwandi Warehouse", "Main Location"]
@@ -559,7 +569,8 @@ def test_a_renamed_primary_godown_is_followed() -> None:
     shop = suggest(read_masters(export([*demo_company(), godown("Shop")])))
     assert shop.ledger_mapping["godown"] == "Shop"  # the only godown, renamed
     two = suggest(read_masters(export([*demo_company(), godown("Shop"), godown("Store")])))
-    assert "godown" not in two.ledger_mapping and any("choose the godown for stock lines" in n for n in two.notes)
+    (q,) = [q for q in two.questions if q.id == "godown"]
+    assert "godown" not in two.ledger_mapping and q.default is None
 
 
 def test_batch_wise_items_are_named() -> None:
@@ -576,3 +587,9 @@ def test_godowns_are_checked_only_for_companies_read_with_them() -> None:
     required = {"Godown": ["Main Location"], "Unit": ["Nos"]}
     assert missing_masters(required, {"Unit": ["Nos"]}) == {}  # masters read before godowns were kept
     assert missing_masters(required, {"Unit": ["Nos"], "Godown": ["Shop"]}) == {"Godown": ["Main Location"]}
+
+
+def test_a_company_with_stock_items_is_taken_to_use_them_until_its_bills_say_otherwise() -> None:
+    s = suggest(read_masters(export(demo_company())))
+    (q,) = [q for q in s.questions if q.id == "stock"]
+    assert q.default == 0 and q.options[0].apply == {"use_inventory": True}

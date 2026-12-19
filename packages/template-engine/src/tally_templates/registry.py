@@ -103,6 +103,14 @@ def template_spec(template_id: str) -> TemplateSpec:
     )
 
 
+def raw_header(spec: TemplateSpec, name: str) -> str:
+    """A Read Me field exactly as the template spells it. Some end in a no-break space, and Tally's own samples keep
+    it in the column header."""
+    wb = next(t for t in catalog()["workbooks"] if t["file"] == spec.file)
+    readme = next(s for s in wb["sheets"] if s["name"] == spec.readme_sheet)
+    return next(str(f["raw_name"]) for f in readme["fields"] if f["name"] == name)
+
+
 def verify_template_file(spec: TemplateSpec, base: Path | None = None) -> Path:
     """Return the template path after checking it is byte-identical to the audited version."""
     path = spec.path(base)

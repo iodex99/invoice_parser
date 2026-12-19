@@ -421,6 +421,7 @@ export function ExportsScreen(): ReactNode {
   useEffect(() => setFilter(DEFAULT_EXPORT_FILTER), [companyId]);
   const waiting = approved.data?.total ?? 0;
   const latest = list.data?.[0] ?? null;
+  const latestMasters = !!latest?.summary.masters_file?.sha256;
   const stage = exportStage(waiting, latest, downloaded);
   const companyName = company?.name ?? 'the client’s company';
 
@@ -466,6 +467,21 @@ export function ExportsScreen(): ReactNode {
         setDownloaded(downloadedExports());
         setGuide({ e, path: r.path });
       }
+    } catch (err) {
+      setError(errorMessage(err));
+    } finally {
+      setBusy(null);
+    }
+  };
+
+  const downloadMasters = async (e: ExportRecord): Promise<void> => {
+    const sha = e.summary.masters_file?.sha256;
+    if (!sha) return;
+    setBusy(`ms:${e.id}`);
+    setError(null);
+    try {
+      const r = unwrap(await window.ip.saveExport(e.id, sha, 'masters'));
+      if (!r.cancelled) notify('Masters file saved. Import it into Tally before the vouchers.', 'success');
     } catch (err) {
       setError(errorMessage(err));
     } finally {
@@ -562,13 +578,25 @@ export function ExportsScreen(): ReactNode {
             <>
               <p className="small">
                 Latest file: {formatDateTime(latest.created_at)}, {formatCount(latest.exported)} invoice(s).
+                {latestMasters ? ' Two files: the names Tally does not have yet, and the vouchers.' : ''}
                 {downloaded.has(latest.id) ? ' Downloaded on this computer.' : ''}
               </p>
               {can('export') ? (
-                <Button variant={stage === 'download' ? 'primary' : 'secondary'} busy={busy === `dl:${latest.id}`}
-                  onClick={() => void download(latest)}>
-                  <Icon name="download" size={15} /> {latest.file_kind === 'xlsx' ? 'Download Excel…' : 'Download…'}
-                </Button>
+                <div className="row gap wrap">
+                  {latestMasters ? (
+                    <Button busy={busy === `ms:${latest.id}`} onClick={() => void downloadMasters(latest)}>
+                      <Icon name="download" size={15} /> New masters…
+                    </Button>
+                  ) : null}
+                  <Button
+                    variant={stage === 'download' ? 'primary' : 'secondary'}
+                    busy={busy === `dl:${latest.id}`}
+                    onClick={() => void download(latest)}
+                  >
+                    <Icon name="download" size={15} />{' '}
+                    {latestMasters ? 'Vouchers…' : latest.file_kind === 'xlsx' ? 'Download Excel…' : 'Download…'}
+                  </Button>
+                </div>
               ) : null}
             </>
           ) : (
@@ -581,8 +609,8 @@ export function ExportsScreen(): ReactNode {
             <strong>{STAGES[2]!.title}</strong>
           </div>
           <p className="small">
-            Open the client’s company, create any missing masters, then Import → Transactions. Check that Tally’s count
-            matches: <strong>the import is not checked automatically</strong>.
+            Open the client’s company and press Alt+O: {latestMasters ? 'Masters first, then Transactions' : 'Transactions'}.
+            Check that Tally’s count matches: <strong>the import is not checked automatically</strong>.
           </p>
           {latest ? (
             <Button variant={stage === 'import' ? 'primary' : 'secondary'} onClick={() => setGuide({ e: latest })}>

@@ -28,7 +28,7 @@
 
 ## How to verify end-to-end (for Off Manual QA or a pilot firm)
 
-1. Create a test company in TallyPrime with GST enabled and the ledgers listed in the export preview (`Missing masters` panel).
+1. Create a test company in TallyPrime with GST enabled and import the export's masters file (*New masters…*) into it, or create the ledgers it lists.
 2. Generate an export from the synthetic corpus (`tests/synthetic-invoices/`) for that company.
 3. In TallyPrime: *Import* → *Transactions* → *Vouchers*, choose the generated `.xlsx`, set "Behaviour of Import when exceptions exist" to *Record Exceptions and Import*.
 4. Compare the Day Book and GST reports with `golden-results/`.

@@ -432,7 +432,7 @@ export function LedgerMappingEditor({
                   <span className="hint block">
                     {countOf(m.tds_natures)
                       ? `Set up in the client’s Tally (${countOf(m.tds_natures)} nature(s) of payment). Leave off if TDS is booked at payment.`
-                      : 'Needs the TDS set-up from the Tally file (step 2).'}
+                      : 'Needs the TDS set-up from the Tally files (step 2).'}
                   </span>
                 </span>
               </label>

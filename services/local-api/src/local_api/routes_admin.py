@@ -7,7 +7,7 @@ from pathlib import Path
 from typing import Annotated, Any, Literal
 from zoneinfo import ZoneInfo
 
-from fastapi import APIRouter, File, Query, UploadFile, status
+from fastapi import APIRouter, File, Form, Query, UploadFile, status
 from fastapi.responses import Response
 from invoice_engine import gstin as gstin_mod
 from invoice_engine.classify import VoucherCategory
@@ -16,15 +16,7 @@ from sqlalchemy import String, cast, func, or_, select, update
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session as DbSession
 from sqlalchemy.orm.exc import StaleDataError
-from tally_templates.masters import (
-    MAX_EXPORT_BYTES,
-    MAX_FILES,
-    TallyMastersError,
-    gst_rates,
-    master_names,
-    read_masters,
-    suggest,
-)
+from tally_templates.masters import MAX_FILES, TallyMastersError
 from tally_templates.vouchers import LedgerMapping
 
 from . import audit
@@ -67,9 +59,11 @@ from .deps import (
     api_error,
     aware,
 )
+from .processing import recheck_open_documents
 from .retention import DeletionError, delete_company
 from .routes_auth import USERNAME_PATTERN, Strict, _check_password, user_out
 from .security import Perm, Role, hash_password
+from .tally_files import attach, read_company_files, store_bills
 from .user_import import MAX_BYTES as MAX_IMPORT_BYTES
 from .user_import import MAX_ROWS as MAX_IMPORT_ROWS
 from .user_import import (
@@ -435,7 +429,13 @@ def company_out(c: Company, people: list[str] | None = None) -> dict[str, Any]:
         "settings": CompanySettings.model_validate(c.settings or {}).model_dump(mode="json"),
         "archived": c.archived,
         "tally_masters": (
-            {"imported_at": c.tally_masters.get("imported_at"), "counts": c.tally_masters.get("counts", {})}
+            {
+                "imported_at": c.tally_masters.get("imported_at"),
+                "counts": c.tally_masters.get("counts", {}),
+                "transactions": c.tally_masters.get("transactions"),
+                # transactions can be added without choosing the masters file again
+                "can_add_transactions": bool(c.tally_masters.get("book")),
+            }
             if c.tally_masters
             else None
         ),
@@ -546,8 +546,9 @@ def create_company(body: CompanyIn, p: CanManageCompanies, db: DbDep, app: State
         ledger_mapping=_mapping(body.ledger_mapping or {}),
         settings=(body.settings or CompanySettings()).model_dump(mode="json"),
     )
+    bills: list[dict[str, Any]] | None = None
     if body.tally_import_id:
-        c.tally_masters = _take_tally_import(db, body.tally_import_id, p.user.id)
+        c.tally_masters, bills = attach(None, _take_tally_import(db, body.tally_import_id, p.user.id))
     if body.added_masters:
         c.added_masters = _added(body.added_masters, None, c.tally_masters, p.user)
     db.add(c)
@@ -555,6 +556,9 @@ def create_company(body: CompanyIn, p: CanManageCompanies, db: DbDep, app: State
     details: dict[str, Any] = {"name": c.name}
     if c.tally_masters:
         details["tally_masters"] = c.tally_masters["counts"]
+    if bills is not None and c.tally_masters:
+        store_bills(db, c.id, bills, c.tally_masters["transactions"])
+        details["tally_bills"] = len(bills)
     if c.added_masters:
         details["added_masters"] = len(c.added_masters)
     audit.record(db, "company.created", user=p.user, entity="company", entity_id=c.id, details=details)
@@ -600,8 +604,11 @@ def update_company(
         proposed["settings"] = body.settings.model_dump(mode="json")
     if body.archived is not None:
         proposed["archived"] = body.archived
+    bills: list[dict[str, Any]] | None = None
     if body.tally_import_id:
-        proposed["tally_masters"] = _take_tally_import(db, body.tally_import_id, p.user.id)
+        proposed["tally_masters"], bills = attach(
+            c.tally_masters, _take_tally_import(db, body.tally_import_id, p.user.id)
+        )
     masters = proposed.get("tally_masters", c.tally_masters)
     if body.added_masters is not None:
         proposed["added_masters"] = _added(body.added_masters, c, masters, p.user)
@@ -617,6 +624,10 @@ def update_company(
         details["added_masters"] = _added_change(c.added_masters, proposed["added_masters"])
     for k in changed:
         setattr(c, k, proposed[k])
+    if bills is not None:
+        store_bills(db, c.id, bills, proposed["tally_masters"]["transactions"])
+        details["tally_bills"] = len(bills)
+        details["documents_already_in_tally"] = recheck_open_documents(db, c)
     if changed:
         audit.record(db, "company.updated", user=p.user, entity="company", entity_id=c.id, details=details)
     # who works on it is not part of the company's details: changing it does not change the company's version
@@ -712,7 +723,7 @@ def _take_tally_import(db: DbSession, import_id: str, user_id: str) -> dict[str,
         raise api_error(
             status.HTTP_404_NOT_FOUND,
             "tally_import_not_found",
-            "The Tally masters read earlier have expired. Choose the masters file again.",
+            "The Tally files read earlier have expired. Choose them again.",
         )
     data = dict(imp.data)
     db.delete(imp)
@@ -725,48 +736,54 @@ def read_tally_masters(
     db: DbDep,
     files: Annotated[list[UploadFile] | None, File()] = None,
     file: Annotated[UploadFile | None, File()] = None,
+    company_id: Annotated[str | None, Form(max_length=32)] = None,
+    previous: Annotated[str | None, Form(max_length=32)] = None,
 ) -> dict[str, Any]:
-    """Read TallyPrime masters exports (JSON) and suggest the company's details and ledger settings.
+    """Read TallyPrime exports (JSON), masters and transactions in any order, and suggest the company's details and
+    ledger settings. Nothing about any company changes here: the suggestion fills the form, and what is kept from the
+    files is attached to the company when it is saved with the returned ``import_id``.
 
-    One file (All Masters) or several parts of the same company (Accounting, Inventory, Statutory, Payroll
-    Masters) read together. Nothing about any company changes here: the suggestion fills the form, and the master
-    names are attached to the company when it is saved with the returned ``import_id``."""
+    Transactions on their own need masters read before: for the company (``company_id``), or a moment ago in the same
+    form (``previous``: the import id that answer gave)."""
     uploads = [*(files or []), *([file] if file else [])]
     if not uploads:
-        raise api_error(422, "empty", "Choose a masters file.")
+        raise api_error(422, "empty", "Choose the files exported from Tally.")
     if len(uploads) > MAX_FILES:
         raise api_error(422, "too_many_files", f"Choose at most {MAX_FILES} files at a time.")
-    raws: list[bytes] = []
-    budget = MAX_EXPORT_BYTES + 1
-    for u in uploads:
-        raws.append(u.file.read(budget))
-        budget -= len(raws[-1])
-        if budget <= 0:
-            raise api_error(422, "too_large", "The masters files are larger than 64 MB in all.")
+    earlier: dict[str, Any] | None = None
+    tds_parties: list[str] = []
+    if company_id:
+        c = _get_company(db, company_id, p.user)
+        earlier = c.tally_masters
+        tds_parties = list((c.ledger_mapping or {}).get("tds_parties") or {})
+    before = db.get(TallyMasterImport, previous) if previous else None
+    if before is not None and (before.created_by != p.user.id or _expired(before)):
+        before = None
+    if before is not None:
+        earlier = before.data
     names = [Path(u.filename or "").name[:128] for u in uploads]
     try:
-        masters = read_masters(*raws, names=names)
+        sug, keep = read_company_files([u.file for u in uploads], names, earlier, tds_parties)
     except TallyMastersError as e:
         raise api_error(422, e.code, str(e)) from e
-    sug = suggest(masters)
+    if "bills" not in keep and before is not None and before.data.get("bills") is not None:
+        # masters chosen again after the transactions, in the same form: the transactions still count
+        keep |= {"transactions": before.data["transactions"], "bills": before.data["bills"]}
     for old in db.execute(select(TallyMasterImport)).scalars():
         if _expired(old):
             db.delete(old)
-    imp = TallyMasterImport(
-        created_by=p.user.id,
-        data={
-            "imported_at": utcnow().isoformat(),
-            "counts": sug.counts,
-            "names": master_names(masters),
-            "gst_rates": gst_rates(masters),
-        },
-    )
+    imp = TallyMasterImport(created_by=p.user.id, data=keep)
     db.add(imp)
     db.flush()
     # counts only: ledger and party names are client data and stay out of the audit trail
     audit.record(db, "tally_masters.read", user=p.user, entity="tally_import", entity_id=imp.id, details=sug.counts)
     db.commit()
-    return {"import_id": imp.id, **sug.model_dump(mode="json"), "names": imp.data["names"]}
+    return {
+        "import_id": imp.id,
+        **sug.model_dump(mode="json"),
+        "names": keep["names"],
+        "transactions": keep.get("transactions"),
+    }
 
 
 # ------------------------------------------------------------------------------------------ audit

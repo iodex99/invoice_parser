@@ -235,6 +235,42 @@ export interface Company {
 export interface TallyMastersInfo {
   imported_at: string | null;
   counts: Record<string, number>;
+  /** The transactions read last, or null when none were. */
+  transactions?: TallyTransactions | null;
+  /** Transactions can be added without choosing the masters file again. */
+  can_add_transactions?: boolean;
+}
+
+/** What a transactions export held. The vouchers themselves are not kept, only one line per bill. */
+export interface TallyTransactions {
+  read_at: string;
+  vouchers: number;
+  bills: number;
+  /** ISO dates of the first and last voucher. */
+  date_from: string | null;
+  date_to: string | null;
+  /** Suppliers whose bills all go to one expense ledger. */
+  suppliers: number;
+  with_items: number;
+  without_items: number;
+  tds_on_bill: number;
+}
+
+/** One possible answer to a question the Tally files leave open; `apply` goes into the ledger settings. */
+export interface TallyChoice {
+  label: string;
+  detail: string | null;
+  apply: Record<string, unknown>;
+}
+
+/** Something about the company's books its Tally files do not settle. */
+export interface TallyQuestion {
+  id: string;
+  text: string;
+  help: string | null;
+  options: TallyChoice[];
+  /** The option most of the vouchers point to; null: the person must choose. */
+  default: number | null;
 }
 
 /** The kinds of master an export names, as the server keys them. */
@@ -294,6 +330,8 @@ export interface TallyMastersSuggestion {
   counts: Record<string, number>;
   /** The master names read, by kind: to find a name and check typed ones before the company is saved. */
   names?: Partial<Record<MasterKind, string[]>>;
+  questions: TallyQuestion[];
+  transactions: TallyTransactions | null;
 }
 
 export interface CompanyInput {
@@ -575,6 +613,35 @@ export interface ExtractedInvoice {
   engine_version: string;
 }
 
+// ------------------------------------------------------------------------------------------ booking in Tally
+/** GET /api/documents/{id}/booking: the voucher as an export would write it. */
+export interface Booking {
+  /** The company's Tally masters were read, so names are checked (`known` is null otherwise). */
+  checked: boolean;
+  problems: { code: string; message: string; severity: string }[];
+  category: VoucherCategory | null;
+  voucher_type: string | null;
+  entries: { ledger: string; amount: string; dr_cr: 'Dr' | 'Cr'; known: boolean | null }[];
+  items: { description: string; stock_item: string; unit: string; known: boolean | null; similar: string[] }[];
+  party: { ledger: string; printed: string | null; gstin: string | null; known: boolean | null; similar: string[] } | null;
+  /** What chose the purchase side's ledger: this bill, its supplier, its SAC code, or (null) the purchase ledger. */
+  ledger_from: 'bill' | 'supplier' | 'sac' | null;
+  bill_ledger: string | null;
+  supplier_ledger: string | null;
+  /** A bill in the client's Tally that looks like this one by number, or by party, date and total. */
+  in_tally: { party: string; number: string | null; date: string; amount: string; match: 'same' | 'other_total' | 'no_number' } | null;
+  /** The document's version after a change. */
+  version?: number;
+}
+
+/** PATCH /api/documents/{id}/booking: only what is sent changes. */
+export interface BookingChange {
+  ledger?: string;
+  for_supplier?: boolean;
+  party_ledger?: string;
+  stock_items?: Record<string, string>;
+}
+
 // ------------------------------------------------------------------------------------------ exports
 export interface ExportSummary {
   workbooks: { name: string; vouchers: number; rows: number }[];
@@ -583,6 +650,15 @@ export interface ExportSummary {
   /** Masters the export needs that are not in the company's imported Tally masters (null: none imported). */
   masters_missing?: Record<string, string[]> | null;
   masters_checked_at?: string | null;
+  /**
+   * The missing masters as a second workbook to import before the vouchers (sha256 null: nothing could be put in
+   * it), and the names left to create by hand. Null when nothing is missing or it is not known.
+   */
+  masters_file?: {
+    created: Record<string, string[]>;
+    by_hand: Record<string, string[]>;
+    sha256: string | null;
+  } | null;
   excluded: { document_id: string; name: string; reasons: string[] }[];
   tally_import_verified: boolean;
 }

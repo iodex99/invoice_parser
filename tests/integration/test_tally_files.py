@@ -1,0 +1,337 @@
+"""A company set up from its Tally masters and transactions, and what that does to its bills: the ledgers they go to, bills
+already in Tally, the choices a reviewer makes, and the masters file that goes with an export.
+
+The invoices and the Tally files are synthetic; the Tally files are built here around the invoice being read."""
+
+from __future__ import annotations
+
+import codecs
+import hashlib
+import io
+import json
+from collections.abc import Iterator
+from pathlib import Path
+from types import ModuleType
+from typing import Any
+
+import pytest
+from fastapi.testclient import TestClient
+from openpyxl import load_workbook
+
+pytest.importorskip("local_api")
+
+from local_api.app import create_app
+from local_api.booking import _similar_parties
+from local_api.config import Settings
+from local_api.db import TallyBill
+from local_api.processing import run_worker_once
+from local_api.tally_files import in_tally_issue
+from tally_templates.vouchers import LedgerMapping
+
+ADMIN_PW = "Correct-Horse-42"
+
+
+@pytest.fixture
+def api(tmp_path: Path, license_kit: Any) -> Iterator[Api]:
+    from license_agent.licence import LicenseStore
+
+    s = Settings(
+        data_dir=tmp_path / "data",
+        run_worker=False,
+        allowed_hosts=["testserver", "127.0.0.1"],
+        license_keyring_path=str(license_kit.keyring_path),
+        license_allow_test_keys=True,
+    )
+    store = LicenseStore(s.data_dir)
+    store.save_token(license_kit.issue(store.installation_id(), seats=3))
+    app = create_app(s)
+    with TestClient(app) as c:
+        yield Api(c, app.state.ip)
+
+
+class Api:
+    def __init__(self, c: TestClient, state: Any) -> None:
+        self.c, self.state = c, state
+        r = c.post("/api/setup", json={"username": "admin", "display_name": "Admin", "password": ADMIN_PW})
+        self.h = {"Authorization": f"Bearer {r.json()['token']}"}
+
+    def get(self, url: str, **params: Any) -> Any:
+        r = self.c.get(f"/api{url}", headers=self.h, params=params)
+        assert r.status_code == 200, r.text
+        return r.json()
+
+    def send(self, method: str, url: str, body: dict[str, Any], expect: int = 200) -> Any:
+        r = self.c.request(method, f"/api{url}", headers=self.h, json=body)
+        assert r.status_code == expect, r.text
+        return r.json()
+
+    def read(self, *files: bytes, expect: int = 201, **form: str) -> Any:
+        r = self.c.post(
+            "/api/tally-masters",
+            headers=self.h,
+            files=[("files", (f"f{i}.json", f, "application/json")) for i, f in enumerate(files)],
+            data=form,
+        )
+        assert r.status_code == expect, r.text
+        return r.json() if expect == 201 else r.json()["detail"]
+
+    def upload(self, company_id: str, pdf: Path) -> dict[str, Any]:
+        b = self.send("POST", f"/companies/{company_id}/batches", {"name": pdf.stem}, 201)
+        files = [("files", (pdf.name, pdf.read_bytes(), "application/pdf"))]
+        assert self.c.post(f"/api/batches/{b['id']}/files", headers=self.h, files=files).status_code == 201
+        with self.state.sessionmaker() as db:
+            while run_worker_once(db, self.state.settings, None, self.state.box):
+                pass
+        doc = self.get("/documents", batch_id=b["id"])["items"][0]
+        return dict(self.get(f"/documents/{doc['id']}"))
+
+
+def tally(msgs: list[dict[str, Any]]) -> bytes:
+    return codecs.BOM_UTF16_LE + json.dumps({"tallymessage": msgs}).encode("utf-16-le")
+
+
+def led(name: str, parent: str, **kw: Any) -> dict[str, Any]:
+    return {"metadata": {"type": "Ledger", "name": name}, "parent": parent, **kw}
+
+
+def masters(ours: str, *parties: dict[str, Any]) -> bytes:
+    groups = ("Sales Accounts", "Purchase Accounts", "Duties & Taxes", "Sundry Creditors", "Sundry Debtors")
+    return tally(
+        [
+            *({"metadata": {"type": "Group", "name": g, "reservedname": g}} for g in groups),
+            {"metadata": {"type": "TaxUnit", "name": "Registration"}, "gstregnumber": ours},
+            led("Sales", "Sales Accounts"),
+            led("Purchase", "Purchase Accounts"),
+            *(
+                led(n, "Duties & Taxes", taxtype="GST", gstdutyhead=h)
+                for n, h in (("CGST", "CGST"), ("SGST", "SGST/UTGST"), ("IGST", "IGST"))
+            ),
+            led("Office Supplies", "Indirect Expenses"),
+            led("Repairs", "Indirect Expenses"),
+            led("Round Off", "Indirect Expenses"),
+            *parties,
+            {"metadata": {"type": "Voucher Type", "name": "Purchase"}, "parent": "Purchase", "isactive": True},
+        ]
+    )
+
+
+def booked(party: str, gstin: str | None, ledger: str, number: str, day: str, amount: str, guid: str) -> dict[str, Any]:
+    return {
+        "metadata": {"type": "Voucher", "vchtype": "Purchase"},
+        "guid": guid,
+        "vouchertypename": "Purchase",
+        "date": day,
+        "vouchernumber": guid,
+        "reference": number,
+        "referencedate": day,
+        "partyledgername": party,
+        "partygstin": gstin or "",
+        "countryofresidence": "India",
+        "ledgerentries": [{"ledgername": party, "amount": amount}, {"ledgername": ledger, "amount": f"-{amount}"}],
+    }
+
+
+@pytest.fixture
+def bill(synth: ModuleType, tmp_path: Path) -> tuple[Any, Path]:
+    """A supplier's bill to one of our companies: a synthetic invoice, read from the buyer's side."""
+    seller = synth.SELLERS[0]
+    spec = next(
+        s
+        for s in synth.build_corpus(30, 4242)
+        if s.seller is seller and s.title == "TAX INVOICE" and not s.extra_pages_of_items and s.buyer.gstin
+    )
+    pdf = tmp_path / "bill.pdf"
+    synth.render(spec, pdf)
+    return spec, pdf
+
+
+def test_a_company_from_masters_and_transactions(api: Api, bill: tuple[Any, Path]) -> None:
+    spec, pdf = bill
+    ours, theirs = spec.buyer.gstin, spec.seller.gstin
+    supplier = led("Our Supplier", "Sundry Creditors", partygstin=theirs)
+    book = masters(ours, supplier)
+    old = [
+        booked("Our Supplier", theirs, "Office Supplies", f"OLD-{i}", "20260405", "118.00", f"g{i}") for i in range(3)
+    ]
+
+    # transactions alone do not say what the ledgers are for
+    assert api.read(tally(old), expect=422)["code"] == "masters_first"
+
+    # both together, in either order; nothing is asked that the files answer
+    sug = api.read(tally(old), book)
+    assert sug["counts"]["vouchers"] == 3 and sug["transactions"]["bills"] == 3
+    assert sug["transactions"]["date_from"] == "2026-04-05"
+    assert sug["ledger_mapping"]["purchase_ledger_by_party"] == {"Our Supplier": "Office Supplies"}
+    assert sug["questions"] == []
+    c = api.send(
+        "POST",
+        "/companies",
+        {
+            "name": spec.buyer.name,
+            "gstins": sug["gstins"],
+            "ledger_mapping": sug["ledger_mapping"],
+            "tally_import_id": sug["import_id"],
+        },
+        201,
+    )
+    assert c["tally_masters"]["transactions"]["bills"] == 3 and c["tally_masters"]["can_add_transactions"]
+    assert "bills" not in c["tally_masters"]
+
+    # the supplier's bill goes where its bills go, and the reviewer sees it as the file will hold it
+    d = api.upload(c["id"], pdf)
+    assert d["category"] == "purchase", d["status_reason"]
+    view = api.get(f"/documents/{d['id']}/booking")
+    assert view["checked"] and view["party"]["known"] is True and view["party"]["ledger"] == "Our Supplier"
+    assert view["ledger_from"] == "supplier" and view["supplier_ledger"] == "Office Supplies"
+    ledgers = [e["ledger"] for e in view["entries"]]
+    assert ledgers[0] == "Our Supplier" and "Office Supplies" in ledgers
+    assert all(e["known"] for e in view["entries"])
+    assert view["in_tally"] is None and not any(i["code"] == "already_in_tally" for i in d["extraction"]["issues"])
+
+    # the bill is then entered in Tally by hand, and the transactions are read again, on their own
+    number, total = d["invoice_number"], d["grand_total"]
+    day = d["invoice_date"].replace("-", "")
+    again = api.read(
+        tally([booked("Our Supplier", theirs, "Office Supplies", number, day, total, "g9")]), company_id=c["id"]
+    )
+    assert again["names"]["Ledger"] == sug["names"]["Ledger"]
+    cur = api.get(f"/companies/{c['id']}")
+    c = api.send("PATCH", f"/companies/{c['id']}", {"version": cur["version"], "tally_import_id": again["import_id"]})
+    assert c["tally_masters"]["counts"]["ledgers"] == sug["counts"]["ledgers"]  # the masters are kept
+    d = api.get(f"/documents/{d['id']}")
+    assert d["status"] == "needs_review" and "already in Tally" in d["status_reason"]
+    view = api.get(f"/documents/{d['id']}/booking")
+    assert view["in_tally"]["match"] == "same" and view["in_tally"]["party"] == "Our Supplier"
+
+    # its number with another total is said to be just that
+    dear = api.read(
+        tally([booked("Our Supplier", theirs, "Office Supplies", number, day, "987654.00", "g9")]), company_id=c["id"]
+    )
+    c = api.send("PATCH", f"/companies/{c['id']}", {"version": c["version"], "tally_import_id": dear["import_id"]})
+    assert api.get(f"/documents/{d['id']}/booking")["in_tally"]["match"] == "other_total"
+
+    # reading the same period again replaces its bills instead of adding to them
+    rest = api.read(
+        tally([booked("Our Supplier", theirs, "Office Supplies", "X-1", day, "5.00", "g9")]), company_id=c["id"]
+    )
+    api.send("PATCH", f"/companies/{c['id']}", {"version": c["version"], "tally_import_id": rest["import_id"]})
+    assert api.get(f"/documents/{d['id']}/booking")["in_tally"] is None
+
+    # counts are audited, never a name, number or amount
+    trail = json.dumps(api.get("/audit"))
+    assert "tally_bills" in trail
+    assert not [x for x in ("Our Supplier", "Office Supplies", str(number)) if x in trail]
+
+
+def test_choices_made_while_reviewing_are_remembered(api: Api, bill: tuple[Any, Path]) -> None:
+    spec, pdf = bill
+    sug = api.read(masters(spec.buyer.gstin, led(f"{spec.seller.name} - Pune", "Sundry Creditors")))
+    c = api.send(
+        "POST",
+        "/companies",
+        {
+            "name": spec.buyer.name,
+            "gstins": sug["gstins"],
+            "ledger_mapping": sug["ledger_mapping"],
+            "tally_import_id": sug["import_id"],
+        },
+        201,
+    )
+    d = api.upload(c["id"], pdf)
+    url = f"/documents/{d['id']}/booking"
+    view = api.get(url)
+    # the party is not in Tally under the printed name; the ledger that looks like it is offered, not used
+    assert view["party"]["known"] is False
+    assert view["party"]["similar"] == [f"{spec.seller.name} - Pune"]
+
+    bad = api.send("PATCH", url, {"version": d["version"], "party_ledger": "Nobody"}, 422)
+    assert bad["detail"]["code"] == "unknown_master"
+    view = api.send("PATCH", url, {"version": d["version"], "party_ledger": f"{spec.seller.name} - pune".upper()})
+    assert view["party"]["known"] is True and view["party"]["ledger"] == f"{spec.seller.name} - Pune"
+
+    # a ledger for this bill only, then for all bills of the supplier
+    view = api.send("PATCH", url, {"version": view["version"], "ledger": "repairs", "for_supplier": False})
+    assert view["bill_ledger"] == "Repairs" and view["ledger_from"] == "bill" and view["supplier_ledger"] is None
+    view = api.send("PATCH", url, {"version": view["version"], "ledger": "Office Supplies"})
+    assert view["bill_ledger"] is None and view["ledger_from"] == "supplier"
+    assert "Office Supplies" in [e["ledger"] for e in view["entries"]]
+    mapping = api.get(f"/companies/{c['id']}")["ledger_mapping"]
+    assert mapping["purchase_ledger_by_party"] == {f"{spec.seller.name} - Pune": "Office Supplies"}
+    assert mapping["party_ledger_by_gstin"] == {spec.seller.gstin: f"{spec.seller.name} - Pune"}
+    view = api.send("PATCH", url, {"version": view["version"], "ledger": ""})  # back to what the app works out
+    assert view["supplier_ledger"] is None and view["ledger_from"] is None
+
+    assert api.send("PATCH", url, {"version": 1, "ledger": ""}, 409)["detail"]["code"] == "stale"
+    bad = api.send("PATCH", url, {"version": view["version"], "stock_items": {"not on the invoice": "X"}}, 422)
+    assert bad["detail"]["code"] == "invalid_name"
+
+
+def test_an_export_comes_with_the_masters_tally_lacks(api: Api, bill: tuple[Any, Path]) -> None:
+    spec, pdf = bill
+    sug = api.read(masters(spec.buyer.gstin))
+    mapping = {**sug["ledger_mapping"], "use_inventory": True}
+    body = {"name": spec.buyer.name, "gstins": sug["gstins"], "ledger_mapping": mapping}
+    c = api.send("POST", "/companies", {**body, "tally_import_id": sug["import_id"]}, 201)
+    d = api.upload(c["id"], pdf)
+    api.send("POST", f"/documents/{d['id']}/approve", {"version": d["version"]})
+    exp = api.send("POST", f"/companies/{c['id']}/exports", {}, 201)
+    missing, made = exp["summary"]["masters_missing"], exp["summary"]["masters_file"]
+    assert spec.seller.name in missing["Ledger"]
+    assert spec.seller.name in made["created"]["Ledger"]
+    # each missing name is in the file or on the list to create by hand
+    for kind, names in missing.items():
+        assert sorted(names) == sorted([*made["created"].get(kind, []), *made["by_hand"].get(kind, [])])
+
+    r = api.c.get(f"/api/exports/{exp['id']}/download", headers=api.h, params={"part": "masters"})
+    assert r.status_code == 200 and "Tally_masters_" in r.headers["content-disposition"]
+    assert hashlib.sha256(r.content).hexdigest() == made["sha256"]
+    wb = load_workbook(io.BytesIO(r.content))
+    cells = {c.value for ws in wb for row in ws.iter_rows() for c in row}
+    assert spec.seller.name in cells and spec.seller.gstin in cells
+    # the vouchers workbook is the other file
+    r = api.c.get(f"/api/exports/{exp['id']}/download", headers=api.h)
+    assert hashlib.sha256(r.content).hexdigest() == exp["sha256"]
+
+    files = list((api.state.settings.exports_dir / c["id"]).iterdir())
+    assert len(files) == 2
+    r = api.c.delete(f"/api/exports/{exp['id']}", headers=api.h, params={"reason": "not needed"})
+    assert r.status_code == 200 and not any(f.exists() for f in files)
+
+
+def test_transactions_are_added_in_the_form_after_the_masters(api: Api, bill: tuple[Any, Path]) -> None:
+    spec, _ = bill
+    book = masters(spec.buyer.gstin, led("Our Supplier", "Sundry Creditors", partygstin=spec.seller.gstin))
+    first = api.read(book)
+    v = tally([booked("Our Supplier", spec.seller.gstin, "Repairs", "A-1", "20260405", "118.00", "g1")])
+    second = api.read(v, previous=first["import_id"])
+    assert second["names"] == first["names"] and second["transactions"]["bills"] == 1
+    assert second["ledger_mapping"]["purchase_ledger_by_party"] == {"Our Supplier": "Repairs"}
+    third = api.read(book, previous=second["import_id"])  # the masters once more: the transactions still count
+    assert third["transactions"]["bills"] == 1
+    c = api.send("POST", "/companies", {"name": "Firm", "tally_import_id": third["import_id"]}, 201)
+    with api.state.sessionmaker() as db:
+        from local_api.db import TallyBill
+
+        assert [b.party for b in db.query(TallyBill).filter_by(company_id=c["id"])] == ["Our Supplier"]
+    q = {"version": c["version"], "reason": "closed", "confirm_name": "Firm"}
+    assert api.c.delete(f"/api/companies/{c['id']}", headers=api.h, params=q).status_code == 200
+    with api.state.sessionmaker() as db:
+        assert db.query(TallyBill).count() == 0
+
+
+def test_a_ledger_of_another_pan_is_never_offered_as_the_party() -> None:
+    mapping = LedgerMapping(
+        party_ledger_by_gstin={"27AAAFM1111M1Z5": "Shree Ganesh Metals", "24AAKFS4821M1ZV": "Shree Ganesh Surat"}
+    )
+    names = ["Shree Ganesh Metals", "Shree Ganesh Surat", "Shree Ganesh Stores"]
+    offered = _similar_parties("Shree Ganesh", "27AAKFS4821M1ZQ", names, mapping)
+    assert set(offered) == {"Shree Ganesh Surat", "Shree Ganesh Stores"}  # the same PAN, and no GSTIN known
+    assert "Shree Ganesh Metals" in _similar_parties("Shree Ganesh", None, names, mapping)
+
+
+def test_a_bill_with_the_same_number_and_another_total_is_not_called_the_same() -> None:
+    bill = TallyBill(party="Our Supplier", number="A/1", date="2026-04-09", amount="300192.00")
+    assert "already in Tally: “Our Supplier”, no. A/1, dated 09-04-2026, total ₹3,00,192." in (
+        in_tally_issue((bill, "same")).message
+    )
+    assert "with another total" in in_tally_issue((bill, "other_total")).message

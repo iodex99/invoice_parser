@@ -1,4 +1,7 @@
-"""Read a TallyPrime masters export (JSON) and suggest a company's details and ledger settings from it.
+"""Read a company's TallyPrime exports (JSON) and suggest its details and ledger settings from them.
+
+Two files tell the app about a company. The masters say what exists; the transactions say how it is used (see
+``transactions``). Both are read together, in any order, and each is recognised by what it holds.
 
 In TallyPrime: Export → Masters → All Masters, format JSON. The file is a list of ``tallymessage`` objects, one per
 master (group, ledger, stock item, unit, voucher type, GST registration and more), usually UTF-16 with a BOM.
@@ -7,28 +10,41 @@ Tally also exports the masters in parts (Accounting, Inventory, Statutory and Pa
 read together: they are merged, and a master that appears in more than one file (voucher types and currencies are in
 every part) is taken once. Each file is described in ``sources`` so the reviewer sees what was read.
 
-The file is the firm's own data but is still read as untrusted input: size and count limits, no evaluation, every
-name length-checked. Suggestions are taken only from what the file contains. Where it is ambiguous (two ledgers that
-could both be "the" sales ledger, one GSTIN on two party ledgers) nothing is chosen and a note says why, so the
-reviewer decides instead of the app guessing.
+The files are the firm's own data but are still read as untrusted input: size and count limits, no evaluation, every
+name length-checked, one message held in memory at a time. Suggestions are taken only from what the files contain.
+Where they leave a choice (two ledgers that could both be "the" sales ledger) the company's own vouchers decide if
+they agree; if not, it becomes one of a few ``questions`` for the person, who decides instead of the app guessing.
 """
 
 from __future__ import annotations
 
 import codecs
+import io
 import json
 import re
 from collections import defaultdict
+from collections.abc import Iterable, Iterator, Mapping
+from dataclasses import dataclass, field
 from decimal import Decimal, InvalidOperation
-from typing import Any
+from typing import Any, BinaryIO
 
 from invoice_engine import gstin as gstin_mod
 from invoice_engine.models import ExtractedInvoice, Issue
 from pydantic import BaseModel, Field
 
-from .vouchers import LedgerMapping, fmt_rate
+from .transactions import (
+    MAX_VOUCHERS,
+    Learned,
+    LedgerBook,
+    VoucherFact,
+    condense,
+    dominant,
+    learn,
+)
+from .vouchers import LedgerMapping, TallyItem, fmt_rate, name_key
 
-MAX_EXPORT_BYTES = 64 * 1024 * 1024  # all the files read together
+MAX_EXPORT_BYTES = 512 * 1024 * 1024  # all the files read together; a voucher is about 30 KB in the file
+MAX_MESSAGE_CHARS = 64 * 1024 * 1024
 MAX_FILES = 10
 MAX_MASTERS = 200_000
 MAX_NAME = 256
@@ -36,7 +52,14 @@ MAX_NAME = 256
 # Tally's reserved groups that decide what a ledger is used for. A renamed reserved group keeps its reservedname.
 SALES, PURCHASE, TAXES = "Sales Accounts", "Purchase Accounts", "Duties & Taxes"
 DEBTORS, CREDITORS = "Sundry Debtors", "Sundry Creditors"
-_KEY_GROUPS = {SALES, PURCHASE, TAXES, DEBTORS, CREDITORS}
+FIXED_ASSETS = "Fixed Assets"
+_KEY_GROUPS = {SALES, PURCHASE, TAXES, DEBTORS, CREDITORS, FIXED_ASSETS}
+_TYPE_LABELS = {
+    "sales": "sales bills",
+    "purchase": "purchase bills",
+    "credit_note": "credit notes",
+    "debit_note": "debit notes",
+}
 _VOUCHER_PARENTS = {"sales": "Sales", "purchase": "Purchase", "credit_note": "Credit Note", "debit_note": "Debit Note"}
 
 
@@ -67,6 +90,7 @@ class LedgerInfo(BaseModel):
     tds_deductee: str | None = None  # a party's deductee type ("Firm - Resident")
     pan: str | None = None
     currency: str | None = None  # the ledger's currency symbol when it is not the rupee
+    bill_wise: bool | None = None  # "Maintain balances bill-by-bill"; None when the file does not say
 
 
 class StockItemInfo(BaseModel):
@@ -126,6 +150,7 @@ class SourceInfo(BaseModel):
     kinds: dict[str, int] = Field(default_factory=dict)
     used: int = 0  # masters of a kind the app uses (ledgers, groups, items, units, voucher types, GST registration)
     repeated: int = 0  # already read from an earlier file (or earlier in this one)
+    vouchers: int = 0  # transactions in it
 
 
 class TallyMasters(BaseModel):
@@ -144,44 +169,121 @@ class TallyMasters(BaseModel):
     repeated: int = 0  # masters already read from an earlier file
 
 
+class Choice(BaseModel):
+    label: str
+    detail: str | None = None
+    apply: dict[str, Any] = Field(default_factory=dict)  # the ledger settings this answer sets
+
+
+class Question(BaseModel):
+    """Something the files leave open, asked once when the company is set up. ``default`` is used until answered."""
+
+    id: str
+    text: str
+    help: str | None = None
+    options: list[Choice]
+    default: int | None = None
+
+
 class Suggestion(BaseModel):
     sources: list[SourceInfo] = Field(default_factory=list)
     gstins: list[str] = Field(default_factory=list)
     state_code: str | None = None
     pans: list[str] = Field(default_factory=list)
     ledger_mapping: dict[str, Any] = Field(default_factory=dict)  # only the fields the file decided
+    questions: list[Question] = Field(default_factory=list)
     notes: list[str] = Field(default_factory=list)
     counts: dict[str, int] = Field(default_factory=dict)
 
 
 # ------------------------------------------------------------------------------------------ reading
-def _decode(raw: bytes) -> str:
-    try:
-        if raw.startswith((codecs.BOM_UTF16_LE, codecs.BOM_UTF16_BE)):
-            return raw.decode("utf-16")
-        if raw.startswith(codecs.BOM_UTF8):
-            return raw[3:].decode("utf-8")
-        if len(raw) > 1 and raw[1] == 0 and raw[0] != 0:
-            return raw.decode("utf-16-le")
-        if len(raw) > 1 and raw[0] == 0 and raw[1] != 0:
-            return raw.decode("utf-16-be")
-        return raw.decode("utf-8")
-    except UnicodeDecodeError as e:
-        raise TallyMastersError("not_text", "This file is not a TallyPrime JSON export.") from e
+_LIST = re.compile(r'"tallymessage"\s*:\s*\[', re.I)
+_CHUNK = 1 << 20
 
 
-def _find_messages(data: Any) -> list[Any] | None:
-    """The list under ``tallymessage``, at the top or inside Tally's envelope (a few levels down)."""
-    todo: list[tuple[Any, int]] = [(data, 0)]
-    while todo:
-        node, depth = todo.pop()
-        if isinstance(node, dict):
-            for k, v in node.items():
-                if isinstance(k, str) and k.lower() == "tallymessage" and isinstance(v, list):
-                    return v
-                if depth < 6:
-                    todo.append((v, depth + 1))
-    return None
+def _encoding(head: bytes) -> str:
+    if head.startswith((codecs.BOM_UTF16_LE, codecs.BOM_UTF16_BE)):
+        return "utf-16"
+    if head.startswith(codecs.BOM_UTF8):
+        return "utf-8-sig"
+    if len(head) > 1 and head[1] == 0 and head[0] != 0:
+        return "utf-16-le"
+    if len(head) > 1 and head[0] == 0 and head[1] != 0:
+        return "utf-16-be"
+    return "utf-8"
+
+
+def _messages(f: BinaryIO) -> Iterator[Any]:
+    """The entries of the file's ``tallymessage`` list (at the top or inside Tally's envelope), one at a time.
+
+    A year of vouchers is hundreds of megabytes, so the file is decoded in pieces and each entry is parsed on its
+    own and let go."""
+    head = f.read(_CHUNK)
+    if not head.strip():
+        raise TallyMastersError("empty", "The file is empty.")
+    decoder = codecs.getincrementaldecoder(_encoding(head))()
+    not_json = TallyMastersError("not_json", "This file is not a TallyPrime JSON export.")
+
+    def text(raw: bytes) -> str:
+        try:
+            return decoder.decode(raw, final=not raw)
+        except UnicodeDecodeError as e:
+            raise TallyMastersError("not_text", "This file is not a TallyPrime JSON export.") from e
+
+    buf = text(head).lstrip("\ufeff")
+    if buf.lstrip().startswith("<"):
+        raise TallyMastersError(
+            "xml_export", "This is an XML export. In TallyPrime choose the JSON format and export again."
+        )
+    ended = False
+    step = _CHUNK
+
+    def more() -> bool:
+        nonlocal buf, ended, step
+        if ended:
+            return False
+        raw = f.read(step)
+        ended = not raw
+        buf += text(raw)
+        step = min(step * 2, 1 << 26)  # a long entry is retried a few times, not once per piece
+        return True
+
+    start = _LIST.search(buf)
+    while start is None:
+        if len(buf) > MAX_MESSAGE_CHARS or not more():
+            try:
+                json.loads(buf)
+            except (ValueError, RecursionError) as e:
+                raise not_json from e
+            raise TallyMastersError(
+                "not_masters", "No Tally data found. In TallyPrime export Masters or Transactions as JSON."
+            )
+        start = _LIST.search(buf)
+    parse = json.JSONDecoder().raw_decode
+    at = start.end()
+    while True:
+        while at < len(buf) and buf[at] in " \t\r\n,":
+            at += 1
+        if at >= len(buf):
+            buf, at = "", 0
+            if not more():
+                raise not_json
+            continue
+        if buf[at] == "]":
+            return
+        try:
+            entry, at = parse(buf, at)
+        except ValueError as e:
+            buf, at = buf[at:], 0
+            if len(buf) > MAX_MESSAGE_CHARS or not more():
+                raise not_json from e
+            continue
+        except RecursionError as e:
+            raise not_json from e
+        step = _CHUNK
+        if at > _CHUNK:
+            buf, at = buf[at:], 0
+        yield entry
 
 
 def _name(m: dict[str, Any]) -> str | None:
@@ -291,12 +393,38 @@ def _valid_gstin(v: Any) -> str | None:
     return g if gstin_mod.validate(g).valid else None
 
 
+def _ledger(name: str, m: dict[str, Any]) -> LedgerInfo:
+    """A ledger as its entry has it; ``under`` and values taken from elsewhere follow once everything is read."""
+    reg = _last(m.get("ledgstregdetails"))
+    gstin = _valid_gstin(m.get("partygstin")) or _valid_gstin(reg.get("gstin"))
+    tax_type = _text(m.get("taxtype"))
+    pan = (_text(m.get("incometaxnumber")) or "").upper().replace(" ", "")
+    currency = _text(m.get("currencyname"))
+    return LedgerInfo(
+        name=name,
+        group=_text(m.get("parent")),
+        gstin=gstin,
+        mailing_name=_text(_last(m.get("ledmailingdetails")).get("mailingname")),
+        duty_head=_text(m.get("gstdutyhead")) if tax_type == "GST" else None,
+        rate=_gst(m)[0],
+        hsn=_hsn(m)[0],
+        tax_type=tax_type,
+        tds_applicable=m.get("istdsapplicable") is True,
+        tds_nature=_text(_last(m.get("tdscategorydetails")).get("categoryname")),
+        tds_rate_name=_text(m.get("tdsratename")) if tax_type == "TDS" else None,
+        tds_deductee=_text(m.get("tdsdeducteetype")),
+        pan=pan if _PAN.fullmatch(pan) else (gstin[2:12] if gstin else None),
+        currency=currency if currency and currency.casefold() not in _RUPEE else None,
+        bill_wise=m["isbillwiseon"] is True if "isbillwiseon" in m else None,
+    )
+
+
 def _take(
     m: Any,
     out: TallyMasters,
     item_links: dict[str, tuple[Link, Link]],
     groups: dict[str, tuple[str | None, str | None]],
-    raw_ledgers: list[tuple[str, dict[str, Any]]],
+    ledger_links: dict[str, tuple[Link, Link]],
     taken: set[tuple[str, str]],
 ) -> str:
     """Take one master. Returns "used", "repeated" or "other" (skipped, or a kind the app does not use)."""
@@ -318,7 +446,8 @@ def _take(
         meta = m.get("metadata") or {}
         groups[name] = (_text(m.get("parent")), _text(meta.get("reservedname")) if isinstance(meta, dict) else None)
     elif kind == "Ledger":
-        raw_ledgers.append((name, m))
+        out.ledgers.append(_ledger(name, m))
+        ledger_links[name] = (_gst(m)[1], _hsn(m)[1])
     elif kind == "Stock Item":
         rate, rate_link = _gst(m)
         hsn, hsn_link = _hsn(m)
@@ -419,6 +548,8 @@ _USED = {
 
 def _label(kinds: dict[str, int]) -> str:
     has = set(kinds)
+    if has and has <= _TRANSACTIONS | {"Other"}:
+        return "Transactions"
     accounting, inventory = "Ledger" in has, bool(has & _INVENTORY)
     if accounting and inventory and has & _STATUTORY:
         return "All Masters"
@@ -433,70 +564,78 @@ def _label(kinds: dict[str, int]) -> str:
     return "Masters"
 
 
-def _messages(raw: bytes) -> list[Any]:
-    if not raw.strip():
-        raise TallyMastersError("empty", "The file is empty.")
-    text = _decode(raw).lstrip("﻿")
-    if text.lstrip().startswith("<"):
-        raise TallyMastersError(
-            "xml_export", "This is an XML export. In TallyPrime choose the JSON format and export again."
-        )
-    try:
-        data = json.loads(text)
-    except (ValueError, RecursionError) as e:
-        raise TallyMastersError("not_json", "This file is not a TallyPrime JSON export.") from e
-    msgs = _find_messages(data)
-    if msgs is None:
-        raise TallyMastersError("not_masters", "No Tally masters found. Export Masters → All Masters as JSON.")
-    if len(msgs) > MAX_MASTERS:
-        raise TallyMastersError("too_many", f"The file has more than {MAX_MASTERS:,} masters.")
-    kinds = {_kind(m) for m in msgs if isinstance(m, dict)}
-    if msgs and kinds <= _TRANSACTIONS | {""}:
-        raise TallyMastersError(
-            "transactions_export", "This file holds vouchers, not masters. In TallyPrime export Masters instead."
-        )
-    return msgs
+@dataclass
+class TallyData:
+    """Everything read from the files chosen together."""
+
+    masters: TallyMasters = field(default_factory=TallyMasters)
+    has_masters: bool = False
+    vouchers: list[VoucherFact] = field(default_factory=list)
+    voucher_count: int = 0  # every voucher, also the ones nothing is learned from
+    voucher_kinds: dict[str, int] = field(default_factory=dict)
+    period: tuple[str, str] | None = None
 
 
-def read_masters(*raws: bytes, names: list[str] | None = None) -> TallyMasters:
-    """Read one or more masters exports of the same Tally company. ``names`` (the file names) only label errors."""
-    if not raws:
-        raise TallyMastersError("empty", "Choose a masters file.")
-    if len(raws) > MAX_FILES:
+def _size(f: BinaryIO) -> int:
+    size = f.seek(0, io.SEEK_END)
+    f.seek(0)
+    return size
+
+
+def read_tally(*files: bytes | BinaryIO, names: list[str] | None = None) -> TallyData:
+    """Read masters and transactions exports of the same Tally company, in any order.
+
+    ``names`` (the file names) only label errors."""
+    if not files:
+        raise TallyMastersError("empty", "Choose the files exported from Tally.")
+    if len(files) > MAX_FILES:
         raise TallyMastersError("too_many_files", f"Choose at most {MAX_FILES} files at a time.")
-    if sum(len(r) for r in raws) > MAX_EXPORT_BYTES:
-        raise TallyMastersError("too_large", "The masters files are larger than 64 MB in all.")
-    files: list[list[Any]] = []
-    for i, raw in enumerate(raws):
+    streams = [io.BytesIO(f) if isinstance(f, bytes) else f for f in files]
+    if sum(_size(f) for f in streams) > MAX_EXPORT_BYTES:
+        raise TallyMastersError(
+            "too_large", "The files are larger than 512 MB in all. Export fewer months of transactions and try again."
+        )
+    data = TallyData()
+    out = data.masters
+    groups: dict[str, tuple[str | None, str | None]] = {}  # name -> (parent, reservedname)
+    taken: set[tuple[str, str]] = set()
+    item_links: dict[str, tuple[Link, Link]] = {}  # stock item -> where its rate and HSN come from
+    ledger_links: dict[str, tuple[Link, Link]] = {}
+    voucher_ids: set[str] = set()
+    masters = 0
+    for i, f in enumerate(streams):
+        kinds: dict[str, int] = defaultdict(int)
+        src = SourceInfo(label="", masters=0)
         try:
-            files.append(_messages(raw))
+            for m in _messages(f):
+                kind = _kind(m) if isinstance(m, dict) else ""
+                if isinstance(m, dict):
+                    kinds[kind or "Other"] += 1
+                if kind in _TRANSACTIONS:
+                    src.vouchers += 1
+                    if data.voucher_count + 1 > MAX_VOUCHERS:
+                        raise TallyMastersError("too_many", f"The files have more than {MAX_VOUCHERS:,} vouchers.")
+                    if _take_voucher(m, data, voucher_ids):
+                        src.used += 1
+                    continue
+                masters += 1
+                if masters > MAX_MASTERS:
+                    raise TallyMastersError("too_many", f"The files have more than {MAX_MASTERS:,} masters.")
+                src.masters += 1
+                took = _take(m, out, item_links, groups, ledger_links, taken)
+                if took == "used":
+                    src.used += 1
+                elif took == "repeated":
+                    src.repeated += 1
         except TallyMastersError as e:
-            if len(raws) == 1:
+            if len(streams) == 1:
                 raise
             label = names[i] if names and i < len(names) and names[i] else f"File {i + 1}"
             raise TallyMastersError(e.code, f"{label}: {e}") from e
-    if sum(len(f) for f in files) > MAX_MASTERS:
-        raise TallyMastersError("too_many", f"The files have more than {MAX_MASTERS:,} masters in all.")
-
-    out = TallyMasters()
-    groups: dict[str, tuple[str | None, str | None]] = {}  # name -> (parent, reservedname)
-    raw_ledgers: list[tuple[str, dict[str, Any]]] = []
-    taken: set[tuple[str, str]] = set()
-    item_links: dict[str, tuple[Link, Link]] = {}  # stock item -> where its rate and HSN come from
-    for msgs in files:
-        kinds: dict[str, int] = defaultdict(int)
-        for m in msgs:
-            if isinstance(m, dict):
-                kinds[_kind(m) or "Other"] += 1
-        src = SourceInfo(label=_label(kinds), masters=len(msgs), kinds=dict(sorted(kinds.items())))
-        for m in msgs:
-            took = _take(m, out, item_links, groups, raw_ledgers, taken)
-            if took == "used":
-                src.used += 1
-            elif took == "repeated":
-                src.repeated += 1
+        src.label, src.kinds = _label(kinds), dict(sorted(kinds.items()))
         out.sources.append(src)
     out.groups = len(groups)
+    data.has_masters = any(s.label != "Transactions" for s in out.sources)
 
     def under(group: str | None) -> str | None:
         seen: set[str] = set()
@@ -510,38 +649,39 @@ def read_masters(*raws: bytes, names: list[str] | None = None) -> TallyMasters:
             group = parent
         return None
 
-    ledger_links: dict[str, tuple[Link, Link]] = {}
-    for name, m in raw_ledgers:
-        group = _text(m.get("parent"))
-        reg = _last(m.get("ledgstregdetails"))
-        gstin = _valid_gstin(m.get("partygstin")) or _valid_gstin(reg.get("gstin"))
-        tax_type = _text(m.get("taxtype"))
-        rate, rate_link = _gst(m)
-        hsn, hsn_link = _hsn(m)
-        ledger_links[name] = (rate_link, hsn_link)
-        pan = (_text(m.get("incometaxnumber")) or "").upper().replace(" ", "")
-        currency = _text(m.get("currencyname"))
-        out.ledgers.append(
-            LedgerInfo(
-                name=name,
-                group=group,
-                under=under(group),
-                gstin=gstin,
-                mailing_name=_text(_last(m.get("ledmailingdetails")).get("mailingname")),
-                duty_head=_text(m.get("gstdutyhead")) if tax_type == "GST" else None,
-                rate=rate,
-                hsn=hsn,
-                tax_type=tax_type,
-                tds_applicable=m.get("istdsapplicable") is True,
-                tds_nature=_text(_last(m.get("tdscategorydetails")).get("categoryname")),
-                tds_rate_name=_text(m.get("tdsratename")) if tax_type == "TDS" else None,
-                tds_deductee=_text(m.get("tdsdeducteetype")),
-                pan=pan if _PAN.fullmatch(pan) else (gstin[2:12] if gstin else None),
-                currency=currency if currency and currency.casefold() not in _RUPEE else None,
-            )
-        )
+    for led in out.ledgers:
+        led.under = under(led.group)
     _resolve(out, item_links, ledger_links)
-    return out
+    return data
+
+
+def _take_voucher(m: dict[str, Any], data: TallyData, seen: set[str]) -> bool:
+    """Take one voucher. Returns whether it is posted and may teach something."""
+    guid = m.get("guid")
+    if isinstance(guid, str) and guid:  # the same voucher in two files (overlapping periods) counts once
+        if guid in seen:
+            return False
+        seen.add(guid)
+    data.voucher_count += 1
+    name = _text(m.get("vouchertypename")) or _kind(m)
+    data.voucher_kinds[name[:MAX_NAME]] = data.voucher_kinds.get(name[:MAX_NAME], 0) + 1
+    fact = condense(m)
+    if fact is None:
+        return False
+    data.vouchers.append(fact)
+    lo, hi = data.period or (fact.date, fact.date)
+    data.period = (min(lo, fact.date), max(hi, fact.date))
+    return True
+
+
+def read_masters(*raws: bytes, names: list[str] | None = None) -> TallyMasters:
+    """Read masters exports only; a transactions export alone is refused."""
+    data = read_tally(*raws, names=names)
+    if not data.has_masters:
+        raise TallyMastersError(
+            "transactions_export", "This file holds vouchers, not masters. In TallyPrime export Masters as well."
+        )
+    return data.masters
 
 
 def _resolve(
@@ -602,9 +742,76 @@ def _quote(names: list[str]) -> str:
     return shown + (f" and {len(names) - 3} more" if len(names) > 3 else "")
 
 
+def _n(count: int, what: str) -> str:
+    return f"{count} {what}{'' if count == 1 else 's'}"
+
+
 def _safe(name: str) -> bool:
     """Scalar ledger settings are format templates; a name with braces can only go in as an override."""
     return "{" not in name and "}" not in name
+
+
+_HEADS = {"CGST": "cgst", "SGST/UTGST": "sgst", "SGST": "sgst", "UTGST": "utgst", "IGST": "igst", "Cess": "cess"}
+MAX_OPTIONS = 12
+
+
+def ledger_book(m: TallyMasters) -> LedgerBook:
+    """What the masters say each ledger is for, kept so that transactions can also be read on a later day."""
+    uses: dict[str, list[str]] = defaultdict(list)
+    groups = {
+        SALES: "sales",
+        PURCHASE: "purchase",
+        DEBTORS: "debtor",
+        CREDITORS: "creditor",
+        FIXED_ASSETS: "asset",
+    }
+    for led in m.ledgers:
+        use = groups.get(led.under or "")
+        if led.under == TAXES:
+            use = "tds" if led.tax_type == "TDS" else _HEADS.get(led.duty_head or "")
+        if use is None and _ROUND.search(led.name):
+            use = "round_off"
+        if use:
+            uses[use].append(led.name)
+    return LedgerBook(
+        uses=dict(uses),
+        ledgers=[led.name for led in m.ledgers],
+        voucher_types={v.name: v.parent for v in m.voucher_types if v.parent},
+    )
+
+
+def masters_from_book(book: LedgerBook, godowns: list[str] | None = None) -> TallyMasters:
+    """The masters as far as ``suggest`` needs them to weigh transactions read later."""
+    groups = {"sales": SALES, "purchase": PURCHASE, "debtor": DEBTORS, "creditor": CREDITORS, "asset": FIXED_ASSETS}
+    heads = {v: k for k, v in _HEADS.items() if k != "SGST/UTGST"}
+    out = TallyMasters(
+        voucher_types=[VoucherTypeInfo(name=n, parent=p) for n, p in book.voucher_types.items()],
+        godowns=list(godowns or []),
+    )
+    for use, names in book.uses.items():
+        for name in names:
+            out.ledgers.append(
+                LedgerInfo(
+                    name=name,
+                    under=groups.get(use) or (TAXES if use in heads or use == "tds" else None),
+                    duty_head=heads.get(use),
+                    tax_type="TDS" if use == "tds" else "GST" if use in heads else None,
+                )
+            )
+    return out
+
+
+def _narrow(names: list[str], used: Mapping[str, int]) -> list[str]:
+    """Of several ledgers that could serve, those the company's own bills go to."""
+    booked = {n: used[n] for n in names if n in used}
+    if not booked:
+        return names
+    plain = {n: c for n, c in booked.items() if _rate_in(n) is None}
+    rated = [n for n in names if _rate_in(n) is not None]
+    if not plain:
+        return rated  # rate-wise ledgers are used; a plain one beside them is not
+    top = dominant(plain)
+    return [top] if top else [*plain, *(rated if any(n in booked for n in rated) else [])]
 
 
 class _Mapper:
@@ -612,6 +819,7 @@ class _Mapper:
         self.mapping: dict[str, Any] = {}
         self.overrides: dict[str, str] = {}
         self.notes: list[str] = []
+        self.questions: list[Question] = []
 
     def set_rateless(self, field: str, key: str, name: str) -> None:
         if _safe(name):
@@ -619,8 +827,45 @@ class _Mapper:
         else:
             self.overrides[key] = name
 
-    def place(self, field: str, key: str, label: str, names: list[str], *, half: bool = False) -> bool:
-        """Put ledgers of one use (e.g. local sales) into the mapping. Returns whether anything was set."""
+    def ask_ledger(
+        self, field: str, key: str, label: str, names: list[str], used: Mapping[str, int] | None = None
+    ) -> None:
+        """Several ledgers fit and nothing decides. The most used one stands until the person answers."""
+        counts = used or {}
+        ordered = sorted(names, key=lambda n: (-counts.get(n, 0), n.casefold()))[:MAX_OPTIONS]
+        self.questions.append(
+            Question(
+                id=f"ledger:{key}",
+                text=f"Which ledger do {label} go to?",
+                options=[
+                    Choice(
+                        label=n,
+                        detail=_n(counts[n], "bill") + " in Tally" if counts.get(n) else None,
+                        apply={field: n} if _safe(n) else {"overrides": {key: n}},
+                    )
+                    for n in ordered
+                ],
+                default=0 if counts.get(ordered[0]) else None,
+            )
+        )
+        if counts.get(ordered[0]):
+            self.set_rateless(field, key, ordered[0])
+
+    def place(
+        self,
+        field: str,
+        key: str,
+        label: str,
+        names: list[str],
+        *,
+        half: bool = False,
+        used: Mapping[str, int] | None = None,
+        by_rate_used: Mapping[str, Mapping[str, int]] | None = None,
+    ) -> bool:
+        """Put ledgers of one use (e.g. local sales) into the mapping. Returns whether anything was set.
+
+        ``used``: how many bills went to each; ``by_rate_used``: the same per GST rate."""
+        names = _narrow(names, used or {})
         rateless = [n for n in names if _rate_in(n) is None]
         by_rate: dict[Decimal, list[str]] = defaultdict(list)
         for n in names:
@@ -632,7 +877,12 @@ class _Mapper:
             self.set_rateless(field, key, rateless[0])
             done = True
         elif len(rateless) > 1:
-            self.notes.append(f"Several {label} ledgers ({_quote(rateless)}): choose one in the ledger settings.")
+            per_rate = {r: top for r, c in (by_rate_used or {}).items() if (top := dominant(c))}
+            if per_rate and len(per_rate) == len(by_rate_used or {}) and len(set(per_rate.values())) > 1:
+                # e.g. 5% bills always in one ledger and 18% bills in another, though neither name says so
+                self.overrides.update({f"{key}:{r}": n for r, n in per_rate.items()})
+            self.ask_ledger(field, key, label, rateless, used)
+            done = field in self.mapping or key in self.overrides
         if by_rate:
             # "Sales @5%", "Sales @18%" → the template "Sales @{rate}%" covers every rate, including new ones
             placeholder = "{half}" if half else "{rate}"
@@ -651,25 +901,37 @@ class _Mapper:
                         self.overrides[f"{key}:{fmt_rate(r)}"] = ns[0]
                         done = True
                     else:
-                        self.notes.append(f"Several {label} ledgers at {fmt_rate(r)}% ({_quote(ns)}): choose one.")
+                        self.notes.append(f"Several ledgers for {label} at {fmt_rate(r)}% ({_quote(ns)}): choose one.")
         return done
 
 
-def suggest(m: TallyMasters) -> Suggestion:
+_NATURES = {"local": "", "interstate": "_interstate", "exempt": "_exempt", "export": "_export"}
+
+
+def suggest(m: TallyMasters, learned: Learned | None = None) -> Suggestion:
+    """A company's details and ledger settings: what its masters hold, as its vouchers (if read) show it is used."""
     s = Suggestion(sources=m.sources)
+    seen = learned or Learned()
     s.gstins = [r.gstin for r in m.gst_registrations]
     s.state_code = s.gstins[0][:2] if s.gstins else None
     s.pans = list(dict.fromkeys(g[2:12] for g in s.gstins))
     mp = _Mapper()
 
     # sales and purchase ledgers: local, interstate, exempt
-    for key, group, label in (("sales", SALES, "sales"), ("purchase", PURCHASE, "purchase")):
+    for key, group, label in (("sales", SALES, "sales"), ("purchase", PURCHASE, "purchases")):
         local: list[str] = []
         inter: list[str] = []
         exempt: list[str] = []
         export: list[str] = []
+        used = {n: seen.ledgers.get(f"{key}:{n}", {}) for n in _NATURES}
+        buckets = {"local": local, "interstate": inter, "exempt": exempt, "export": export}
         for led in m.ledgers:
             if led.under != group:
+                continue
+            booked = [n for n, c in used.items() if led.name in c and (key == "sales" or n != "export")]
+            if booked:  # what the company does with it beats what its name suggests
+                for n in booked:
+                    buckets[n].append(led.name)
                 continue
             if key == "sales" and _EXPORT.search(led.name):
                 export.append(led.name)
@@ -681,29 +943,49 @@ def suggest(m: TallyMasters) -> Suggestion:
                 inter.append(led.name)
             else:
                 local.append(led.name)
-        found_local = mp.place(f"{key}_ledger", key, f"local {label}", local)
-        found_inter = mp.place(f"{key}_ledger_interstate", f"{key}_interstate", f"interstate {label}", inter)
+
+        def by_rate(nature: str, side: str = key) -> dict[str, dict[str, int]]:
+            head = f"{side}:{nature}:"
+            return {k[len(head) :]: c for k, c in seen.ledgers_by_rate.items() if k.startswith(head)}
+
+        found_local = mp.place(
+            f"{key}_ledger", key, f"{label} within the state", local, used=used["local"], by_rate_used=by_rate("local")
+        )
+        found_inter = mp.place(
+            f"{key}_ledger_interstate",
+            f"{key}_interstate",
+            f"interstate {label}",
+            inter,
+            used=used["interstate"],
+            by_rate_used=by_rate("interstate"),
+        )
         if found_local and not found_inter and not inter:
             # one ledger for every sale/purchase: interstate entries use it too
             mp.mapping[f"{key}_ledger_interstate"] = None
+        exempt = _narrow(exempt, used["exempt"])
         if len(exempt) == 1:
             mp.set_rateless(f"{key}_ledger_exempt", f"{key}_exempt", exempt[0])
         elif exempt:
-            mp.notes.append(f"Several exempt {label} ledgers ({_quote(exempt)}): choose one in the ledger settings.")
+            mp.ask_ledger(
+                f"{key}_ledger_exempt", f"{key}_exempt", f"exempt and nil-rated {label}", exempt, used["exempt"]
+            )
+        elif "{" not in mp.mapping.get(f"{key}_ledger", "{"):
+            # no ledger kept for exempt bills, and one ledger for every rate: exempt bills go there too
+            mp.mapping[f"{key}_ledger_exempt"] = mp.mapping[f"{key}_ledger"]
         if not local and not inter:
-            mp.notes.append(f"No {label} ledger under {group}; the default names stay until you set them.")
+            mp.notes.append(f"No {key} ledger under {group}; the standard names stay until you set them.")
+        export = _narrow(export, used["export"])
         if len(export) == 1 and _safe(export[0]):
             mp.mapping["sales_ledger_export"] = export[0]
         elif export:
-            mp.notes.append(f"Several export sales ledgers ({_quote(export)}): choose one in the ledger settings.")
+            mp.ask_ledger("sales_ledger_export", "sales_export", "export sales", export, used["export"])
 
     # GST duty ledgers, split by input/output when the name says so
-    heads = {"CGST": "cgst", "SGST/UTGST": "sgst", "SGST": "sgst", "UTGST": "utgst", "IGST": "igst", "Cess": "cess"}
     duty: dict[tuple[str, str], list[str]] = defaultdict(list)  # (direction|"both", head) -> names
     for led in m.ledgers:
         if led.under != TAXES:
             continue
-        head = heads.get(led.duty_head or "")
+        head = _HEADS.get(led.duty_head or "")
         if head is None:
             continue
         if head == "sgst" and re.search(r"utgst", led.name, re.I):
@@ -724,7 +1006,7 @@ def suggest(m: TallyMasters) -> Suggestion:
             mp.place(
                 f"{direction}_{head}",
                 f"{direction}_{head}",
-                f"{direction} {head.upper()}",
+                f"{direction} {head.upper()} amounts",
                 names,
                 half=head in ("cgst", "sgst", "utgst"),
             )
@@ -736,9 +1018,11 @@ def suggest(m: TallyMasters) -> Suggestion:
     if len(rounding) == 1:
         mp.set_rateless("round_off_ledger", "round_off", rounding[0])
     elif len(rounding) > 1:
-        mp.notes.append(f"Several round-off ledgers ({_quote(rounding)}): choose one in the ledger settings.")
+        mp.ask_ledger("round_off_ledger", "round_off", "round-off amounts", rounding)
     else:
-        mp.notes.append("No round-off ledger found; “Round Off” is used and must exist in Tally if needed.")
+        mp.notes.append(
+            "No round-off ledger in Tally. If a bill needs one, “Round Off” is in the masters file to import."
+        )
 
     # parties: link each GSTIN (and a distinct mailing name) to the exact Tally ledger
     by_gstin: dict[str, set[str]] = defaultdict(set)
@@ -751,7 +1035,10 @@ def suggest(m: TallyMasters) -> Suggestion:
         if led.under in (DEBTORS, CREDITORS) and led.mailing_name and led.mailing_name != led.name:
             by_mailing[led.mailing_name].add(led.name)
     parties = {g: next(iter(ns)) for g, ns in by_gstin.items() if len(ns) == 1}
-    clashes = [g for g, ns in by_gstin.items() if len(ns) > 1]
+    for g, name in seen.party_gstins.items():  # a GSTIN only the vouchers have, or the ledger in use of several
+        if g not in by_gstin or name in by_gstin[g]:
+            parties[g] = name
+    clashes = [g for g, ns in by_gstin.items() if len(ns) > 1 and g not in parties]
     if parties:
         mp.mapping["party_ledger_by_gstin"] = dict(sorted(parties.items()))
     by_name = {n: next(iter(ls)) for n, ls in by_mailing.items() if len(ls) == 1}
@@ -759,8 +1046,12 @@ def suggest(m: TallyMasters) -> Suggestion:
         mp.mapping["party_ledger_by_name"] = dict(sorted(by_name.items()))
     if clashes:
         mp.notes.append(
-            f"{len(clashes)} GSTIN(s) are on more than one ledger (e.g. {clashes[0]}); those parties are not linked."
+            f"{_n(len(clashes), 'GSTIN')} on more than one ledger, e.g. {clashes[0]}. Parties with such a GSTIN are not linked."
         )
+
+    # suppliers whose bills always go to one expense ledger
+    if seen.supplier_ledgers:
+        mp.mapping["purchase_ledger_by_party"] = dict(seen.supplier_ledgers)
 
     # services bought: a purchase line's SAC leads to the expense ledger that has that SAC in Tally
     by_sac: dict[str, set[str]] = defaultdict(set)
@@ -804,6 +1095,9 @@ def suggest(m: TallyMasters) -> Suggestion:
         for led in m.ledgers
         if led.tds_applicable and led.tds_nature and led.tds_nature.casefold() in canonical
     }
+    for expense, nature in seen.tds_natures.items():  # natures chosen in the voucher, not set on the ledger
+        if nature.casefold() in canonical:
+            tds_ledgers.setdefault(expense, canonical[nature.casefold()])
     tds_parties = {
         led.name: {"deductee": led.tds_deductee, "has_pan": bool(led.pan)}
         for led in m.ledgers
@@ -816,19 +1110,38 @@ def suggest(m: TallyMasters) -> Suggestion:
             tds_nature_by_ledger=dict(sorted(tds_ledgers.items())),
             tds_parties=dict(sorted(tds_parties.items())),
         )
-        mp.notes.append(
-            f"TDS is deducted on purchase bills from {len(tds_parties)} party(ies) with TDS on in Tally, for "
-            f"expenses under {len(tds_ledgers)} ledger(s), at the rates in Tally. Turn it off in the ledger settings "
-            "if the firm books TDS at payment."
-        )
+        if not seen.tds_on_bill:
+            never = seen.tds_not_on_bill >= 3
+            mp.mapping["deduct_tds"] = not never
+            if not never:
+                mp.questions.append(
+                    Question(
+                        id="tds",
+                        text="When does this company deduct TDS?",
+                        help=f"TDS is on for {_n(len(tds_parties), 'supplier')} in Tally. Rates and limits come from there.",
+                        options=[
+                            Choice(
+                                label="On the bill",
+                                detail="The bill is booked with TDS deducted",
+                                apply={"deduct_tds": True},
+                            ),
+                            Choice(
+                                label="When paying",
+                                detail="The bill is booked in full; TDS is entered in Tally at payment",
+                                apply={"deduct_tds": False},
+                            ),
+                        ],
+                        default=0,
+                    )
+                )
 
     # party ledgers kept in a foreign currency cannot be written by the template (no currency columns)
     foreign = {led.name: led.currency for led in m.ledgers if led.currency and led.under in (DEBTORS, CREDITORS)}
     if foreign:
         mp.mapping["foreign_currency_ledgers"] = dict(sorted(foreign.items()))
         mp.notes.append(
-            f"{len(foreign)} party ledger(s) are kept in a foreign currency ({_quote(list(foreign))}); their "
-            "invoices are not exported and must be entered in Tally."
+            f"{'1 party' if len(foreign) == 1 else f'{len(foreign)} parties'} in a foreign currency "
+            f"({_quote(list(foreign))}). Enter their invoices in Tally: they are not exported."
         )
 
     # units: Tally's UQC (NOS) and the unit's own name both lead to the unit
@@ -847,12 +1160,33 @@ def suggest(m: TallyMasters) -> Suggestion:
     vt: dict[str, str] = {}
     for cat, parent in _VOUCHER_PARENTS.items():
         active = [v.name for v in m.voucher_types if v.parent == parent and v.active]
-        if parent in active:
+        counts = {n: c for n, c in seen.voucher_types.get(cat, {}).items() if n in active or n == parent}
+        in_use = dominant(counts)
+        if in_use:
+            vt[cat] = in_use
+        elif parent in active and not counts:
             vt[cat] = parent
         elif len(active) == 1:
             vt[cat] = active[0]
         elif len(active) > 1:
-            mp.notes.append(f"Several {parent} voucher types ({_quote(active)}): choose one in the ledger settings.")
+            ordered = sorted(active, key=lambda n: (-counts.get(n, 0), n.casefold()))[:MAX_OPTIONS]
+            mp.questions.append(
+                Question(
+                    id=f"voucher_type:{cat}",
+                    text=f"Which voucher type is used for {_TYPE_LABELS[cat]}?",
+                    options=[
+                        Choice(
+                            label=n,
+                            detail=_n(counts[n], "voucher") + " in Tally" if counts.get(n) else None,
+                            apply={"voucher_type_names": {cat: n}},
+                        )
+                        for n in ordered
+                    ],
+                    default=0 if counts.get(ordered[0]) else None,
+                )
+            )
+            if counts.get(ordered[0]):
+                vt[cat] = ordered[0]
     if vt:
         mp.mapping["voucher_type_names"] = vt
         auto = [
@@ -867,37 +1201,24 @@ def suggest(m: TallyMasters) -> Suggestion:
                 "those voucher types."
             )
 
-    # godown: every stock line carries one (the same file layout for every company). The primary godown is
-    # "Main Location"; only where it was renamed does the company need another name
-    if m.godowns and not any(g.casefold() == "main location" for g in m.godowns):
-        if len(m.godowns) == 1:
-            mp.mapping["godown"] = m.godowns[0]
-        else:
-            mp.notes.append(
-                f"No “Main Location” godown in Tally ({_quote(m.godowns)}): choose the godown for stock lines."
-            )
-    elif len(m.godowns) > 1:
-        mp.notes.append(
-            f"{len(m.godowns)} godowns in Tally ({_quote(m.godowns)}); stock lines are placed in “Main Location”. "
-            "Change it in the ledger settings, or move stock in Tally."
-        )
+    _suggest_stock(m, seen, mp)
+
+    # bills are raised by reference only where the parties are kept bill by bill
+    parties_kept = [led.bill_wise for led in m.ledgers if led.under in (DEBTORS, CREDITORS)]
+    if False in parties_kept and True not in parties_kept:
+        mp.mapping["bill_by_bill"] = False
 
     # batch-wise stock items: the template carries no batch the invoice could give, so say which they are
     batch = sorted(i.name for i in m.stock_items if i.batch_wise)
     if batch:
         mp.mapping["batch_items"] = batch
         mp.notes.append(
-            f"{len(batch)} stock item(s) are kept in batches ({_quote(batch)}); their lines are exported without a "
-            "batch and Tally may hold those vouchers until one is given."
+            f"{_n(len(batch), 'stock item')} kept in batches ({_quote(batch)}). The export has no batch, so Tally may "
+            "hold those vouchers until one is given."
         )
 
     if mp.overrides:
         mp.mapping["overrides"] = dict(sorted(mp.overrides.items()))
-    if m.stock_items:
-        mp.notes.append(
-            f"{len(m.stock_items)} stock item(s) read. Exports name items as printed on the invoice; turn on "
-            "inventory only if those names match Tally."
-        )
     labels = {src.label for src in m.sources}
     if not m.ledgers:
         mp.notes.append(
@@ -911,6 +1232,7 @@ def suggest(m: TallyMasters) -> Suggestion:
         mp.notes.append("No inventory masters read; add Inventory Masters if this company keeps stock items in Tally.")
     s.ledger_mapping = mp.mapping
     s.notes = mp.notes
+    s.questions = mp.questions
     s.counts = {
         "files": len(m.sources),
         "gst_registrations": len(m.gst_registrations),
@@ -925,7 +1247,125 @@ def suggest(m: TallyMasters) -> Suggestion:
         "godowns": len(m.godowns),
         "groups": m.groups,
     }
+    if learned is not None:
+        s.counts |= {
+            "vouchers": learned.vouchers,
+            "bills": len(learned.bills),
+            "suppliers_learned": len(learned.supplier_ledgers),
+        }
     return s
+
+
+def _suggest_stock(m: TallyMasters, seen: Learned, mp: _Mapper) -> None:
+    """Whether bills are entered with stock items, and the godown their lines go to."""
+    yes = Choice(
+        label="With stock items",
+        detail="Item, quantity and rate; stock goes up and down",
+        apply={"use_inventory": True},
+    )
+    no = Choice(label="Amounts only", detail="Only the ledgers; stock is not touched", apply={"use_inventory": False})
+    booked = {"with": seen.with_items, "without": seen.without_items}
+    total = seen.with_items + seen.without_items
+    way = dominant(booked)
+    if way:
+        mp.mapping["use_inventory"] = way == "with"
+    elif total or m.stock_items:
+        # no bills to go by: a company that keeps stock items uses them
+        mostly = seen.with_items > seen.without_items if total else True
+        if total:
+            mp.mapping["use_inventory"] = mostly
+        mp.questions.append(
+            Question(
+                id="stock",
+                text="How are goods bills entered in Tally?",
+                help=(
+                    f"In Tally, {_n(seen.with_items, 'bill')} with stock items and {seen.without_items} without."
+                    if total
+                    else f"Tally has {_n(len(m.stock_items), 'stock item')}."
+                ),
+                options=[yes, no],
+                default=0 if mostly else 1,
+            )
+        )
+    if not m.godowns or mp.mapping.get("use_inventory") is False:
+        return
+    # every stock line carries a godown (the same file layout for every company). The primary one is "Main
+    # Location" unless it was renamed
+    main = next((g for g in m.godowns if g.casefold() == "main location"), None)
+    used = {g: c for g, c in seen.godowns.items() if g in m.godowns}
+    top = dominant(used) or (m.godowns[0] if len(m.godowns) == 1 else None)
+    usual = top or (max(used, key=lambda g: (used[g], g)) if used else main)
+    elsewhere = {p: g for p, g in seen.supplier_godowns.items() if g != usual and g in m.godowns}
+    if elsewhere:
+        mp.mapping["godown_by_party"] = elsewhere
+    if top:
+        if top != main:
+            mp.mapping["godown"] = top
+        return
+    ordered = sorted(m.godowns, key=lambda g: (-used.get(g, 0), g != main, g.casefold()))[:MAX_OPTIONS]
+    if used and ordered[0] != main:
+        mp.mapping["godown"] = ordered[0]
+    mp.questions.append(
+        Question(
+            id="godown",
+            text="Which godown do stock lines go to?",
+            help="You can move stock between godowns in Tally later.",
+            options=[
+                Choice(label=g, detail=_n(used[g], "bill") + " in Tally" if used.get(g) else None, apply={"godown": g})
+                for g in ordered
+            ],
+            default=0 if used or main else None,
+        )
+    )
+
+
+# what transactions alone can settle for a company whose masters were read before
+_FROM_VOUCHERS = {
+    "overrides",
+    "voucher_type_names",
+    "party_ledger_by_gstin",
+    "purchase_ledger_by_party",
+    "use_inventory",
+    "godown",
+    "godown_by_party",
+    *(f"{side}_ledger{suffix}" for side in ("sales", "purchase") for suffix in _NATURES.values()),
+}
+
+
+def suggest_later(book: LedgerBook, learned: Learned, godowns: list[str], *, tds_set: bool) -> Suggestion:
+    """What transactions add to a company whose masters were read before: only what the vouchers themselves show."""
+    s = suggest(masters_from_book(book, godowns), learned)
+    for k in list(s.ledger_mapping):
+        if k not in _FROM_VOUCHERS:
+            del s.ledger_mapping[k]
+    # with nothing in the vouchers for a ledger, what was chosen when the masters were read stands
+    for side in ("sales", "purchase"):
+        for nature, suffix in _NATURES.items():
+            if not learned.ledgers.get(f"{side}:{nature}"):
+                s.ledger_mapping.pop(f"{side}_ledger{suffix}", None)
+    if not learned.voucher_types:
+        s.ledger_mapping.pop("voucher_type_names", None)
+    if not learned.godowns:
+        s.ledger_mapping.pop("godown", None)
+    if tds_set and learned.tds_on_bill:
+        s.ledger_mapping["deduct_tds"] = True
+    elif tds_set and learned.tds_not_on_bill >= 3:
+        s.ledger_mapping["deduct_tds"] = False
+    s.questions = [q for q in s.questions if q.default is not None and (q.id != "godown" or learned.godowns)]
+    s.notes = []
+    s.counts = {k: v for k, v in s.counts.items() if k in ("files", "vouchers", "bills", "suppliers_learned")}
+    return s
+
+
+def learn_from(data: TallyData, book: LedgerBook, tds_parties: Iterable[str] = ()) -> Learned:
+    """What the vouchers read teach, with the file's totals for the person to check."""
+    out = learn(data.vouchers, book, tds_parties=tds_parties)
+    out.vouchers = data.voucher_count
+    out.skipped = data.voucher_count - len(data.vouchers)
+    out.by_type = dict(sorted(data.voucher_kinds.items(), key=lambda kv: (-kv[1], kv[0])))
+    if data.period:
+        out.date_from, out.date_to = data.period
+    return out
 
 
 # ------------------------------------------------------------------------------------------ checking an export
@@ -938,6 +1378,15 @@ def master_names(m: TallyMasters) -> dict[str, list[str]]:
         "Unit": sorted({u.name for u in m.units}),
         "Godown": sorted(set(m.godowns)),
     }
+
+
+def item_units(m: TallyMasters) -> dict[str, str | None]:
+    """Each stock item's unit in Tally, kept with the company: an item is written in the unit Tally counts it in."""
+    return {i.name: i.unit for i in m.stock_items}
+
+
+def items_by_key(units: Mapping[str, str | None]) -> dict[str, TallyItem]:
+    return {name_key(n): TallyItem(n, u) for n, u in units.items()}
 
 
 def gst_rates(m: TallyMasters) -> dict[str, dict[str, str]]:
@@ -958,8 +1407,7 @@ def gst_rates(m: TallyMasters) -> dict[str, dict[str, str]]:
 RATE_MISMATCH = "tally_rate_mismatch"
 
 
-def _key(name: str) -> str:
-    return " ".join(name.split()).casefold()
+_key = name_key
 
 
 def rate_mismatches(

@@ -50,6 +50,8 @@ export interface SaveOutcome {
   path?: string;
 }
 
+export type ExportPart = 'vouchers' | 'masters';
+
 export type TallyMastersOutcome = { cancelled: true } | { cancelled: false; suggestion: TallyMastersSuggestion };
 
 export type UsersFileOutcome = { cancelled: true } | { cancelled: false; name: string; people: ImportedPerson[] };
@@ -71,13 +73,17 @@ export interface IpBridge {
   chooseAndUploadFiles(batchId: string): Promise<Result<UploadOutcome>>;
   /** Upload files dropped onto the window (the preload resolves them to paths; the renderer never sees paths). */
   uploadDroppedFiles(batchId: string, files: File[]): Promise<Result<UploadOutcome>>;
-  saveExport(exportId: string, sha256?: string): Promise<Result<SaveOutcome>>;
+  /** Save an export's vouchers workbook, or (`masters`) the masters to import before it. */
+  saveExport(exportId: string, sha256?: string, part?: ExportPart): Promise<Result<SaveOutcome>>;
   /** Show a file this window saved (an export) in Explorer or Finder. Any other path is refused. */
   showSavedFile(path: string): Promise<Result<null>>;
   /** Put plain text on the clipboard (the window has no clipboard permission of its own). */
   copyText(text: string): Promise<Result<null>>;
-  /** Choose a TallyPrime masters export (JSON); the service on this server reads it and suggests the details. */
-  chooseTallyMasters(): Promise<Result<TallyMastersOutcome>>;
+  /**
+   * Choose TallyPrime exports (JSON), masters and transactions; the service on this server reads them and suggests
+   * the details. Transactions alone need the masters read before: for `companyId`, or in the reading `previous`.
+   */
+  chooseTallyMasters(companyId?: string, previous?: string): Promise<Result<TallyMastersOutcome>>;
   /** Save the Users template (Excel or CSV) where the Firm Admin chooses. */
   saveUsersTemplate(kind: 'xlsx' | 'csv'): Promise<Result<SaveOutcome>>;
   /** Choose a filled-in Users template; the service reads and checks it. Nobody is created. */

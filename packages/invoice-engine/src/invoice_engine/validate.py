@@ -167,7 +167,7 @@ def validate_invoice(inv: ExtractedInvoice, cfg: ValidationConfig | None = None,
                 Issue(
                     code="future_date",
                     severity="error",
-                    message=f"Invoice date {inv_date} is in the future.",
+                    message=f"Invoice date {inv_date:%d-%m-%Y} is in the future.",
                     fields=["document.invoice_date"],
                 )
             )
@@ -176,7 +176,7 @@ def validate_invoice(inv: ExtractedInvoice, cfg: ValidationConfig | None = None,
                 Issue(
                     code="old_invoice",
                     severity="warning",
-                    message=f"Invoice date {inv_date} is unusually old.",
+                    message=f"Invoice date {inv_date:%d-%m-%Y} is unusually old.",
                     fields=["document.invoice_date"],
                 )
             )

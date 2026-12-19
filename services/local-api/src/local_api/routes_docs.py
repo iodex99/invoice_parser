@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import hashlib
 import io
+import logging
 from datetime import date, timedelta
 from pathlib import Path
 from typing import Annotated, Any, Literal
@@ -18,11 +19,13 @@ from sqlalchemy import Float, String, cast, func, or_, select, update
 from sqlalchemy.orm import object_session
 from sqlalchemy.orm.exc import StaleDataError
 from tally_templates.masters import missing_masters
+from tally_templates.masters_book import MastersPlan, file_digest, plan_masters, write_masters_workbook
 from tally_templates.package import ExportItem, PackageVerificationError, build_export_workbook
-from tally_templates.vouchers import BuildIssue, LedgerMapping, build_voucher
+from tally_templates.vouchers import BuildIssue, LedgerMapping
 
 from . import audit
 from .access import can_see, visible
+from .booking import build_document, tally_items
 from .company_masters import known_names
 from .db import Batch, Company, Document, Export, Job, LearningRule, User, new_id, utcnow
 from .deps import (
@@ -43,7 +46,6 @@ from .processing import (
     UploadRejected,
     apply_edits,
     apply_item_ops,
-    effective_classification,
     enqueue,
     evaluate_document,
     iter_exportable,
@@ -52,9 +54,11 @@ from .processing import (
     safe_display_name,
     store_upload,
 )
-from .retention import DeletionError, delete_batch, delete_document, delete_export
+from .retention import DeletionError, delete_batch, delete_document, delete_export, masters_path
 from .routes_auth import Strict
+from .tally_files import IN_TALLY, find_bill, in_tally_issue
 
+log = logging.getLogger(__name__)
 router = APIRouter(prefix="/api")
 
 IST = ZoneInfo("Asia/Kolkata")
@@ -852,13 +856,15 @@ def create_export(company_id: str, body: ExportIn, p: CanExport, db: DbDep, stat
     items: list[ExportItem] = []
     by_ref: dict[str, Document] = {}
     gstin = c.gstins[0] if c.gstins else None
+    in_stock = tally_items(c)
     for d in docs:
-        inv = load_invoice(d)
-        cls = effective_classification(inv, c, (d.classification or {}).get("override_category"))
         ref = f"{d.id[:8]}"
         by_ref[ref] = d
-        r = build_voucher(inv, cls, mapping, company_state_code=c.state_code, source_ref=ref)
+        inv, cls, r = build_document(c, d, mapping, in_stock)
         issues = list(r.issues)
+        booked = find_bill(db, c, inv, cls, mapping)
+        if booked:
+            issues.append(BuildIssue(IN_TALLY, in_tally_issue(booked).message, "warning"))
         if r.voucher is None and not issues:
             issues.append(BuildIssue("not_built", "The voucher could not be built."))
         items.append(ExportItem(ref, d.original_name, gstin, r.voucher, issues))
@@ -882,6 +888,12 @@ def create_export(company_id: str, body: ExportIn, p: CanExport, db: DbDep, stat
             "verification_failed",
             "The export failed its own checks and was not released. Nothing was marked exported.",
         ) from e
+    # checked against the masters read from the client's Tally, when the company has them, and those added by hand
+    # since (created in Tally after the file was read)
+    missing = (
+        missing_masters(summary.masters, known_names(c.tally_masters, c.added_masters)) if c.tally_masters else None
+    )
+    masters_file = _write_masters(items, missing, mapping, masters_path(out))
     exported_refs = {i.source_ref for i in items if i.exportable}
     digest = hashlib.sha256(out.read_bytes()).hexdigest()
     exp = Export(
@@ -896,13 +908,8 @@ def create_export(company_id: str, body: ExportIn, p: CanExport, db: DbDep, stat
             "workbooks": [{"name": w.name, "vouchers": w.vouchers, "rows": w.rows} for w in summary.workbooks],
             "warnings": summary.warnings[:200],
             "masters": summary.masters,
-            # checked against the masters read from the client's Tally, when the company has them, and those added
-            # by hand since (created in Tally after the file was read)
-            "masters_missing": (
-                missing_masters(summary.masters, known_names(c.tally_masters, c.added_masters))
-                if c.tally_masters
-                else None
-            ),
+            "masters_missing": missing,
+            "masters_file": masters_file,
             "masters_checked_at": c.tally_masters.get("imported_at") if c.tally_masters else None,
             "excluded": [
                 {
@@ -933,8 +940,29 @@ def create_export(company_id: str, body: ExportIn, p: CanExport, db: DbDep, stat
     except StaleDataError as e:
         db.rollback()
         out.unlink(missing_ok=True)
+        masters_path(out).unlink(missing_ok=True)
         raise api_error(status.HTTP_409_CONFLICT, "stale", "Documents changed during export. Try again.") from e
     return export_out(exp)
+
+
+def _write_masters(
+    items: list[ExportItem], missing: dict[str, list[str]] | None, mapping: LedgerMapping, path: Path
+) -> dict[str, Any] | None:
+    """The masters the export needs and Tally lacks, as a second workbook to import first. None when nothing is
+    missing, or when that is not known. A workbook that fails its checks is not offered: everything is then left to
+    be created by hand."""
+    if not missing:
+        return None
+    vouchers = [i.voucher for i in items if i.exportable and i.voucher]
+    plan = plan_masters(vouchers, missing, bill_wise=mapping.bill_by_bill)
+    if plan.create and not write_masters_workbook(plan.create, path).passed:
+        log.error("the masters workbook failed its checks and was not released")
+        path.unlink(missing_ok=True)
+        plan = MastersPlan(create=[], by_hand=missing)
+    created: dict[str, list[str]] = {}
+    for m in plan.create:
+        created.setdefault(m.kind, []).append(m.name)
+    return {"created": created, "by_hand": plan.by_hand, "sha256": file_digest(path) if plan.create else None}
 
 
 @router.get("/companies/{company_id}/exports")
@@ -945,24 +973,32 @@ def list_exports(company_id: str, p: CanView, db: DbDep) -> list[dict[str, Any]]
 
 
 @router.get("/exports/{export_id}/download")
-def download_export(export_id: str, p: CanExport, db: DbDep, state: StateDep) -> FileResponse:
+def download_export(
+    export_id: str, p: CanExport, db: DbDep, state: StateDep, part: Literal["vouchers", "masters"] = "vouchers"
+) -> FileResponse:
+    """The vouchers workbook, or (``part=masters``) the workbook of masters to import before it."""
     e = db.get(Export, export_id)
     if e is None or not can_see(db, p.user, e.company_id):
         raise api_error(status.HTTP_404_NOT_FOUND, "not_found", "Export not found.")
-    path = Path(e.path).resolve()
+    path, digest = Path(e.path).resolve(), e.sha256
+    if part == "masters":
+        path, digest = masters_path(path), str(((e.summary or {}).get("masters_file") or {}).get("sha256") or "")
+        if not digest:
+            raise api_error(status.HTTP_404_NOT_FOUND, "not_found", "This export has no masters file.")
     if not path.is_relative_to(state.settings.exports_dir.resolve()) or not path.exists():
         raise api_error(status.HTTP_404_NOT_FOUND, "not_found", "The export file is missing.")
-    if hashlib.sha256(path.read_bytes()).hexdigest() != e.sha256:
+    if hashlib.sha256(path.read_bytes()).hexdigest() != digest:
         raise api_error(status.HTTP_409_CONFLICT, "tampered", "The export file was changed after it was created.")
     # Downloading does not use the export up: it can be downloaded again at any time, by anyone who may export.
-    audit.record(db, "export.downloaded", user=p.user, entity="export", entity_id=e.id)
+    audit.record(db, "export.downloaded", user=p.user, entity="export", entity_id=e.id, details={"part": part})
     db.commit()
     c = db.get(Company, e.company_id)
     safe = "".join(ch if ch.isalnum() else "_" for ch in (c.name if c else "export"))[:60]
     stamp = (aware(e.created_at) or utcnow()).astimezone(IST)  # stored UTC; SQLite gives it back without a zone
     if path.suffix == ".zip":  # made before exports became a single workbook
         return FileResponse(path, media_type="application/zip", filename=f"Tally_{safe}_{stamp:%Y%m%d_%H%M}.zip")
-    return FileResponse(path, media_type=XLSX_MEDIA_TYPE, filename=f"Tally_{safe}_{stamp:%d-%m-%Y_%H%M}.xlsx")
+    prefix = "Tally_masters" if part == "masters" else "Tally"
+    return FileResponse(path, media_type=XLSX_MEDIA_TYPE, filename=f"{prefix}_{safe}_{stamp:%d-%m-%Y_%H%M}.xlsx")
 
 
 @router.delete("/exports/{export_id}")

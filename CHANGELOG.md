@@ -5,6 +5,17 @@ All notable changes. Versions follow semantic versioning. Dates are IST.
 ## [Unreleased]
 
 ### Added
+- **A company is set up from two TallyPrime files: masters and transactions** (JSON, read together or one after the
+  other). The transactions show how the client books: the sales and purchase ledgers in use, the ledger each
+  supplier's bills go to, stock items or amounts only, godown, voucher types and TDS. The form sums it up as *How this
+  company books* and asks only what the files do not settle, once, with the usual answer chosen.
+- **Bills already in Tally are caught.** The party, GSTIN, number, date and total of each bill read are kept on the
+  server. An invoice that matches one goes to review, and the export warns again. Migration `0009`.
+- **In Tally, while reviewing:** the voucher exactly as the export will write it. A name Tally does not have can be
+  matched to one it has, and a bill, or every bill of that supplier, sent to another ledger. Both are remembered.
+- **Masters file with an export.** Ledgers, units, godowns and stock items Tally does not have are written into
+  TallyPrime's own *All Masters* template from the reviewed invoices, to import before the vouchers. What it cannot
+  create is listed. The import is not verified automatically.
 - **Ledgers created in Tally after its file was read** are added by name in the company form (*Tally file*), with
   the ledger's group and, for a party, its GSTIN (which links the party's invoices to it). Exports count them as
   present. An export's import steps have *I've created these in Tally* to note the masters it listed in one click,

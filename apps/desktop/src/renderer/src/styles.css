@@ -3879,20 +3879,159 @@ tr.sev-warning > td:first-child {
   font-size: 1.05rem;
 }
 
-/* Company form: fill from a TallyPrime masters export */
-.tally-fill {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 16px;
-  margin: 4px 0 12px;
-  padding: 12px 14px;
-  border: 1px dashed var(--line-strong);
-  border-radius: var(--radius);
+/* Company form: the two Tally files, the questions they leave open, how the company books */
+.tf-files {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  border: 1px solid var(--line);
+  border-radius: var(--radius-lg);
 }
-.tally-fill p {
-  margin: 2px 0 0;
-  max-width: 62ch;
+.tf-row {
+  display: flex;
+  gap: 12px;
+  align-items: flex-start;
+  padding: 11px 14px;
+}
+.tf-row + .tf-row {
+  border-top: 1px solid var(--line);
+}
+.tf-mark {
+  flex: none;
+  display: grid;
+  place-items: center;
+  width: 22px;
+  height: 22px;
+  border-radius: 50%;
+  border: 1.5px dashed var(--line-strong);
+}
+.tf-done .tf-mark {
+  border: 0;
+  background: var(--ok-soft);
+  color: var(--ok-text);
+}
+.lm-fold-body.tf-how {
+  margin: 0;
+  padding-left: 34px;
+}
+.tf-how li {
+  margin: 5px 0;
+}
+.tf-questions {
+  border: 1px solid var(--accent-line);
+  border-radius: var(--radius-lg);
+  padding: 12px 14px;
+}
+.tf-questions p {
+  margin: 0;
+}
+.tf-q {
+  border: 0;
+  margin: 14px 0 0;
+  padding: 0;
+  min-width: 0;
+}
+.tf-q legend {
+  padding: 0;
+  font-weight: 600;
+}
+.tf-options {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(230px, 1fr));
+  gap: 8px;
+  margin-top: 6px;
+}
+.tf-option {
+  display: flex;
+  gap: 8px;
+  align-items: flex-start;
+  padding: 8px 10px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+  cursor: pointer;
+}
+.tf-option.tf-on {
+  border-color: var(--accent);
+  background: var(--accent-soft);
+}
+.tf-detail {
+  display: block;
+  font-size: 13px;
+  color: var(--muted);
+}
+.tf-habits {
+  margin: 6px 0;
+  border: 1px solid var(--line);
+  border-radius: var(--radius-lg);
+}
+.tf-habits > div {
+  display: grid;
+  grid-template-columns: 110px 1fr;
+  gap: 12px;
+  padding: 8px 14px;
+}
+.tf-habits > div + div {
+  border-top: 1px solid var(--line);
+}
+.tf-habits dt {
+  color: var(--muted);
+}
+.tf-habits dd {
+  margin: 0;
+  min-width: 0;
+}
+.tf-habits summary {
+  cursor: pointer;
+}
+
+/* Review: how the bill will be entered in Tally */
+.bk-table {
+  width: 100%;
+  border-collapse: collapse;
+}
+.bk-table th {
+  text-align: left;
+  font-weight: 500;
+  color: var(--muted);
+}
+.bk-table th,
+.bk-table td {
+  padding: 4px 0;
+  border-bottom: 1px solid var(--line);
+}
+.bk-table .num {
+  text-align: right;
+  padding-left: 12px;
+  font-variant-numeric: tabular-nums;
+}
+.bk-line {
+  display: flex;
+  gap: 8px;
+  flex-wrap: wrap;
+  margin: 8px 0 4px;
+}
+.bk-ask {
+  margin: 8px 0;
+  padding: 9px 11px;
+  border-radius: var(--radius);
+  background: var(--surface-2);
+}
+.bk-item {
+  margin-top: 8px;
+}
+.bk-pick {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin: 6px 0;
+}
+.bk-pick .input {
+  flex: 1 1 200px;
+  min-width: 160px;
+  width: auto;
+}
+.ig-mfile {
+  margin: 8px 0;
 }
 .master-missing {
   color: var(--warn-text);

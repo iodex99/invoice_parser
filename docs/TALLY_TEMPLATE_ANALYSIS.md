@@ -50,6 +50,13 @@ This document answers, for each supplied template, the ten questions in the mast
 
 Attendance and payroll vouchers (Employee, Pay Head). Invoices carry no payroll data. Catalogued for completeness.
 
-## What is not present
+## 5. `AllMasters.xlsx` — new masters supported
 
-There are no master templates. The application therefore never generates ledger or stock-item import workbooks ("Generate a separate master-import workbook only if a verified supplied template supports it"). When required masters are missing, the export preview lists them with instructions to create them in TallyPrime first, or to add a supplied master template to `import templates/` so an adapter can be built.
+TallyPrime's own *All Masters* sample, with a data sheet and a Read Me for each kind of master. An export uses it when its vouchers need names the client's Tally does not have.
+
+1. **Sheets filled:** `Ledger`, `Unit`, `Godown`, `Stock Item`. The other sheets stay as supplied.
+2. **Where values come from:** the reviewed invoices (name, GSTIN, PAN, address, HSN, unit) and how the voucher uses the ledger (its group). Anything not known is left empty.
+3. **Left to a person:** voucher types, TDS ledgers and anything else the template cannot create or the app cannot know. They are listed with the export.
+4. **Checks:** the same as for vouchers: the template must match the audited file, only Read-Me-listed columns are added, values only, and the workbook is re-read before release.
+
+The import of this file into TallyPrime has not been verified by Off Manual yet; see `TALLY_COMPATIBILITY.md`.

@@ -45,7 +45,7 @@ describe('ledger mapping form', () => {
       'tds_parties', // JSON view only
       'batch_items', // JSON view only (from the Tally masters)
     ]);
-    expect(keys.size).toBe(38);
+    expect(keys.size).toBe(40);
   });
 });
 

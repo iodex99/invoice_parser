@@ -42,6 +42,22 @@ describe('import guide', () => {
     expect(missingMastersText(e)).toBe('Voucher types:\n  Purchase\n\nLedgers:\n  Input CGST');
   });
 
+  it('puts the masters file before the vouchers, and what it cannot hold to be created by hand', () => {
+    const missing = { Ledger: ['New Supplier'], 'Voucher type': ['GST Purchase'] };
+    const file = { created: { Ledger: ['New Supplier'] }, by_hand: { 'Voucher type': ['GST Purchase'] }, sha256: 'cd'.repeat(32) };
+    const e = record({ masters_missing: missing, masters_file: file });
+    expect(keys(e)).toEqual(['file', 'company', 'byhand', 'masters', 'import', 'check']);
+    const steps = importSteps(e, 'X');
+    expect(steps[2]?.title).toBe('Create 1 master by hand');
+    expect(steps[3]).toMatchObject({ title: 'Import the masters file (1 new master)', mastersFile: true });
+    expect(steps[4]?.title).toBe('Then import the vouchers file');
+    expect(missingMastersText(e)).toBe('Voucher types:\n  GST Purchase');
+    // nothing could be put in a file: all by hand, as before
+    const none = record({ masters_missing: missing, masters_file: { created: {}, by_hand: missing, sha256: null } });
+    expect(keys(none)).toEqual(['file', 'company', 'masters', 'import', 'check']);
+    expect(importSteps(none, 'X')[2]?.mastersFile).toBeUndefined();
+  });
+
   it('says when the masters were not checked', () => {
     const step = importSteps(record({ masters_missing: null }), 'X').find((s) => s.key === 'masters');
     expect(step?.title).toBe('Make sure the 3 masters the file uses exist');

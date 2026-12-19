@@ -99,6 +99,18 @@ export const PAIR_LISTS: PairList[] = [
     example: 'sales:18 = Local Sales 18%',
   },
   {
+    key: 'purchase_ledger_by_party',
+    label: 'Expense ledger by supplier',
+    hint: 'Every bill of this supplier (its ledger name in Tally) goes to this ledger. Use * for the purchase ledger.',
+    example: 'Swift Logistics = Freight Inward',
+  },
+  {
+    key: 'godown_by_party',
+    label: 'Godown by supplier',
+    hint: 'Goods from this supplier go to this godown instead of the usual one.',
+    example: 'Sharma Traders = Bhiwandi Warehouse',
+  },
+  {
     key: 'purchase_ledger_by_sac',
     label: 'Expense ledgers by SAC',
     hint: 'A purchase line with this SAC goes to this ledger instead of the purchase ledger (filled from the Tally masters).',
@@ -114,7 +126,7 @@ export const PAIR_LISTS: PairList[] = [
     key: 'foreign_currency_ledgers',
     label: 'Party ledgers in a foreign currency',
     hint: 'Invoices of these parties are not exported: the template has no currency columns. Enter them in Tally.',
-    example: 'Gulf Gadgets Trading LLC - Dubai = $',
+    example: 'Overseas Sample Buyer LLC - Dubai = $',
   },
   {
     key: 'stock_item_by_description',

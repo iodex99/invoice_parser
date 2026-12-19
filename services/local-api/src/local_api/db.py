@@ -86,7 +86,8 @@ class Company(Base):
     state_code: Mapped[str | None] = mapped_column(String(2))
     ledger_mapping: Mapped[dict[str, Any]] = mapped_column(JSON, default=dict)
     settings: Mapped[dict[str, Any]] = mapped_column(JSON, default=dict)
-    # names of the masters in the client's TallyPrime company, from its masters export: {imported_at, counts, names}
+    # what is kept from the client's TallyPrime exports (see ``tally_files``): master names, what its ledgers are for,
+    # item units and GST rates, and when transactions were read; the bills themselves are in ``TallyBill``
     tally_masters: Mapped[dict[str, Any] | None] = mapped_column(JSON)
     # masters created in the client's Tally after its file was read, added here by name (see ``company_masters``)
     added_masters: Mapped[list[Any] | None] = mapped_column(JSON)
@@ -119,6 +120,26 @@ class TallyMasterImport(Base):
     created_by: Mapped[str] = mapped_column(String(32))
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
     data: Mapped[dict[str, Any]] = mapped_column(JSON)
+
+
+class TallyBill(Base):
+    """A bill already in the client's Tally, from its transactions export: enough to notice it coming in again."""
+
+    __tablename__ = "tally_bills"
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    company_id: Mapped[str] = mapped_column(ForeignKey("companies.id", ondelete="CASCADE"))
+    category: Mapped[str] = mapped_column(String(16))  # purchase | sales | credit_note | debit_note
+    party: Mapped[str] = mapped_column(String(256))  # the party's ledger in Tally
+    gstin: Mapped[str | None] = mapped_column(String(15))
+    number: Mapped[str | None] = mapped_column(String(256))
+    number_key: Mapped[str | None] = mapped_column(String(80))
+    date: Mapped[str] = mapped_column(String(10))  # the bill's own date
+    booked_on: Mapped[str] = mapped_column(String(10))  # the voucher's date
+    amount: Mapped[str] = mapped_column(String(40))
+    __table_args__ = (
+        Index("ix_tally_bills_number", "company_id", "number_key"),
+        Index("ix_tally_bills_date", "company_id", "date"),
+    )
 
 
 class Batch(Base):
@@ -156,6 +177,8 @@ class Document(Base):
     route: Mapped[str | None] = mapped_column(String(16))
     page_hashes: Mapped[list[Any]] = mapped_column(JSON, default=list)
     duplicate_of: Mapped[str | None] = mapped_column(String(32))
+    # the ledger a reviewer chose for this one purchase bill ("*": the purchase ledger); None: the company's rules
+    book_ledger: Mapped[str | None] = mapped_column(String(256))
     duplicate_candidates: Mapped[list[Any]] = mapped_column(JSON, default=list)
     supplier_key: Mapped[str | None] = mapped_column(String(80))
     invoice_no_key: Mapped[str | None] = mapped_column(String(80))

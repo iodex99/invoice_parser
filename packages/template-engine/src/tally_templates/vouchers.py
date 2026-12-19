@@ -11,10 +11,11 @@ across rate-wise ledgers and checking that debits equal credits.
 from __future__ import annotations
 
 from collections import OrderedDict
+from collections.abc import Mapping
 from dataclasses import dataclass, field
 from datetime import date as Date  # the Voucher dataclass has a field named "date"
 from decimal import ROUND_HALF_UP, Decimal
-from typing import Literal
+from typing import Literal, NamedTuple
 
 from invoice_engine.classify import Classification, VoucherCategory
 from invoice_engine.gstin import STATE_CODES
@@ -37,6 +38,8 @@ class ItemAllocation:
     amount: Decimal
     discount: Decimal = ZERO  # as printed (an amount or a percentage); kept for reference, not written
     godown: str | None = None
+    hsn: str | None = None  # as on the invoice, for creating the stock item in Tally when it is new
+    gst_rate: Decimal | None = None
 
 
 @dataclass
@@ -59,6 +62,7 @@ class LedgerEntry:
     items: list[ItemAllocation] = field(default_factory=list)
     tds_nature: str | None = None  # an expense entry TDS was deducted on: its nature of payment (assessable = amount)
     tds_bills: list[TdsBill] = field(default_factory=list)  # a TDS duty entry: what it was deducted on
+    tax_head: str | None = None  # a GST entry: cgst, sgst, utgst, igst or cess
 
 
 @dataclass
@@ -132,6 +136,9 @@ class BuildIssue:
 class BuildResult:
     voucher: Voucher | None
     issues: list[BuildIssue] = field(default_factory=list)
+    # what decided the ledger of a purchase bill: this bill's own choice, the supplier's, the line's SAC, or nothing
+    # (the purchase ledger)
+    ledger_from: Literal["bill", "supplier", "sac"] | None = None
 
     @property
     def ok(self) -> bool:
@@ -155,6 +162,9 @@ class TdsParty(BaseModel):
 
     deductee: str | None = None  # e.g. "Firm - Resident"
     has_pan: bool = False
+
+
+PURCHASE_LEDGER = "*"  # instead of an expense ledger's name: the bill goes to the purchase ledger
 
 
 class LedgerMapping(BaseModel):
@@ -190,6 +200,9 @@ class LedgerMapping(BaseModel):
     round_off_ledger: str = "Round Off"
     # a purchase line whose SAC is here goes to that expense ledger (e.g. 998221 -> "Professional Fees")
     purchase_ledger_by_sac: dict[str, str] = PField(default_factory=dict)
+    # every purchase bill of this party goes to this ledger (party ledger -> expense ledger, or "*" for the purchase
+    # ledger): how the firm books the supplier in Tally, or what a reviewer chose for it. Beats the SAC.
+    purchase_ledger_by_party: dict[str, str] = PField(default_factory=dict)
     # TDS on purchase bills, from the client's Tally: the expense ledger's nature of payment, the nature's rate and
     # TDS ledger, and the parties with TDS applicable. Off unless set.
     deduct_tds: bool = False
@@ -201,6 +214,7 @@ class LedgerMapping(BaseModel):
     # the godown every stock line is placed in. Written always, so one file suits every company: Tally needs it
     # with several godowns, and every company has its primary godown "Main Location" unless it was renamed
     godown: str = "Main Location"
+    godown_by_party: dict[str, str] = PField(default_factory=dict)  # suppliers whose goods always go elsewhere
     overrides: dict[str, str] = PField(default_factory=dict)  # e.g. {"sales:18": "Local Sales 18%"}
     party_ledger_by_gstin: dict[str, str] = PField(default_factory=dict)
     party_ledger_by_name: dict[str, str] = PField(default_factory=dict)
@@ -224,6 +238,20 @@ class LedgerMapping(BaseModel):
     @classmethod
     def _godown(cls, v: object) -> object:
         return "Main Location" if v is None or (isinstance(v, str) and not v.strip()) else v
+
+
+def rupees(amount: Decimal) -> str:
+    """An amount as Indian accountants write it: ₹3,00,192.00, and whole rupees without paise."""
+    whole, _, paise = f"{abs(amount):.2f}".partition(".")
+    head, tail = whole[:-3], whole[-3:]
+    while head:
+        head, tail = head[:-2], f"{head[-2:]},{tail}"
+    return f"{'-' if amount < 0 else ''}₹{tail}{'' if paise == '00' else '.' + paise}"
+
+
+def name_key(name: str) -> str:
+    """Names are compared as Tally does: without case, and with spacing evened out."""
+    return " ".join(name.split()).casefold()
 
 
 def fmt_rate(r: Decimal) -> str:
@@ -289,14 +317,27 @@ def _party_details(p: Party, inv: ExtractedInvoice) -> PartyDetails:
     )
 
 
-def _party_ledger(p: Party, mapping: LedgerMapping) -> str | None:
+def party_ledger(p: Party, mapping: LedgerMapping) -> str | None:
     g = p.gstin.effective
     if g and g in mapping.party_ledger_by_gstin:
         return mapping.party_ledger_by_gstin[g]
     name = p.legal_name.effective
-    if name and name in mapping.party_ledger_by_name:
-        return mapping.party_ledger_by_name[name]
-    return name
+    return (lookup(mapping.party_ledger_by_name, name) or name) if name else None
+
+
+def lookup(names: Mapping[str, str], name: str) -> str | None:
+    """The entry for a name: exactly as written, else as Tally compares names (no case, even spacing)."""
+    if name in names:
+        return names[name]
+    key = name_key(name)
+    return next((v for k, v in names.items() if name_key(k) == key), None)
+
+
+class TallyItem(NamedTuple):
+    """A stock item as the client's Tally has it."""
+
+    name: str
+    unit: str | None = None
 
 
 def build_voucher(
@@ -306,7 +347,11 @@ def build_voucher(
     *,
     company_state_code: str | None = None,
     source_ref: str | None = None,
+    book_ledger: str | None = None,
+    tally_items: Mapping[str, TallyItem] | None = None,
 ) -> BuildResult:
+    """``book_ledger``: the expense ledger a reviewer chose for this one bill (``PURCHASE_LEDGER`` for the purchase
+    ledger). ``tally_items``: the stock items in the client's Tally by ``name_key``, when its masters were read."""
     issues: list[BuildIssue] = []
     if cls.category is None or cls.counterparty is None:
         return BuildResult(None, [BuildIssue("not_classified", cls.reason or "The voucher type is not decided.")])
@@ -322,20 +367,20 @@ def build_voucher(
         issues.append(BuildIssue("missing_date", "Invoice date is missing."))
     if grand is None or grand <= 0:
         issues.append(BuildIssue("missing_total", "Invoice total is missing."))
-    party_ledger = _party_ledger(cls.counterparty, mapping)
-    if not party_ledger:
+    party_name = party_ledger(cls.counterparty, mapping)
+    if not party_name:
         issues.append(BuildIssue("missing_party", "Party name is missing, so no party ledger can be chosen."))
     if issues:
         return BuildResult(None, issues)
-    assert inv_date is not None and grand is not None and party_ledger is not None
-    currency = mapping.foreign_currency_ledgers.get(party_ledger)
+    assert inv_date is not None and grand is not None and party_name is not None
+    currency = mapping.foreign_currency_ledgers.get(party_name)
     if currency:
         return BuildResult(
             None,
             [
                 BuildIssue(
                     "foreign_currency_party",
-                    f"The party ledger “{party_ledger}” is kept in {currency} in Tally. The import template has no "
+                    f"The party ledger “{party_name}” is kept in {currency} in Tally. The import template has no "
                     "currency or exchange-rate column, so this voucher is left out; enter it in Tally.",
                 )
             ],
@@ -361,6 +406,25 @@ def build_voucher(
         ("other", Decimal(t.other_charges.effective or 0), mapping.other_charges_ledger),
     ]
     charges_total = sum((c[1] for c in charges), ZERO)
+    # a purchase bill's ledger: chosen for this bill, else for its supplier, else (line by line) by SAC
+    whole_bill: str | None = None
+    ledger_from: Literal["bill", "supplier", "sac"] | None = None
+    if not outward:
+        by_party = lookup(mapping.purchase_ledger_by_party, party_name)
+        whole_bill = book_ledger or by_party
+        ledger_from = "bill" if book_ledger else "supplier" if by_party else None
+
+    def expense_of(it: LineItem | None) -> str | None:
+        nonlocal ledger_from
+        if whole_bill:
+            return None if whole_bill == PURCHASE_LEDGER else whole_bill
+        if outward or it is None:
+            return None
+        found = mapping.purchase_ledger_by_sac.get((it.hsn_sac.effective or "").replace(" ", ""))
+        if found:
+            ledger_from = "sac"
+        return found
+
     usable_items = [it for it in inv.active_items if it.taxable_value.effective is not None]
     unknown_rate_items: list[int] = []
     if usable_items:
@@ -375,8 +439,7 @@ def build_voucher(
                         unknown_rate_items.append(it.index)
                         continue
                     r = single
-            sac = (it.hsn_sac.effective or "").replace(" ", "")
-            expense = None if outward else mapping.purchase_ledger_by_sac.get(sac)
+            expense = expense_of(it)
             amount = Decimal(it.taxable_value.effective)  # type: ignore[arg-type]
             base_by_rate[r] = base_by_rate.get(r, ZERO) + amount
             base_by[(r, expense)] = base_by.get((r, expense), ZERO) + amount
@@ -393,7 +456,7 @@ def build_voucher(
                 None, [BuildIssue("unknown_rate", "The GST rate could not be determined from the totals.")]
             )
         base_by_rate[r] = Decimal(taxable)
-        base_by[(r, None)] = Decimal(taxable)
+        base_by[(r, expense_of(None))] = Decimal(taxable)
     if unknown_rate_items:
         listed = ", ".join(str(i) for i in unknown_rate_items[:10]) + ("..." if len(unknown_rate_items) > 10 else "")
         issues.append(
@@ -431,7 +494,7 @@ def build_voucher(
         return s
 
     party_side: DrCr = "Cr" if side("Cr") == "Dr" else "Dr"
-    entries: list[LedgerEntry] = [LedgerEntry(party_ledger, _q(Decimal(grand)), party_side, "party")]
+    entries: list[LedgerEntry] = [LedgerEntry(party_name, _q(Decimal(grand)), party_side, "party")]
     key = "sales" if outward else "purchase"
     export = outward and _is_export(cls.counterparty, inv)
     for (r, expense), base in base_by.items():
@@ -456,7 +519,8 @@ def build_voucher(
                 name = _name(mapping, key, tmpl, r)
         entry = LedgerEntry(name, _q(base), side("Cr"), role)
         if mapping.use_inventory and not expense:
-            allocs, why = _allocations(items_by.get((r, expense), []), mapping)
+            godown = lookup(mapping.godown_by_party, party_name) or mapping.godown
+            allocs, why = _allocations(items_by.get((r, expense), []), mapping, godown, tally_items, issues)
             if why:
                 issues.append(BuildIssue("inventory_incomplete", why, "warning"))
             entry.items = allocs
@@ -464,6 +528,17 @@ def build_voucher(
     if any(i.code == "inventory_incomplete" for i in issues):
         for e in entries:  # all-or-nothing: never mix item and non-item sales/purchase ledgers in one voucher
             e.items = []
+    if cat == VoucherCategory.PURCHASE and ledger_from is None:
+        services = [it for (_, e), its in items_by.items() if e is None for it in its if _is_service(it)]
+        if services:
+            issues.append(
+                BuildIssue(
+                    "service_in_purchases",
+                    "This looks like a bill for a service, but it goes to the purchase ledger. Choose the expense "
+                    "ledger for this supplier in review if it belongs elsewhere.",
+                    "warning",
+                )
+            )
     batch = {n.casefold() for n in mapping.batch_items}
     in_batches = sorted({a.stock_item for e in entries for a in e.items if a.stock_item.casefold() in batch})
     if in_batches:
@@ -485,7 +560,11 @@ def build_voucher(
         if interstate:
             entries.append(
                 LedgerEntry(
-                    _name(mapping, f"{prefix}_igst", getattr(mapping, f"{prefix}_igst"), r), tax, side("Cr"), "tax"
+                    _name(mapping, f"{prefix}_igst", getattr(mapping, f"{prefix}_igst"), r),
+                    tax,
+                    side("Cr"),
+                    "tax",
+                    tax_head="igst",
                 )
             )
         else:
@@ -494,7 +573,11 @@ def build_voucher(
             s_key = "utgst" if utgst_total > 0 else "sgst"
             entries.append(
                 LedgerEntry(
-                    _name(mapping, f"{prefix}_cgst", getattr(mapping, f"{prefix}_cgst"), r), share_c, side("Cr"), "tax"
+                    _name(mapping, f"{prefix}_cgst", getattr(mapping, f"{prefix}_cgst"), r),
+                    share_c,
+                    side("Cr"),
+                    "tax",
+                    tax_head="cgst",
                 )
             )
             entries.append(
@@ -503,6 +586,7 @@ def build_voucher(
                     share_s,
                     side("Cr"),
                     "tax",
+                    tax_head=s_key,
                 )
             )
     if cess_total:
@@ -512,6 +596,7 @@ def build_voucher(
                 _q(cess_total),
                 side("Cr"),
                 "tax",
+                tax_head="cess",
             )
         )
 
@@ -535,7 +620,7 @@ def build_voucher(
 
     tds_note = None
     if mapping.deduct_tds and cat == VoucherCategory.PURCHASE:
-        tds_entries, tds_issues, tds_note = _tds(entries, party_ledger, mapping)
+        tds_entries, tds_issues, tds_note = _tds(entries, party_name, mapping)
         issues.extend(tds_issues)
         for e in tds_entries:
             entries[0].amount -= e.amount  # the party is owed the bill less the tax deducted
@@ -590,7 +675,11 @@ def build_voucher(
                 "tax_type_vs_state", "IGST/CGST choice does not match the party's state; please check.", "warning"
             )
         )
-    return BuildResult(v, issues)
+    return BuildResult(v, issues, ledger_from)
+
+
+def _is_service(it: LineItem) -> bool:
+    return (it.hsn_sac.effective or "").replace(" ", "").startswith("99")
 
 
 _INDIA = {"india", "in", "ind", "bharat"}
@@ -648,7 +737,7 @@ def _tds(
             issues.append(
                 BuildIssue(
                     "tds_within_limit",
-                    f"TDS not deducted: {base} is within the {n.limit} limit for “{nature}”. If this party's payments "
+                    f"TDS not deducted: {rupees(base)} is within the {rupees(n.limit)} limit for “{nature}”. If this party's payments "
                     "for the year cross it, deduct TDS in Tally.",
                     "warning",
                 )
@@ -711,7 +800,13 @@ def _split_halves(
     return c, _q(tax - c)
 
 
-def _allocations(items: list[LineItem], mapping: LedgerMapping) -> tuple[list[ItemAllocation], str | None]:
+def _allocations(
+    items: list[LineItem],
+    mapping: LedgerMapping,
+    godown: str,
+    tally_items: Mapping[str, TallyItem] | None,
+    issues: list[BuildIssue],
+) -> tuple[list[ItemAllocation], str | None]:
     out: list[ItemAllocation] = []
     for it in items:
         desc = it.description.effective
@@ -720,14 +815,41 @@ def _allocations(items: list[LineItem], mapping: LedgerMapping) -> tuple[list[It
         amount = it.taxable_value.effective
         if not desc or qty is None or rate is None or amount is None:
             return [], f"Item {it.index} lacks a description, quantity or rate; exported without inventory."
-        name = mapping.stock_item_by_description.get(desc, desc)
+        name = lookup(mapping.stock_item_by_description, desc) or " ".join(desc.split())
+        known = tally_items.get(name_key(name)) if tally_items else None
+        if known is None and tally_items is not None and _is_service(it):
+            return [], f"Item {it.index} is a service, not a stock item in Tally; exported without inventory."
         unit_raw = (it.uom.effective or "").upper().strip(".")
-        unit = mapping.unit_aliases.get(unit_raw, it.uom.effective or "Nos")
+        unit = mapping.unit_aliases.get(unit_raw, it.uom.effective or "")
+        if known is not None:
+            name = known.name  # spelled as in Tally
+            if known.unit and unit and name_key(unit) != name_key(known.unit):
+                issues.append(
+                    BuildIssue(
+                        "unit_differs",
+                        f"Item {it.index}: the invoice counts “{name}” in {unit}, Tally in {known.unit}. The quantity "
+                        "is exported as printed, in Tally's unit; check it.",
+                        "warning",
+                    )
+                )
+            unit = known.unit or unit
+        unit = unit or "Nos"
         qty_d, rate_d, amount_d = Decimal(qty), Decimal(rate), _q(Decimal(amount))
         if qty_d and abs(qty_d * rate_d - amount_d) > Q2:
             # a line discount: Tally does not take one from the template's discount column, so the rate is net
             rate_d = _q(amount_d / qty_d)
+        gst = it.gst_rate.effective
         out.append(
-            ItemAllocation(name, qty_d, unit, rate_d, amount_d, Decimal(it.discount.effective or 0), mapping.godown)
+            ItemAllocation(
+                name,
+                qty_d,
+                unit,
+                rate_d,
+                amount_d,
+                Decimal(it.discount.effective or 0),
+                godown,
+                hsn=(it.hsn_sac.effective or "").replace(" ", "") or None,
+                gst_rate=_snap_rate(Decimal(gst)) if gst is not None else None,
+            )
         )
     return out, None

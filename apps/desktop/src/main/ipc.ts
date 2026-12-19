@@ -19,6 +19,7 @@ import {
   type AppInfo,
   type Result,
   type SaveOutcome,
+  type ExportPart,
   type TallyMastersOutcome,
   type UploadOutcome,
   type UsersFileOutcome,
@@ -42,8 +43,8 @@ const MAX_FILES = 1000;
 const FILES_PER_REQUEST = 10;
 const MAX_PAGE_IMAGE_BYTES = 40 * 1024 * 1024;
 const MAX_EXPORT_BYTES = 1024 * 1024 * 1024;
-const MAX_TALLY_MASTERS_BYTES = 64 * 1024 * 1024;
-const MAX_TALLY_MASTERS_FILES = 10;
+const MAX_TALLY_BYTES = 512 * 1024 * 1024; // a year of vouchers is large: about 30 KB each in the file
+const MAX_TALLY_FILES = 10;
 const MAX_USERS_FILE_BYTES = 2 * 1024 * 1024;
 const MAX_USERS_TEMPLATE_BYTES = 10 * 1024 * 1024;
 
@@ -143,10 +144,18 @@ async function sendFiles(
 /** Files this app saved in this run; only these may be shown in Explorer (the renderer cannot name others). */
 const savedFiles = new Set<string>();
 
-async function saveExport(ctx: IpcContext, exportId: string, sha256: string | null): Promise<Result<SaveOutcome>> {
+async function saveExport(
+  ctx: IpcContext,
+  exportId: string,
+  sha256: string | null,
+  part: ExportPart,
+): Promise<Result<SaveOutcome>> {
   const win = ctx.getWindow();
   if (!win) return failure(0, 'no_window', 'No window.');
-  const r = await ctx.api.raw('GET', `/api/exports/${exportId}/download`, { timeoutMs: 10 * 60_000 });
+  const r = await ctx.api.raw('GET', `/api/exports/${exportId}/download`, {
+    query: [['part', part]],
+    timeoutMs: 10 * 60_000,
+  });
   if (!r.ok) return r;
   const len = Number(r.res.headers.get('content-length') ?? '0');
   if (len > MAX_EXPORT_BYTES) return failure(0, 'too_large', 'The export is too large to download.');
@@ -160,7 +169,7 @@ async function saveExport(ctx: IpcContext, exportId: string, sha256: string | nu
   const name = filenameFromDisposition(r.res.headers.get('content-disposition'), `Tally_export_${exportId.slice(0, 8)}.xlsx`);
   const excel = name.toLowerCase().endsWith('.xlsx');
   const choice = await dialog.showSaveDialog(win, {
-    title: excel ? 'Save Tally import file' : 'Save Tally import package',
+    title: part === 'masters' ? 'Save the masters file' : excel ? 'Save Tally import file' : 'Save Tally import package',
     defaultPath: join(app.getPath('downloads'), name),
     filters: [excel ? { name: 'Excel workbook', extensions: ['xlsx'] } : { name: 'Zip package', extensions: ['zip'] }],
     properties: ['showOverwriteConfirmation', 'dontAddToRecent'],
@@ -172,31 +181,37 @@ async function saveExport(ctx: IpcContext, exportId: string, sha256: string | nu
 }
 
 /**
- * Send TallyPrime masters exports to the service on the firm's server, which reads them. Nothing goes elsewhere.
- * One file (All Masters) or several parts of the same company (Accounting, Inventory, Statutory, Payroll Masters).
+ * Send TallyPrime exports to the service on the firm's server, which reads them. Nothing goes elsewhere.
+ * Masters (All Masters, or its parts) and transactions of one company, together or one after the other.
  */
-async function readTallyMasters(ctx: IpcContext): Promise<Result<TallyMastersOutcome>> {
+async function readTallyMasters(
+  ctx: IpcContext,
+  companyId: string | null,
+  previous: string | null,
+): Promise<Result<TallyMastersOutcome>> {
   const win = ctx.getWindow();
   if (!win) return failure(0, 'no_window', 'No window.');
   const pick = await dialog.showOpenDialog(win, {
-    title: 'Choose the TallyPrime masters exports',
+    title: 'Choose the files exported from TallyPrime (masters and transactions)',
     properties: ['openFile', 'multiSelections', 'dontAddToRecent'],
-    filters: [{ name: 'TallyPrime masters (JSON)', extensions: ['json'] }],
+    filters: [{ name: 'TallyPrime export (JSON)', extensions: ['json'] }],
   });
   if (pick.canceled || pick.filePaths.length === 0) return { ok: true, status: 200, data: { cancelled: true } };
-  if (pick.filePaths.length > MAX_TALLY_MASTERS_FILES) {
-    return failure(0, 'too_many_files', `Choose at most ${MAX_TALLY_MASTERS_FILES} files at a time.`);
+  if (pick.filePaths.length > MAX_TALLY_FILES) {
+    return failure(0, 'too_many_files', `Choose at most ${MAX_TALLY_FILES} files at a time.`);
   }
   const form = new FormData();
+  if (companyId) form.append('company_id', companyId);
+  if (previous) form.append('previous', previous);
   let total = 0;
   for (const p of pick.filePaths) {
     const info = await stat(p).catch(() => null);
     if (!info?.isFile()) return failure(0, 'not_found', `File not found: ${basename(p)}`);
     total += info.size;
-    if (total > MAX_TALLY_MASTERS_BYTES) return failure(0, 'too_large', 'The masters files are larger than 64 MB in all.');
+    if (total > MAX_TALLY_BYTES) return failure(0, 'too_large', 'These files are larger than 512 MB in all. Export a shorter period.');
     form.append('files', await openAsBlob(p, { type: 'application/json' }), basename(p));
   }
-  const r = await ctx.api.raw('POST', '/api/tally-masters', { rawBody: form, timeoutMs: 5 * 60_000 });
+  const r = await ctx.api.raw('POST', '/api/tally-masters', { rawBody: form, timeoutMs: 15 * 60_000 });
   if (!r.ok) return r;
   const suggestion = (await r.res.json()) as TallyMastersSuggestion;
   return { ok: true, status: 200, data: { cancelled: false, suggestion } };
@@ -294,8 +309,8 @@ export function registerIpc(ctx: IpcContext): void {
     return sendFiles(ctx, win, validateId(batchId), validateDroppedPaths(paths, 5 * MAX_FILES));
   });
 
-  handle(ctx, CH.saveExport, async (_e, exportId, sha256) =>
-    saveExport(ctx, validateId(exportId), validateSha256(sha256)),
+  handle(ctx, CH.saveExport, async (_e, exportId, sha256, part) =>
+    saveExport(ctx, validateId(exportId), validateSha256(sha256), part === 'masters' ? 'masters' : 'vouchers'),
   );
 
   handle(ctx, CH.showSavedFile, async (_e, path) => {
@@ -310,7 +325,9 @@ export function registerIpc(ctx: IpcContext): void {
     return { ok: true, status: 200, data: null };
   });
 
-  handle(ctx, CH.readTallyMasters, async () => readTallyMasters(ctx));
+  handle(ctx, CH.readTallyMasters, async (_e, companyId, previous) =>
+    readTallyMasters(ctx, companyId == null ? null : validateId(companyId), previous == null ? null : validateId(previous)),
+  );
 
   handle(ctx, CH.saveUsersTemplate, async (_e, kind) => {
     if (kind !== 'xlsx' && kind !== 'csv') throw new IpcValidationError('Unknown template type.');

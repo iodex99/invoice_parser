@@ -78,6 +78,8 @@ export function ImportGuide({
     !!known.data && whereKnown(kind as MasterKind, name, known.data.names, known.data.added) !== null;
   const allNoted = missing.length > 0 && missing.every((m) => noted(m.kind, m.name));
   const [noting, setNoting] = useState(false);
+  const [saving, setSaving] = useState(false);
+  const [mastersPath, setMastersPath] = useState<string | null>(null);
   const canNote = can('manage_companies') && !readOnly;
   const [ticks, setTicks] = useState(() => readTicks(e.id));
   const vouchers = expectedVouchers(e);
@@ -122,10 +124,23 @@ export function ImportGuide({
     }
   };
 
-  const showInFolder = async (): Promise<void> => {
-    if (!savedPath) return;
+  const saveMasters = async (): Promise<void> => {
+    const sha = e.summary.masters_file?.sha256;
+    if (!sha) return;
+    setSaving(true);
     try {
-      unwrap(await window.ip.showSavedFile(savedPath));
+      const r = unwrap(await window.ip.saveExport(e.id, sha, 'masters'));
+      if (!r.cancelled && r.path) setMastersPath(r.path);
+    } catch (err) {
+      notify(errorMessage(err), 'error');
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const showInFolder = async (path: string): Promise<void> => {
+    try {
+      unwrap(await window.ip.showSavedFile(path));
     } catch (err) {
       notify(errorMessage(err), 'error');
     }
@@ -156,7 +171,7 @@ export function ImportGuide({
               {savedPath}
             </div>
           </div>
-          <Button small onClick={() => void showInFolder()}>
+          <Button small onClick={() => void showInFolder(savedPath)}>
             <Icon name="folder" size={14} /> Show in folder
           </Button>
           <Button small variant="ghost" onClick={() => void copy(savedPath, 'File path')}>
@@ -199,6 +214,20 @@ export function ImportGuide({
               <div className="ig-body">
                 <div className="ig-title">{s.title}</div>
                 <div className="small muted">{s.detail}</div>
+                {s.mastersFile ? (
+                  <div className="row gap wrap ig-mfile">
+                    {can('export') ? (
+                      <Button small variant="primary" busy={saving} onClick={() => void saveMasters()}>
+                        <Icon name="download" size={14} /> {mastersPath ? 'Download again…' : 'Download masters file…'}
+                      </Button>
+                    ) : null}
+                    {mastersPath ? (
+                      <Button small onClick={() => void showInFolder(mastersPath)}>
+                        <Icon name="folder" size={14} /> Show in folder
+                      </Button>
+                    ) : null}
+                  </div>
+                ) : null}
                 {s.groups?.length ? (
                   <div className="ig-masters">
                     {s.groups.map((g) => (
@@ -219,25 +248,27 @@ export function ImportGuide({
                       </div>
                     ))}
                     <div className="row gap wrap">
-                      <Button small variant="ghost" onClick={() => void copy(missingMastersText(e), 'The list')}>
-                        <Icon name="copy" size={14} /> Copy the list
-                      </Button>
-                      {canNote && missing.length ? (
+                      {s.mastersFile ? null : (
+                        <Button small variant="ghost" onClick={() => void copy(missingMastersText(e), 'The list')}>
+                          <Icon name="copy" size={14} /> Copy the list
+                        </Button>
+                      )}
+                      {s.key === 'masters' && canNote && missing.length ? (
                         allNoted ? (
                           <span className="small muted">
                             <Icon name="check" size={14} /> Noted for {companyName}: later exports will not ask for these.
                           </span>
                         ) : (
                           <Button small busy={noting} onClick={() => void noteCreated()}>
-                            <Icon name="check" size={14} /> I’ve created these in Tally
+                            <Icon name="check" size={14} /> {s.mastersFile ? 'They are in Tally now' : 'I’ve created these in Tally'}
                           </Button>
                         )
                       ) : null}
                     </div>
-                    {canNote && missing.length && !allNoted ? (
+                    {s.key === 'masters' && canNote && missing.length && !allNoted ? (
                       <div className="hint">
-                        After creating them in TallyPrime, click this so later exports stop asking. The app does not
-                        check Tally: it takes your word for it. The names are listed under the company’s Tally file.
+                        Once they are in Tally, click this so later exports stop asking. The app does not check Tally:
+                        it takes your word for it.
                       </div>
                     ) : null}
                   </div>

@@ -89,43 +89,55 @@ The **Dashboard** shows a getting-started checklist. Work through it top to bott
 1. **Add a client company** (Companies → New company). Three steps, with a progress bar:
    1. *Company:* the name and GSTIN. The state comes from the GSTIN. A GSTIN with a typing mistake is flagged.
       PAN, other names and the rest are under *More details*.
-   2. *Tally file* (optional): in the client's TallyPrime, *Export → Masters*, **All Masters**, **JSON**. Click
-      *Choose Tally file…* and pick it. No file? Click *Skip*.
+   2. *Tally files* (optional): in the client's TallyPrime press **Alt+E** and export **Masters → All Masters**,
+      then **Transactions** (all vouchers, this financial year or the last few months), both as **JSON**. Click
+      *Choose Tally files…* and select both. Answer the questions, if there are any. No files? Click *Skip*.
    3. *Ledger names:* names exactly as in the client's Tally. An empty box uses the standard name. Each group is
       folded with a count until opened. *Settings* holds stock items (inventory), bill-wise details and TDS.
    Click *Create company*. Change anything later with the pencil (Edit).
 
-   **What the Tally file does.** It is read on this server only. It fills the PAN, the ledger names (sales and
-   purchase, GST, round-off, voucher types, units, each party by GSTIN) and keeps the client's masters so every
-   export can say which ones are missing in Tally. Where the file is unclear (two possible sales ledgers), nothing
-   is chosen and a note says so. It also gives:
-   * each stock item's GST rate: an invoice line whose rate differs is marked *Needs review*;
-   * the expense ledger for each SAC (a courier bill goes to *Courier & Postage*);
-   * TDS natures of payment: with *Deduct TDS on purchase bills* on, purchase bills post TDS, rounded to the
-     rupee; a bill under the threshold or with an unclear rate is marked *Needs review* instead;
-   * party ledgers kept in a foreign currency: those bills are left out of the export; enter them in Tally;
-   * reverse charge: a bill marked so is exported with *Applicable for Reverse Charge* set.
+   **What the two files do.** They are read on this server only.
+   * **Masters** say what the client's Tally has: the GSTIN and PAN, ledgers, parties with their GSTINs, stock items
+     with rates and HSN, units, godowns, voucher types and TDS rates. The ledger names are filled from them, and
+     every export can say which names Tally does not have yet.
+   * **Transactions** say how the client books: which sales and purchase ledgers are really used, which ledger each
+     supplier's bills go to (a transporter's to *Freight Inward*, a landlord's to *Rent*), with or without stock
+     items, the godown, the voucher types, and whether TDS is deducted on the bill. They also say which bills are in
+     Tally already.
 
-   **One file is enough.** *All Masters* holds everything the app uses: the GST registration, groups, ledgers with
-   their GSTINs, GST and TDS details, stock items with rates and HSN, units, godowns and voucher types. Payroll,
-   cost centres and income-tax masters in it are counted and left alone. It does not hold the company's name (type
-   it once) or any vouchers, so the app cannot see what is already entered in Tally. If you only have the parts
-   (Accounting, Inventory, Statutory, Payroll Masters), choose them together; they are read as one.
+   *How this company books* sums it up in a few lines. If a line is wrong, change it on the next step. A habit is
+   taken only when at least four of every five vouchers agree. Anything less is asked, once, with the usual
+   answer already chosen.
 
-   **A ledger created in Tally later.** The file is read once, at set-up. For a new ledger or two (a new supplier, a
-   new expense head), open the company (pencil) → *Tally file* and use *Created something in Tally after the file
-   was read?*: type the name exactly as in Tally, choose what it is (supplier, customer, purchase, expense …) and,
+   Only one file? The masters alone are enough to start; the app asks a little more. Transactions can be added later
+   on their own. If you have the masters in parts (Accounting, Inventory, Statutory, Payroll), select them together.
+   The files do not hold the company's name, so type it once.
+
+   **What the app then does with a bill:**
+   * a bill that is **in Tally already** is marked *Needs review* and says which voucher it matches;
+   * an invoice line whose GST rate differs from the stock item's in Tally is marked *Needs review*;
+   * an expense goes to the supplier's usual ledger, or else to the one for its SAC;
+   * with TDS deducted on the bill, purchase bills post TDS rounded to the rupee. Under the limit, or with an unclear
+     rate, TDS is left out and a warning says so;
+   * bills of a party kept in a foreign currency are left out of the export; enter them in Tally;
+   * a bill marked reverse charge is exported with *Applicable for Reverse Charge* set.
+
+   **Read newer files…** on the same step brings the app up to date: every few months, or after many changes in
+   Tally. Transactions of the same period replace those read before. Your own answers are kept.
+
+   **A ledger created in Tally later.** For a new ledger or two (a new supplier, a new expense head) there is no need
+   to export again. Open the company (pencil) → *Tally files* → *Find a ledger, or add one created in Tally since*: type the name exactly as in Tally, choose what it is (supplier, customer, purchase, expense …) and,
    for a party, its GSTIN, so its invoices go to that ledger. Click *Add*, then *Save changes*. Stock items, units,
    voucher types and godowns are added the same way. *Is it in Tally?* above it searches every name the app knows.
    The same list is reachable from two other places, so there is no need to look for it:
    * *Ledger names:* the boxes offer the client's ledgers as you type. A name the client's Tally does not have is
      marked under its box, with *note it as created* if it was created after the file was read.
-   * An export's import steps: after creating the masters it lists, click *I've created these in Tally*. Later
+   * An export's import steps: once its new masters are in Tally, click *I've created these in Tally*. Later
      exports of that company stop asking for them.
    A name added by hand can be corrected with *Edit* in the *Added by hand* list (a typo, the wrong group, a GSTIN
    added or changed; the party link follows the GSTIN) or taken off with *Remove*; then *Save changes*.
-   The app does not check Tally: a name added by hand is taken on your word. After many changes in Tally, choose the
-   file again instead; a name added by hand that the new file holds leaves the hand-added list when you save.
+   The app does not check Tally: a name added by hand is taken on your word. After many changes in Tally, read
+   newer files instead; a name added by hand that the new file holds leaves the hand-added list when you save.
 
    **A company added on another computer** appears in the company list at the top without signing in again: the
    list is checked when you open it, when the app window comes back into use, and every minute.
@@ -214,6 +226,10 @@ chips, or sort each topic A to Z (steps stay in order). Topics with a match open
      unit, cut down to *Only lines that need a look*, and sorted by invoice order, taxable value or description;
      edits always go to the right line, and the line or field you are typing in never disappears. These only
      change what is shown.
+   - **In Tally** shows how the bill will be entered: each ledger with its debit and credit, exactly as the export
+     will write it. A name Tally does not have is marked *not in Tally*. If the party or item is there under another
+     name, click the suggestion or type the name; the app remembers it for that company. *Change* sends the bill to
+     another ledger, for this bill only or for every bill from that supplier.
    - Type a correction, or press **Enter** to confirm an uncertain value that is right.
    - A line that is not an item (a sub-total, a note) can be removed with **×**; it stays under *Removed lines*
      and can be restored. **Add line** types in a line the reader missed (marked **+**).
@@ -228,8 +244,10 @@ chips, or sort each topic A to Z (steps stay in order). Topics with a match open
    approved together from the queue. A quick look is still wise.
 4. **Export.** *Tally exports* shows three steps: make the Excel file, download it, import it. The step to do
    next is highlighted. *Export approved invoices* makes the file (*Only some dates?* picks a date range, with
-   the calendar button or DD-MM-YYYY), then *Download Excel…* saves it. The download is one Excel file in the
-   TallyPrime template, checked against the template rules before it is released. Every export stays under
+   the calendar button or DD-MM-YYYY), then *Download Excel…* saves it. The file is in the
+   TallyPrime template and is checked against the template rules before it is released. When the bills use names
+   Tally does not have, there are two files: **New masters…** (those ledgers, units, godowns and stock items, filled
+   from the invoices) and **Vouchers…**. Import the masters first. Every export stays under
    *All exports* and can be downloaded again at any time. Each row says whether it is ready to import or how many things
    to look at first. *Details* opens with that checklist (masters in Tally, documents left out, warnings), then
    the masters to create in TallyPrime first, in the order Tally needs them; the full list of masters the file
@@ -243,9 +261,11 @@ chips, or sort each topic A to Z (steps stay in order). Topics with a match open
    *Order* lists names A to Z within each kind (kinds stay in the order Tally needs them). The documents left out
    can be searched by file name or reason and listed by name or grouped by reason.
 5. **Import into TallyPrime yourself.** As soon as the file is saved, the import steps open: where the file is
-   (*Show in folder*, *Copy path*), the client company to open, the missing masters to create first (*Copy the
-   list*), *Gateway of Tally → Import → Transactions* with the mapping template *Default*, and the number of
-   vouchers Tally should report. Tick each step as you go; the ticks are kept on this computer. *If Tally reports
+   (*Show in folder*, *Copy path*), the client company to open, the masters file to import first (**Alt+O →
+   Masters**), then the vouchers file (**Alt+O → Transactions**), both with the mapping template *Default Template*, and the number of
+   vouchers Tally should report. Look through the new
+   masters in Tally: their groups and tax details come from the invoices. What the file cannot create, such as a
+   voucher type or a TDS ledger, is listed for you to create by hand. Tick each step as you go; the ticks are kept on this computer. *If Tally reports
    a problem* lists what usually goes wrong and what to do. Open the steps again any time with *How to import*
    on the export's row. **The app cannot see Tally, so this step is not verified automatically.**
 
@@ -279,7 +299,8 @@ by a reviewer; the original reading is kept).
 - **Phone photos:** lay the page flat, fill the screen with it, avoid the shadow of the phone and reflections
   from a lamp. Handwritten bill-book entries are not read reliably; expect to type those values.
 - **Wrong voucher type:** check the company's GSTIN under Companies.
-- **Tally refuses the import:** create the masters listed under the export's *Details*, then import again.
+- **Tally refuses the import:** import the masters file, create anything else listed under the export's *Details*,
+  then import the vouchers again.
 - **Tally shows other voucher numbers than the invoices:** the voucher type numbers automatically in Tally. In
   Tally, alter the voucher type and set *Method of Voucher Numbering* to *Manual* before importing.
 - **Only vouchers dated 1st, 2nd or 31st are imported:** TallyPrime in Educational mode accepts only those
@@ -287,7 +308,7 @@ by a reviewer; the original reading is kept).
 - **Tally says the godown does not exist:** every stock line is placed in *Main Location*, the godown every
   TallyPrime company starts with. If the client renamed it, set *Godown for stock lines* in the ledger settings
   (reading the masters does this) and export again.
-- **Read the masters again after changing ledgers, items, godowns or voucher types in Tally:** the names in the
+- **Read newer Tally files after changing ledgers, items, godowns or voucher types in Tally:** the names in the
   export come from them. The layout of the file is the same for every company.
 - **"Service not reachable":** the Invoice Parser service on the server is stopped; ask the Firm Admin.
 - **The banner says read-only:** the licence has lapsed past its grace period. You can still view documents,

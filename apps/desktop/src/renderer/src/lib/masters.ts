@@ -184,15 +184,3 @@ export function unlinkGstin(mapping: Obj, gstin: string | null, ledger: string):
   delete by[gstin];
   return { ...mapping, party_ledger_by_gstin: by };
 }
-
-/** "78 ledgers and 11 stock items from the Tally file; 2 added by hand". */
-export function mastersSummary(counts: Record<string, number> | null | undefined, added: readonly AddedMaster[]): string {
-  const parts: string[] = [];
-  if (counts) {
-    const l = counts.ledgers ?? 0;
-    const i = counts.stock_items ?? 0;
-    parts.push(`${l} ledger${l === 1 ? '' : 's'}${i ? ` and ${i} stock item${i === 1 ? '' : 's'}` : ''} from the Tally file`);
-  }
-  if (added.length) parts.push(`${added.length} added by hand`);
-  return parts.join('; ');
-}

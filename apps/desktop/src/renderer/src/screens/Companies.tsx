@@ -12,6 +12,7 @@ import { ApiError, del, errorMessage, get, patch, post, unwrap } from '../api';
 import { LedgerMappingEditor, parseLedgerJson } from '../components/LedgerMappingEditor';
 import { PickList } from '../components/PickList';
 import { Stepper } from '../components/Stepper';
+import { TallyFiles } from '../components/TallyFiles';
 import { TallyMastersPanel } from '../components/TallyMastersPanel';
 import {
   Button,
@@ -66,8 +67,8 @@ import {
   type RuleFilter,
   type RuleSortColumn,
 } from '../lib/ruleList';
-import { addMaster, knownLedgers, linkGstin, mastersSummary, unlinkGstin, type FileNames } from '../lib/masters';
-import { mergeMapping, sourceLine } from '../lib/tally';
+import { addMaster, knownLedgers, linkGstin, unlinkGstin, type FileNames } from '../lib/masters';
+import { applyReading, unanswered } from '../lib/tally';
 import { ariaSort } from '../lib/userList';
 import { useSession } from '../state/session';
 
@@ -96,17 +97,6 @@ interface Draft {
 function mergeLines(current: string, add: string[]): string {
   const have = lines(current);
   return [...have, ...add.filter((x) => !have.includes(x))].join('\n');
-}
-
-function tallySummary(c: Record<string, number>): string {
-  const parts = [
-    ...((c.files ?? 1) > 1 ? [`${formatCount(c.files ?? 0)} files`] : []),
-    `${formatCount(c.gst_registrations ?? 0)} GST registration(s)`,
-    `${formatCount(c.ledgers ?? 0)} ledgers (${formatCount(c.parties_linked ?? 0)} parties linked by GSTIN)`,
-    `${formatCount(c.stock_items ?? 0)} stock items (${formatCount(c.stock_item_rates ?? 0)} with a GST rate)`,
-    `${formatCount(c.voucher_types ?? 0)} voucher types`,
-  ];
-  return parts.join(', ');
 }
 
 function toDraft(c: Company | null): Draft {
@@ -138,6 +128,24 @@ function useStaff(isAdmin: boolean): User[] {
 
 const named = (users: User[]): Named[] => users.map((u) => ({ id: u.id, name: u.display_name }));
 
+/** Whether a later reading decided what an earlier one asked: the setting the question is about is now given. */
+function settled(id: string, s: TallyMastersSuggestion): boolean {
+  const m = s.ledger_mapping;
+  const [kind, name] = id.split(':') as [string, string | undefined];
+  if (kind === 'stock') return 'use_inventory' in m;
+  if (kind === 'godown') return !!s.transactions?.with_items || m.use_inventory === false;
+  if (kind === 'tds') return 'deduct_tds' in m;
+  if (kind === 'voucher_type') {
+    const vt = m.voucher_type_names;
+    return !!vt && typeof vt === 'object' && !!name && name in vt;
+  }
+  if (kind === 'ledger' && name) {
+    const at = name.indexOf('_');
+    return (at < 0 ? `${name}_ledger` : `${name.slice(0, at)}_ledger${name.slice(at)}`) in m;
+  }
+  return false;
+}
+
 const STEP_ORDER: StepKey[] = ['details', 'tally', 'ledgers'];
 
 function CompanyEditor({
@@ -163,6 +171,7 @@ function CompanyEditor({
   const [ledgerFormOk, setLedgerFormOk] = useState(true);
   const [tally, setTally] = useState<TallyMastersSuggestion | null>(null);
   const [added, setAdded] = useState<string[]>([]); // GSTINs the Tally file added to those typed
+  const [answered, setAnswered] = useState<ReadonlySet<string>>(new Set()); // questions answered in this form
   const [reading, setReading] = useState(false);
   const [fills, setFills] = useState(0); // remounts the ledger form so it shows names filled from Tally
   const editable = can('manage_companies') && !readOnly;
@@ -189,6 +198,8 @@ function CompanyEditor({
     name: d.name,
     gstins,
     tallyRead: !!tally || !!company?.tally_masters,
+    transactionsRead: !!(tally?.transactions ?? company?.tally_masters?.transactions),
+    openQuestions: ledger.ok ? unanswered(tally?.questions ?? [], ledger.value) : 0,
     mapping: ledger.ok ? ledger.value : {},
   });
   const progress = progressOf(steps, new Set([...seen, step]));
@@ -258,18 +269,31 @@ function CompanyEditor({
     setReading(true);
     setError(null);
     try {
-      const r = unwrap(await window.ip.chooseTallyMasters());
+      const r = unwrap(await window.ip.chooseTallyMasters(company?.id, tally?.import_id));
       if (r.cancelled) return;
       const s = r.suggestion;
-      setAdded(s.gstins.filter((g) => !gstins.includes(g)));
+      setAdded((x) => [...x, ...s.gstins.filter((g) => !gstins.includes(g))]);
       setD((x) => ({
         ...x,
         gstins: mergeLines(x.gstins, s.gstins),
         pans: mergeLines(x.pans, s.pans),
         state_code: x.state_code || s.state_code || '',
-        ledger: JSON.stringify(mergeMapping(ledger.value, s.ledger_mapping), null, 2),
+        ledger: JSON.stringify(applyReading(ledger.value, s, (id) => answered.has(id) || !!company?.tally_masters), null, 2),
       }));
-      setTally(s);
+      // transactions read after the masters, in this form: what was read about the masters still stands
+      setTally((before) =>
+        before && !s.counts.ledgers
+          ? {
+              ...s,
+              counts: { ...before.counts, ...s.counts },
+              notes: [...before.notes, ...s.notes],
+              questions: [
+                ...s.questions,
+                ...before.questions.filter((q) => !s.questions.some((x) => x.id === q.id) && !settled(q.id, s)),
+              ],
+            }
+          : s,
+      );
       setFills((n) => n + 1);
     } catch (e) {
       setError(errorMessage(e));
@@ -331,31 +355,26 @@ function CompanyEditor({
   };
 
   const mastersStep = (
-    <section className="stack tm-section" aria-labelledby="tm-title">
-      <div>
-        <h3 id="tm-title" className="tm-title">
-          The client’s ledgers in Tally
-        </h3>
-        <p className="small muted">
-          {mastersSummary(tally?.counts ?? company?.tally_masters?.counts, d.added)
-            ? `${mastersSummary(tally?.counts ?? company?.tally_masters?.counts, d.added)}.`
-            : 'No Tally file read yet: ledgers created in Tally can still be noted here.'}
-          {hasFile ? ' Exports are checked against these names.' : ''}
-        </p>
+    <details className="lm-fold">
+      <summary>
+        <span className="lm-fold-title">{hasFile ? 'Find a ledger, or add one created in Tally since' : 'Add ledgers by hand'}</span>
+        {d.added.length ? <span className="lm-chip">{formatCount(d.added.length)} added by hand</span> : null}
+      </summary>
+      <div className="lm-fold-body stack">
+        {saved.error ? (
+          <ErrorBox message={`The names from the Tally file could not be loaded: ${saved.error}`} onRetry={() => void saved.reload()} />
+        ) : null}
+        <TallyMastersPanel
+          file={fileNames}
+          hasFile={hasFile}
+          added={d.added}
+          editable={editable}
+          onAdd={addMasterByHand}
+          onEdit={editMasterByHand}
+          onRemove={removeMasterByHand}
+        />
       </div>
-      {saved.error ? (
-        <ErrorBox message={`The names from the Tally file could not be loaded: ${saved.error}`} onRetry={() => void saved.reload()} />
-      ) : null}
-      <TallyMastersPanel
-        file={fileNames}
-        hasFile={hasFile}
-        added={d.added}
-        editable={editable}
-        onAdd={addMasterByHand}
-        onEdit={editMasterByHand}
-        onRemove={removeMasterByHand}
-      />
-    </section>
+    </details>
   );
 
   const detailsStep = (
@@ -447,66 +466,20 @@ function CompanyEditor({
 
   const tallyStep = (
     <div className="stack">
-      {editable ? (
-        <div className="tally-fill">
-          <div>
-            <strong>{company?.tally_masters || tally ? 'Read the client’s Tally file again' : 'Fill the ledger names from the client’s Tally'}</strong>
-            <p className="small muted">
-              In TallyPrime: <strong>Export → Masters</strong>, choose <strong>All Masters</strong> and{' '}
-              <strong>JSON</strong>. Then choose that file here.
-            </p>
-          </div>
-          <Button variant={tally ? 'secondary' : 'primary'} busy={reading} onClick={() => void readTally()}>
-            Choose Tally file…
-          </Button>
-        </div>
-      ) : null}
-      {tally ? (
-        <>
-          <Notice kind="success">
-            Read {formatCount(tally.counts.ledgers ?? 0)} ledgers and {formatCount(tally.counts.stock_items ?? 0)} stock
-            items. The ledger names are filled in on the next step.
-            {added.length ? ` GSTIN ${added.join(', ')} added from the file.` : ''}
-          </Notice>
-          {tally.notes.length ? (
-            <details className="lm-fold">
-              <summary>
-                <span className="lm-fold-title">Worth a look</span>
-                <span className="lm-chip">{tally.notes.length}</span>
-              </summary>
-              <ul className="lm-fold-body compact-list small">
-                {tally.notes.map((n) => (
-                  <li key={n}>{n}</li>
-                ))}
-              </ul>
-            </details>
-          ) : null}
-          <details className="lm-fold">
-            <summary>
-              <span className="lm-fold-title">What was read</span>
-            </summary>
-            <div className="lm-fold-body small">
-              {tallySummary(tally.counts)}.
-              {tally.sources.length > 1 ? (
-                <ul className="compact-list">
-                  {tally.sources.map((src, i) => (
-                    <li key={i}>
-                      File {i + 1}: {sourceLine(src)}
-                    </li>
-                  ))}
-                </ul>
-              ) : null}
-            </div>
-          </details>
-        </>
-      ) : company?.tally_masters ? (
-        <p className="small muted">
-          Read on {formatDateTime(company.tally_masters.imported_at)}. One or two new ledgers in Tally since? Add them
-          below. After many changes in Tally, read the file again.
-        </p>
-      ) : (
-        <p className="small muted">No file? Click Skip. Standard names are used, and you can change them any time.</p>
-      )}
+      <TallyFiles
+        saved={company?.tally_masters ?? null}
+        read={tally}
+        gstinsAdded={added}
+        mapping={ledger.ok ? ledger.value : {}}
+        editable={editable}
+        busy={reading}
+        onChoose={() => void readTally()}
+        onAnswer={(question, m) => {
+          setAnswered((x) => new Set(x).add(question));
+          set('ledger', JSON.stringify(m, null, 2));
+          setFills((n) => n + 1);
+        }}
+      />
       {mastersStep}
     </div>
   );

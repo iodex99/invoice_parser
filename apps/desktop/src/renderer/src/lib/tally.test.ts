@@ -1,5 +1,6 @@
+import type { TallyQuestion } from '@invoice-parser/shared-types';
 import { describe, expect, it } from 'vitest';
-import { mergeMapping, sourceLine } from './tally';
+import { answer, applyReading, askable, chosenOption, habits, mastersLine, mergeMapping, transactionsLine, unanswered } from './tally';
 
 describe('mergeMapping', () => {
   it('replaces ledger names the file decided and keeps the rest', () => {
@@ -25,17 +26,111 @@ describe('mergeMapping', () => {
   });
 });
 
-describe('sourceLine', () => {
-  const src = { kinds: {}, used: 0, repeated: 0 };
-  it('says what each masters file added', () => {
-    expect(sourceLine({ ...src, label: 'Statutory Masters', masters: 104 })).toBe(
-      'Statutory Masters: 104 masters, none used for invoices',
-    );
-    expect(sourceLine({ ...src, label: 'Payroll Masters', masters: 44, repeated: 44 })).toBe(
-      'Payroll Masters: 44 masters, none used for invoices, 44 already in an earlier file',
-    );
-    expect(sourceLine({ ...src, label: 'Accounting Masters', masters: 114, used: 111, repeated: 1 })).toBe(
-      'Accounting Masters: 114 masters, 111 used, 1 already in an earlier file, 2 not needed for invoices',
-    );
+const stock: TallyQuestion = {
+  id: 'stock',
+  text: 'How are goods bills entered in Tally?',
+  help: null,
+  options: [
+    { label: 'With stock items', detail: null, apply: { use_inventory: true } },
+    { label: 'Amounts only', detail: null, apply: { use_inventory: false } },
+  ],
+  default: 1,
+};
+const type: TallyQuestion = {
+  id: 'voucher_type:sales',
+  text: 'Which voucher type is used for sales?',
+  help: null,
+  options: ['Tax Invoice A', 'Tax Invoice B'].map((label) => ({
+    label,
+    detail: null,
+    apply: { voucher_type_names: { sales: label } },
+  })),
+  default: null,
+};
+const braces: TallyQuestion = {
+  id: 'ledger:sales',
+  text: 'Which ledger do sales within the state go to?',
+  help: null,
+  options: [
+    { label: 'Sales {main}', detail: null, apply: { overrides: { sales: 'Sales {main}' } } },
+    { label: 'Sales Retail', detail: null, apply: { sales_ledger: 'Sales Retail' } },
+  ],
+  default: null,
+};
+const nobody = () => false;
+
+describe('questions the files leave open', () => {
+  it('takes the likely answer, and leaves the rest to the person', () => {
+    const m = applyReading({}, { ledger_mapping: { sales_ledger: 'Sales' }, questions: [stock, type] }, nobody);
+    expect(m).toEqual({ sales_ledger: 'Sales', use_inventory: false });
+    expect(unanswered([stock, type], m)).toBe(1);
+    const done = answer(type, 1, { ...m, voucher_type_names: { purchase: 'Purchase' } });
+    expect(done.voucher_type_names).toEqual({ purchase: 'Purchase', sales: 'Tax Invoice B' });
+    expect(unanswered([stock, type], done)).toBe(0);
+  });
+
+  it('keeps an answer a person gave when the files are read again', () => {
+    const reading = { ledger_mapping: {}, questions: [stock] };
+    expect(applyReading({ use_inventory: true }, reading, () => true).use_inventory).toBe(true);
+    // what stood there without anybody choosing it gives way to the likely answer
+    expect(applyReading({ use_inventory: true }, reading, nobody).use_inventory).toBe(false);
+  });
+
+  it('asks for a godown only when bills carry stock', () => {
+    const godown = { id: 'godown', text: 'Which?', help: null, default: null, options: [{ label: 'Shop', detail: null, apply: { godown: 'Shop' } }] };
+    expect(askable([stock, godown], { use_inventory: false })).toEqual([stock]);
+    expect(unanswered([godown], { use_inventory: false })).toBe(0);
+    expect(unanswered([godown], { use_inventory: true })).toBe(1);
+  });
+
+  it('removes what the other answer had set', () => {
+    const first = answer(braces, 0, {});
+    expect(first).toEqual({ overrides: { sales: 'Sales {main}' } });
+    const second = answer(braces, 1, first);
+    expect(second).toEqual({ overrides: {}, sales_ledger: 'Sales Retail' });
+    expect(chosenOption(braces, second)).toBe(1);
+  });
+});
+
+describe('how the company books', () => {
+  it('says it in plain words', () => {
+    const lines = habits({
+      sales_ledger: 'Sales Local',
+      sales_ledger_interstate: 'Sales Interstate',
+      purchase_ledger: 'Purchase @{rate}%',
+      purchase_ledger_by_party: { 'Swift Logistics': 'Freight Inward', 'Goods Co': '*' },
+      use_inventory: true,
+      godown: 'Shop',
+      tds_natures: { Fees: {} },
+      deduct_tds: false,
+      party_ledger_by_gstin: { A: 'x' },
+    });
+    expect(Object.fromEntries(lines.map((l) => [l.label, l.text]))).toEqual({
+      Sales: 'Sales Local within the state, Sales Interstate for other states',
+      Purchases: 'Purchase @18% (one for each rate)',
+      Expenses: '1 supplier has their own ledger',
+      Goods: 'Entered with stock items, in Shop',
+      TDS: 'Deducted when paying, not on the bill',
+      Parties: '1 party recognised by GSTIN',
+    });
+    expect(lines.find((l) => l.key === 'expenses')?.pairs).toEqual([['Swift Logistics', 'Freight Inward']]);
+  });
+
+  it('counts what was read', () => {
+    expect(mastersLine({ ledgers: 164, stock_items: 22 })).toBe('164 ledgers, 22 stock items');
+    expect(mastersLine({ ledgers: 1 })).toBe('1 ledger');
+    expect(
+      transactionsLine({
+        read_at: '2026-12-19T10:00:00Z',
+        vouchers: 66,
+        bills: 18,
+        date_from: '2027-03-01',
+        date_to: '2027-03-31',
+        suppliers: 5,
+        with_items: 12,
+        without_items: 0,
+        tds_on_bill: 4,
+      }),
+    ).toBe('66 vouchers, 01-03-2027 to 31-03-2027');
   });
 });

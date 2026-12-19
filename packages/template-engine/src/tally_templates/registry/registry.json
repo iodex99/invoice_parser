@@ -235,6 +235,150 @@
       "reason_not_exported": "Payroll data does not come from purchase or sales invoices.",
       "base_columns_exact": ["Voucher Date", "Voucher Type Name", "Voucher Number", "Ledger Name", "Ledger Amount", "Ledger Amount Dr/Cr", "Category Name for Ledger", "Attendance - Employee Name", "Attendance/Production Type", "Attendance - Value", "Payroll - Employee Name", "Payroll - Amount", "Pay Head", "Pay Head - Amount", "Pay Head - Amount Dr/Cr"],
       "mandatory_columns": ["Voucher Date", "Voucher Type Name"]
+    },
+    {
+      "id": "masters_ledger",
+      "file": "AllMasters.xlsx",
+      "template_version": "sha256:84b0836ab50925c8979849134a13db4c78665ab6c23bc6ba729f789a637e6e43",
+      "data_sheet": "Ledger",
+      "readme_sheet": "Ledger (Read Me)",
+      "header_row": 1,
+      "data_start_row": 2,
+      "tally_import_type": "Masters (type of master: All Masters)",
+      "purpose": "Ledgers an export needs that the client's Tally does not have: parties with their GST registration and address, and sales, purchase, tax, charges and round-off ledgers.",
+      "export_supported": true,
+      "verification_status": "structurally_validated",
+      "verification_note": "Row layout follows TallyPrime's official sample master files with data (one row per master, further address lines on the rows below). Import into a running TallyPrime has NOT been performed in this development environment.",
+      "base_columns_exact": [
+        "Name",
+        "Group Name",
+        "Ledger - Opening Balance",
+        "Ledger Opening Balance - Dr/Cr",
+        "Bill - Date",
+        "Bill - Name",
+        "Bill - Amount",
+        "Bill Amount - Dr/Cr",
+        "Address",
+        "State",
+        "Country",
+        "Pincode"
+      ],
+      "mandatory_columns": [
+        "Name",
+        "Group Name"
+      ],
+      "appendable_columns": [
+        "Inventory values are affected",
+        "Type of Duty/Tax",
+        "Tax Type (GST)",
+        "Maintain balances bill-by-bill",
+        "Mailing Details - Applicable From",
+        "Mailing Name",
+        "PAN/IT No.",
+        "GST Registration - Applicable From",
+        "GST Registration Type",
+        "GST Registration - GSTIN/UIN"
+      ],
+      "date_number_format": "d-mmm-yy",
+      "amount_number_format": "0.00",
+      "quantity_number_format": "0.###"
+    },
+    {
+      "id": "masters_stock_item",
+      "file": "AllMasters.xlsx",
+      "template_version": "sha256:84b0836ab50925c8979849134a13db4c78665ab6c23bc6ba729f789a637e6e43",
+      "data_sheet": "Stock Item",
+      "readme_sheet": "Stock Item (Read Me)",
+      "header_row": 1,
+      "data_start_row": 2,
+      "tally_import_type": "Masters (type of master: All Masters)",
+      "purpose": "Stock items on exported invoices that the client's Tally does not have.",
+      "export_supported": true,
+      "verification_status": "structurally_validated",
+      "verification_note": "Row layout follows TallyPrime's official sample master files with data (one row per master, further address lines on the rows below). Import into a running TallyPrime has NOT been performed in this development environment.",
+      "base_columns_exact": [
+        "Name",
+        "Group Name ",
+        "Units",
+        "Opening Balance - Quantity",
+        "Opening Balance - Rate",
+        "Opening Balance - Rate per",
+        "Opening Balance - Value"
+      ],
+      "mandatory_columns": [
+        "Name"
+      ],
+      "appendable_columns": [
+        "GST Applicability",
+        "HSN/SAC - Applicable From",
+        "HSN/SAC Details",
+        "HSN/SAC",
+        "GST Rate - Applicable From",
+        "GST Rate Details",
+        "GST - Taxability Type",
+        "IGST Rate",
+        "CGST Rate",
+        "SGST/UTGST Rate",
+        "Type of Supply"
+      ],
+      "date_number_format": "d-mmm-yy",
+      "amount_number_format": "0.00",
+      "quantity_number_format": "0.###"
+    },
+    {
+      "id": "masters_unit",
+      "file": "AllMasters.xlsx",
+      "template_version": "sha256:84b0836ab50925c8979849134a13db4c78665ab6c23bc6ba729f789a637e6e43",
+      "data_sheet": "Unit",
+      "readme_sheet": "Unit (Read Me)",
+      "header_row": 1,
+      "data_start_row": 2,
+      "tally_import_type": "Masters (type of master: All Masters)",
+      "purpose": "Units of measure the client's Tally does not have.",
+      "export_supported": true,
+      "verification_status": "structurally_validated",
+      "verification_note": "Row layout follows TallyPrime's official sample master files with data (one row per master, further address lines on the rows below). Import into a running TallyPrime has NOT been performed in this development environment.",
+      "base_columns_exact": [
+        "Symbol"
+      ],
+      "mandatory_columns": [
+        "Symbol"
+      ],
+      "appendable_columns": [
+        "Type of Unit",
+        "Formal name",
+        "Number of decimal places",
+        "Unit Quantity Code (UQC) - Applicable From",
+        "Unit Quantity Code (UQC)"
+      ],
+      "date_number_format": "d-mmm-yy",
+      "amount_number_format": "0.00",
+      "quantity_number_format": "0.###"
+    },
+    {
+      "id": "masters_godown",
+      "file": "AllMasters.xlsx",
+      "template_version": "sha256:84b0836ab50925c8979849134a13db4c78665ab6c23bc6ba729f789a637e6e43",
+      "data_sheet": "Godown or Location",
+      "readme_sheet": "Godown or Location (Read Me)",
+      "header_row": 1,
+      "data_start_row": 2,
+      "tally_import_type": "Masters (type of master: All Masters)",
+      "purpose": "Godowns the client's Tally does not have.",
+      "export_supported": true,
+      "verification_status": "structurally_validated",
+      "verification_note": "Row layout follows TallyPrime's official sample master files with data (one row per master, further address lines on the rows below). Import into a running TallyPrime has NOT been performed in this development environment.",
+      "base_columns_exact": [
+        "Name",
+        "Address"
+      ],
+      "mandatory_columns": [
+        "Name"
+      ],
+      "appendable_columns": [],
+      "date_number_format": "d-mmm-yy",
+      "amount_number_format": "0.00",
+      "quantity_number_format": "0.###"
     }
   ],
   "master_templates": {

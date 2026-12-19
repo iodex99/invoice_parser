@@ -57,3 +57,7 @@ models/ocr/*.part
 
 # Business documents kept next to the templates (GST certificate and the like): never committed.
 import templates/*.pdf
+# A company's own Tally exports, and any folder of them, kept here to study: client data, never committed. Only the
+# blank template workbooks (*.xlsx, directly in this folder) belong in the repository.
+import templates/*.json
+import templates/*/

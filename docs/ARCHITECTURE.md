@@ -31,7 +31,7 @@ Invoice Parser has two systems that share no customer data.
 | Path | What it is |
 |---|---|
 | `packages/invoice-engine` | Offline document intelligence: file safety checks, PDF text layer, image preprocessing, OCR (RapidOCR/ONNX), layout, field extraction with evidence, tables, GST and arithmetic validation, e-invoice QR, classification, confidence scoring, duplicate detection |
-| `packages/template-engine` (`tally_templates`) | Template registry (from the audit of the supplied Tally templates), voucher building, workbook writer and verifier, export packages |
+| `packages/template-engine` (`tally_templates`) | Template registry (from the audit of the supplied Tally templates), reading TallyPrime's masters and transactions (JSON), voucher building, workbook writers (vouchers, new masters) and verifiers |
 | `services/local-api` | FastAPI service: auth, RBAC, companies, batches, queue, review, exports, audit log, backups, migrations, licence gate |
 | `services/ocr-worker` | Standalone worker process (same code as the in-API worker threads) for network isolation |
 | `services/licensing` (`license_agent`) | Offline licence verification and the only outbound connection |
@@ -67,10 +67,27 @@ Invoice Parser has two systems that share no customer data.
 11. **Review.** Corrections are stored as `user_value` beside the extracted value and its evidence. Every edit
     re-validates and re-scores the document. Optimistic concurrency uses `version`, and an advisory lock warns
     when two people open the same invoice.
+    The *In Tally* panel shows the voucher the export would write, built by the same code (`booking.py`). A bill
+    found among those read from the client's Tally (`tally_bills`) is sent to review.
 12. **Export.** Approved documents are turned into vouchers and written into a copy of the firm's own Tally
     Accounting Vouchers template, all in one workbook. The workbook is re-read and verified before it is released
-    as a single `.xlsx`; exclusions, warnings and masters required are stored with the export and shown in the app.
+    as a single `.xlsx`. Masters the client's Tally does not have are written into a copy of its *All Masters*
+    template, checked the same way and offered beside it. Exclusions, warnings and masters required are stored with the export and shown in the app.
     Tally import itself is **not** verified automatically.
+
+## What is learned from a client's TallyPrime files
+
+`tally_templates.masters` reads the masters and `tally_templates.transactions` the vouchers, both streamed, in memory.
+`suggest` turns them into a `LedgerMapping` plus questions:
+
+* a habit (a ledger, voucher type, godown, stock items or not, TDS on the bill) is taken when at least 80% of the
+  vouchers that show it agree; otherwise it becomes a question with the most used option as its default;
+* the ledger of a purchase line is chosen in this order: the reviewer's choice for this bill, the supplier's rule, the
+  SAC, the purchase ledger;
+* a bill is the same as one in Tally by party and number, or, where Tally has no number, by party, date and total. It is
+  only ever flagged, never dropped;
+* a name like the one printed is offered to the reviewer, never used on its own, and never when its GSTIN belongs to
+  another PAN.
 
 ## Key properties
 

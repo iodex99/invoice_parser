@@ -10,6 +10,7 @@ import type {
 } from '@invoice-parser/shared-types';
 import { useCallback, useEffect, useMemo, useRef, useState, type KeyboardEvent, type ReactNode } from 'react';
 import { ApiError, del, errorMessage, get, patch, post } from '../api';
+import { BookingPanel } from '../components/BookingPanel';
 import { PageViewer } from '../components/PageViewer';
 import {
   Button,
@@ -994,6 +995,19 @@ export function ReviewScreen({ docId, queue }: { docId: string; queue: string[] 
                 ) : null}
               </section>
 
+              {cls?.category ? (
+                <BookingPanel
+                  docId={doc.id}
+                  version={doc.version}
+                  companyId={doc.company_id}
+                  editable={editable}
+                  decided={DECIDED.has(doc.status) || doc.status === 'exported'}
+                  flush={flush}
+                  currentVersion={() => docRef.current?.version ?? doc.version}
+                  onChanged={() => void load()}
+                />
+              ) : null}
+
               {/* duplicates */}
               {dupes.length ? (
                 <section className="panel panel-attn" aria-labelledby="dup-h">
@@ -1015,10 +1029,13 @@ export function ReviewScreen({ docId, queue }: { docId: string; queue: string[] 
               {/* issues */}
               <section className="panel" aria-labelledby="iss-h">
                 <h2 id="iss-h">
-                  Issues ({issues.length}){' '}
-                  <span className="small muted">
-                    {issues.filter((i) => i.severity === 'error').length} errors block approval
-                  </span>
+                  Issues ({issues.length})
+                  {issues.some((i) => i.severity === 'error') ? (
+                    <span className="small muted">
+                      {' '}
+                      {issues.filter((i) => i.severity === 'error').length} to fix before approval
+                    </span>
+                  ) : null}
                 </h2>
                 {issues.length === 0 ? (
                   <div className="small muted">No issues found.</div>

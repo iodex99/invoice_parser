@@ -24,6 +24,7 @@ from .licensing import LicenseGate
 from .retention import RetentionScheduler
 from .routes_admin import router as admin_router
 from .routes_auth import router as auth_router
+from .routes_booking import router as booking_router
 from .routes_capture import router as capture_router
 from .routes_docs import router as docs_router
 from .routes_license import router as license_router
@@ -149,6 +150,7 @@ def create_app(settings: Settings | None = None, *, ocr_engine: Any = None, migr
     app.include_router(auth_router)
     app.include_router(admin_router)
     app.include_router(docs_router)
+    app.include_router(booking_router)
     app.include_router(license_router)
     app.include_router(capture_router)
     return app

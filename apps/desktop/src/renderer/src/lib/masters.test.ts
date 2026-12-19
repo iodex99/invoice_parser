@@ -6,7 +6,6 @@ import {
   knownLedgers,
   ledgerNameKnown,
   linkGstin,
-  mastersSummary,
   nowInFile,
   replaceMaster,
   unlinkGstin,
@@ -98,12 +97,5 @@ describe('masters added by hand', () => {
     expect(!clash.ok && clash.error).toContain('already goes to the ledger “Sharma Traders (Pune)”');
     expect(unlinkGstin(m, '27AAKFS4821M1ZQ', 'Sharma Traders (Pune)')).toEqual({ party_ledger_by_gstin: {} });
     expect(unlinkGstin(m, '27AAKFS4821M1ZQ', 'Someone Else')).toBe(m);
-  });
-
-  it('sums up what is known', () => {
-    expect(mastersSummary({ ledgers: 78, stock_items: 11 }, [courier])).toBe(
-      '78 ledgers and 11 stock items from the Tally file; 1 added by hand',
-    );
-    expect(mastersSummary(null, [])).toBe('');
   });
 });

@@ -39,6 +39,8 @@ The firm is the data controller for its clients' data. Within the app it can:
 * set a retention period (`IP_RETENTION_DAYS` in `service.env`; 0, the default, keeps everything). Exported,
   rejected, duplicate and excluded documents, and export packages, are then deleted that many days after their
   last change. Documents still in review or approved but not exported are never deleted automatically;
+* delete a company (Firm Admin), with everything held for it, including the names and the bill list read from its
+  TallyPrime files. The files themselves are never kept;
 * delete everything at uninstall (asked explicitly; the default keeps data).
 
 Every deletion is in the audit log: who, when, which record and why. The log keeps none of the contents.

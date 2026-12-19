@@ -131,7 +131,9 @@ def audit_workbook(path: Path) -> dict:
 
 def build() -> dict:
     files = sorted(p for p in TEMPLATE_DIR.iterdir() if p.is_file())
-    unsupported = [p.name for p in files if p.suffix.lower() not in {".xlsx", ".xlsm"}]
+    # only spreadsheets are templates; other files people keep here (exports, certificates) are theirs, and their
+    # names do not belong in a committed catalog
+    unsupported = [p.name for p in files if p.suffix.lower() in {".xls", ".xlsb", ".ods", ".csv"}]
     return {
         "generated_by": "scripts/audit_templates.py",
         "template_dir": "import templates",
