@@ -17,7 +17,7 @@ ROOT = Path(__file__).resolve().parents[1]
 
 STATIC = [
     (
-        "PaddleOCR PP-OCRv3/v4 models (detection, recognition)",
+        "PaddleOCR PP-OCRv4/v5 models (detection, recognition)",
         "Apache-2.0",
         "https://github.com/PaddlePaddle/PaddleOCR",
     ),

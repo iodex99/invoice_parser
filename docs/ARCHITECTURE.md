@@ -52,17 +52,21 @@ Invoice Parser has two systems that share no customer data.
    decompression bombs, corrupt files, and active PDF content markers.
 4. **Text.** Digital PDF pages use the embedded text layer. Scanned pages are deskewed, cleaned and OCR'd. Mixed
    pages OCR only their large image regions that have no text.
-5. **Segmentation** splits multi-invoice PDFs into documents.
+5. **Segmentation** (`segment.py`) splits a file into invoices. Each page is first read on its own; a titled page
+   with another invoice number or supplier GSTIN starts a new invoice. A page repeating the figures of an earlier
+   page of the same invoice (Original / Duplicate / Triplicate) is kept as a copy and not read again. A reviewer can correct the
+   division (`page_split.py`, *Split / join…*): those pages are marked `pages_fixed` and are always read as one invoice.
 6. **Extraction.** Label/value rules, party blocks, a table parser and totals. Every value carries evidence:
    method, page, bbox, confidence and raw text.
-7. **E-invoice QR.** Decoded locally. The signature is checked if the IRP public key is installed; QR values are
-   compared with printed values.
+7. **E-invoice QR.** Decoded locally on every page, and compared with the invoice that page belongs to. The
+   signature is checked if the IRP public key is installed; QR values are compared with printed values.
 8. **Validation.** Mandatory fields, GSTIN checksums, dates, and arithmetic per line, per head and per total
    with tolerances. Values derived during validation are marked `derived`. Nothing is altered to force a
    reconciliation.
 9. **Classification.** The voucher type is decided from the company's point of view, using its GSTIN (0.99),
    then PAN (0.90), then name (0.75, always reviewed). Debit notes always need a decision.
-10. **Scoring and routing.** `auto_ready`, `needs_review` or `blocked`. Duplicates are checked three ways:
+10. **Scoring and routing.** `auto_ready`, `needs_review` or `blocked`. A doubtful value on an item line sends the
+    invoice to review, as a doubtful header field or total does. Duplicates are checked three ways:
     exact file, visual (perceptual hash of page 1) and accounting (supplier + invoice number + FY).
 11. **Review.** Corrections are stored as `user_value` beside the extracted value and its evidence. Every edit
     re-validates and re-scores the document. Optimistic concurrency uses `version`, and an advisory lock warns
@@ -74,6 +78,9 @@ Invoice Parser has two systems that share no customer data.
     as a single `.xlsx`. Masters the client's Tally does not have are written into a copy of its *All Masters*
     template, checked the same way and offered beside it. Exclusions, warnings and masters required are stored with the export and shown in the app.
     Tally import itself is **not** verified automatically.
+
+pdfium (page pictures and file checks) is not thread safe. Every use in a process takes `PDFIUM_LOCK`
+(`pdfium_lock.py`), since page views and the worker threads run side by side.
 
 ## What is learned from a client's TallyPrime files
 

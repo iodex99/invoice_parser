@@ -26,6 +26,15 @@ CRITICAL_FIELDS = [
     "totals.grand_total",
 ]
 TAX_FIELDS = ["totals.cgst", "totals.sgst", "totals.igst"]
+LINE_FIELDS = {
+    "description": "description",
+    "hsn_sac": "HSN/SAC",
+    "quantity": "quantity",
+    "rate": "rate",
+    "taxable_value": "amount",
+}
+# OCR confidence a value needs before a scanned invoice may skip review (the same bar as the critical fields).
+OCR_STRONG = 0.9
 
 _METHOD_BASE = {
     Method.USER: 1.0,
@@ -77,6 +86,46 @@ def field_score(f: F[Any]) -> float:
     return round(base, 3)
 
 
+def _weak_line_value(f: F[Any]) -> bool:
+    """A line value a person should look at: doubted, unreadable, or read by OCR without enough confidence."""
+    if f.user_value is not None:
+        return False
+    if f.status in (FieldStatus.UNCERTAIN, FieldStatus.CONFLICT, FieldStatus.INVALID):
+        return True
+    ev = f.evidence
+    return bool(
+        f.value is not None
+        and ev
+        and ev.method == Method.OCR
+        and ev.confidence is not None
+        and float(ev.confidence) < OCR_STRONG
+    )
+
+
+def weak_lines(inv: ExtractedInvoice) -> list[str]:
+    """What to check on the item lines, one sentence per line. Good totals say nothing about a misread description,
+    quantity or rate, and those go into Tally too."""
+    items = inv.active_items
+    scanned = any(
+        f.evidence is not None and f.evidence.method == Method.OCR
+        for it in items
+        for f in (it.description, it.quantity, it.rate, it.taxable_value)
+    )
+    has = {n: any(getattr(it, n).effective is not None for it in items) for n in LINE_FIELDS}
+    out = []
+    for it in items:
+        weak = [
+            label
+            for name, label in LINE_FIELDS.items()
+            if _weak_line_value(getattr(it, name))
+            # a scan that shows this column on other lines but not here most likely lost it
+            or (scanned and has[name] and getattr(it, name).effective is None)
+        ]
+        if weak:
+            out.append(f"Line {it.index}: check the {', '.join(weak)}.")
+    return out
+
+
 def score_document(inv: ExtractedInvoice, *, auto_threshold: float = 0.95) -> DocumentScore:
     scores: dict[str, float] = {}
     reasons: list[str] = []
@@ -95,14 +144,18 @@ def score_document(inv: ExtractedInvoice, *, auto_threshold: float = 0.95) -> Do
                 scores[fp] = min(scores[fp], 0.2 if issue.severity == "error" else 0.6)
     doc = min(scores.values()) if scores else 0.0
     weak = [p for p, s in scores.items() if s < auto_threshold]
+    lines = weak_lines(inv)
+    if lines:
+        doc = min(doc, 0.7)
     if errors:
         route = Route.BLOCKED
         reasons.extend(i.message for i in errors[:5])
         doc = min(doc, 0.3)
-    elif warnings or weak or (not inv.active_items and inv.totals.taxable_amount.value is None):
+    elif warnings or weak or lines or (not inv.active_items and inv.totals.taxable_amount.value is None):
         route = Route.NEEDS_REVIEW
         reasons.extend(i.message for i in warnings[:5])
         reasons.extend(f"Low confidence: {p}" for p in weak[:5])
+        reasons.extend(lines[:5])
     else:
         route = Route.AUTO_READY
     return DocumentScore(round(doc, 3), route, scores, reasons)

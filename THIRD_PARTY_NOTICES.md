@@ -6,7 +6,7 @@ Generated 2026-12-16 by `scripts/generate_notices.py`. Invoice Parser includes t
 
 | Component | Licence | Source |
 |---|---|---|
-| PaddleOCR PP-OCRv3/v4 models (detection, recognition) | Apache-2.0 | https://github.com/PaddlePaddle/PaddleOCR |
+| PaddleOCR PP-OCRv4/v5 models (detection, recognition) | Apache-2.0 | https://github.com/PaddlePaddle/PaddleOCR |
 | RapidOCR | Apache-2.0 | https://github.com/RapidAI/RapidOCR |
 | PDFium (via pypdfium2) | BSD-3-Clause | https://pdfium.googlesource.com/pdfium/ |
 | WinSW 2.12.0 (service wrapper) | MIT | https://github.com/winsw/winsw |

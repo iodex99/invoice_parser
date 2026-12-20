@@ -166,6 +166,10 @@ class Document(Base):
     part_index: Mapped[int] = mapped_column(Integer, default=0)  # nth invoice within a multi-invoice file
     page_from: Mapped[int | None] = mapped_column(Integer)
     page_to: Mapped[int | None] = mapped_column(Integer)
+    # a reviewer split or joined pages: page_from..page_to are one invoice, and reading again must not divide them
+    pages_fixed: Mapped[bool] = mapped_column(Boolean, default=False, server_default=false())
+    # the same for every invoice of one uploaded file (the id of its first document); None before migration 0010
+    file_id: Mapped[str | None] = mapped_column(String(32))
     # queued | processing | needs_review | auto_ready | blocked | approved | rejected | duplicate | excluded
     # | exported | failed | password_required | unsupported
     status: Mapped[str] = mapped_column(String(24), default="queued")
@@ -201,6 +205,7 @@ class Document(Base):
         Index("ix_documents_company_status", "company_id", "status"),
         Index("ix_documents_batch", "batch_id"),
         Index("ix_documents_sha", "sha256"),
+        Index("ix_documents_file", "file_id"),
         Index("ix_documents_dupkey", "company_id", "supplier_key", "invoice_no_key"),
     )
     # every UPDATE checks and bumps ``version``: a stale writer gets StaleDataError instead of overwriting

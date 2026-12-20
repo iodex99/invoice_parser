@@ -3,7 +3,7 @@ from decimal import Decimal
 
 from invoice_engine.confidence import Route, field_score, score_document
 from invoice_engine.duplicates import DuplicateKind, Fingerprint, find_duplicates, invoice_no_key
-from invoice_engine.models import DocumentType, ExtractedInvoice, Field, FieldStatus, Issue, Method
+from invoice_engine.models import DocumentType, ExtractedInvoice, Field, FieldStatus, Issue, LineItem, Method
 
 
 def _good_invoice(method: Method = Method.PDF_TEXT) -> ExtractedInvoice:
@@ -44,6 +44,48 @@ def test_low_ocr_confidence_needs_review() -> None:
     inv.totals.grand_total = Field.found(Decimal("118"), "118", Method.OCR, confidence=0.6)
     s = score_document(inv)
     assert s.route == Route.NEEDS_REVIEW and s.field_scores["totals.grand_total"] < 0.95
+
+
+def _scan_with_line(**line: Field) -> ExtractedInvoice:  # type: ignore[type-arg]
+    inv = _good_invoice(Method.OCR)
+    good = {
+        "description": Field.found("MCB 32A", "MCB 32A", Method.OCR, confidence=0.99),
+        "quantity": Field.found(Decimal("4"), "4", Method.OCR, confidence=0.99),
+        "rate": Field.found(Decimal("25"), "25.00", Method.OCR, confidence=0.99),
+        "taxable_value": Field.found(Decimal("100"), "100.00", Method.OCR, confidence=0.99),
+    }
+    inv.items = [LineItem(index=1, **good), LineItem(index=2, **(good | line))]
+    return inv
+
+
+def test_clearly_read_scan_lines_are_auto_ready() -> None:
+    assert score_document(_scan_with_line()).route == Route.AUTO_READY
+
+
+def test_doubtful_scan_line_needs_review_even_when_the_totals_are_clear() -> None:
+    cases = {
+        "description": Field.found("Copper Wire (90m coil)", "", Method.OCR, confidence=0.884),
+        "quantity": Field.found(Decimal("4"), "4", Method.OCR, confidence=0.95, status=FieldStatus.UNCERTAIN),
+        "rate": Field(),  # printed on the other line, lost on this one
+        "taxable_value": Field(raw="4S6O", status=FieldStatus.INVALID),
+    }
+    for name, f in cases.items():
+        s = score_document(_scan_with_line(**{name: f}))
+        assert s.route == Route.NEEDS_REVIEW and s.score <= 0.7, name
+        assert any(r.startswith("Line 2: check the") for r in s.reasons), name
+
+
+def test_line_value_corrected_by_the_reviewer_is_no_longer_doubtful() -> None:
+    f = Field.found("Copper Wire (90m coil)", "", Method.OCR, confidence=0.5, status=FieldStatus.UNCERTAIN)
+    f.user_value = "Copper Wire (90 m coil)"
+    assert score_document(_scan_with_line(description=f)).route == Route.AUTO_READY
+
+
+def test_digital_invoice_without_a_rate_on_one_line_is_still_auto_ready() -> None:
+    inv = _good_invoice()
+    a = Field.found(Decimal("50"), "50", Method.PDF_TEXT)
+    inv.items = [LineItem(index=1, rate=a, taxable_value=a), LineItem(index=2, taxable_value=a)]
+    assert score_document(inv).route == Route.AUTO_READY
 
 
 def test_field_score_ordering() -> None:

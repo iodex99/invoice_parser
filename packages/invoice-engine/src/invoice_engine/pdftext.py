@@ -14,6 +14,7 @@ import pdfplumber
 import pypdfium2 as pdfium
 from PIL import Image
 
+from .pdfium_lock import PDFIUM_LOCK
 from .text import PageText, Word, text_layer_quality
 
 SCAN_IMAGE_COVERAGE = 0.60  # an image covering >= 60% of the page means the page is a scan/photo
@@ -50,11 +51,16 @@ def _image_regions(page: pdfplumber.page.Page) -> tuple[float, list[tuple[float,
     return min(1.0, covered / area if area else 0.0), large
 
 
-def extract_pdf_text(path: Path, password: str | None = None) -> tuple[list[PageText], list[PdfPageInfo]]:
+def extract_pdf_text(
+    path: Path, password: str | None = None, only: range | None = None
+) -> tuple[list[PageText], list[PdfPageInfo]]:
+    """``only``: read just these pages (numbered from 0, as in the file)."""
     pages: list[PageText] = []
     infos: list[PdfPageInfo] = []
     with pdfplumber.open(str(path), password=password or "") as pdf:
         for i, page in enumerate(pdf.pages):
+            if only is not None and i not in only:
+                continue
             w, h = float(page.width), float(page.height)
             raw_words = (
                 page.extract_words(keep_blank_chars=False, use_text_flow=False, x_tolerance=1.5, y_tolerance=2)
@@ -104,20 +110,23 @@ def extract_pdf_text(path: Path, password: str | None = None) -> tuple[list[Page
 
 
 def render_page(path: Path, index: int, *, dpi: int = 300, password: str | None = None) -> Image.Image:
-    pdf = pdfium.PdfDocument(str(path), password=password)
-    try:
-        page = pdf[index]
-        bitmap = page.render(scale=dpi / 72, may_draw_forms=False)
-        img: Image.Image = bitmap.to_pil().convert("RGB")
-        page.close()
-        return img
-    finally:
-        pdf.close()
+    with PDFIUM_LOCK:
+        pdf = pdfium.PdfDocument(str(path), password=password)
+        try:
+            page = pdf[index]
+            bitmap = page.render(scale=dpi / 72, may_draw_forms=False)
+            img: Image.Image = bitmap.to_pil().convert("RGB")  # a copy: it outlives the bitmap
+            bitmap.close()
+            page.close()
+            return img
+        finally:
+            pdf.close()
 
 
 def page_count(path: Path, password: str | None = None) -> int:
-    pdf = pdfium.PdfDocument(str(path), password=password)
-    try:
-        return len(pdf)
-    finally:
-        pdf.close()
+    with PDFIUM_LOCK:
+        pdf = pdfium.PdfDocument(str(path), password=password)
+        try:
+            return len(pdf)
+        finally:
+            pdf.close()

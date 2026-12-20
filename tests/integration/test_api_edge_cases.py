@@ -19,6 +19,7 @@ from typing import Any
 import pyotp
 import pytest
 from fastapi.testclient import TestClient
+from sqlalchemy import update
 
 pytest.importorskip("local_api")
 
@@ -843,3 +844,140 @@ def test_api_edge_document_filters(client: TestClient, reviewed: dict[str, Any])
     dups = listed(duplicates=True)["items"]
     assert [x["original_name"] for x in dups] == ["again.pdf"] and dups[0]["duplicates"] >= 1
     assert listed(duplicates=False)["total"] == 2
+
+
+# ------------------------------------------------------------------------------------------ split and join pages
+@pytest.fixture
+def three(synth: ModuleType, tmp_path: Path) -> tuple[list[Any], bytes]:
+    """Three one-page invoices of different suppliers in one PDF."""
+    specs = [s for s in synth.build_corpus(9, 99, layouts=["classic"]) if not s.extra_pages_of_items][:3]
+    import pypdfium2 as pdfium
+
+    out = pdfium.PdfDocument.new()
+    for k, s in enumerate(specs):
+        part = tmp_path / f"{k}.pdf"
+        synth.render(s, part)
+        out.import_pages(pdfium.PdfDocument(str(part)))
+    path = tmp_path / "three.pdf"
+    out.save(str(path))
+    return specs, path.read_bytes()
+
+
+def listed(client: TestClient, admin: str, batch: str) -> list[dict[str, Any]]:
+    items = client.get("/api/documents", headers=auth(admin), params={"batch_id": batch}).json()["items"]
+    return sorted(items, key=lambda d: d["pages"][0])
+
+
+def act(client: TestClient, token: str, doc: dict[str, Any], what: str, **body: Any) -> Any:
+    return client.post(
+        f"/api/documents/{doc['id']}/{what}", headers=auth(token), json={"version": doc["version"], **body}
+    )
+
+
+def join(client: TestClient, token: str, doc: dict[str, Any], other: dict[str, Any]) -> Any:
+    return act(client, token, doc, "join", other_id=other["id"], other_version=other["version"])
+
+
+def test_join_then_split_again(client: TestClient, synth: ModuleType, three: tuple[list[Any], bytes]) -> None:
+    specs, pdf = three
+    admin = setup_admin(client)
+    _, batch = company_and_batch(client, admin, synth)
+    assert upload(client, admin, batch["id"], ("three.pdf", pdf)).status_code == 201
+    drain(client)
+    a, b, c = listed(client, admin, batch["id"])
+    assert [d["pages"] for d in (a, b, c)] == [[0, 0], [1, 1], [2, 2]]
+    detail = current(client, admin, b["id"])
+    assert [x["id"] for x in detail["file_parts"]] == [a["id"], b["id"], c["id"]]
+    assert [x["invoice_number"] for x in detail["file_parts"]] == [s.number for s in specs]
+    # a value typed before belongs to the old division
+    assert edit(client, admin, b["id"], changes={"document.po_number": "PO-7"}).status_code == 200
+    b = current(client, admin, b["id"])
+    c_version = c["version"]
+
+    r = join(client, admin, b, a)
+    assert r.status_code == 200, r.text
+    assert r.json()["document"]["status"] == "queued" and r.json()["document"]["pages"] == [0, 1]
+    assert client.get(f"/api/documents/{a['id']}", headers=auth(admin)).status_code == 404
+    drain(client)
+    whole, c = listed(client, admin, batch["id"])
+    assert whole["id"] == b["id"] and whole["pages"] == [0, 1] and whole["pages_fixed"] is True
+    assert [whole["part_index"], c["part_index"]] == [0, 1]
+    assert c["version"] == c_version, "a colleague's open invoice did not change"
+    joined = current(client, admin, whole["id"])
+    assert len(joined["extraction"]["items"]) == len(specs[0].items) + len(specs[1].items), "both pages, undivided"
+    assert joined["extraction"]["document"]["po_number"]["user_value"] is None
+
+    r = act(client, admin, joined, "split", first_page=1)
+    assert r.status_code == 200, r.text
+    assert r.json()["new_document"]["pages"] == [1, 1]
+    drain(client)
+    docs = listed(client, admin, batch["id"])
+    assert [d["pages"] for d in docs] == [[0, 0], [1, 1], [2, 2]]
+    assert [d["part_index"] for d in docs] == [0, 1, 2]
+    assert [d["invoice_number"] for d in docs] == [s.number for s in specs]
+    for d in docs:  # the parts are not taken for copies of each other
+        kinds = [x["kind"] for x in current(client, admin, d["id"])["duplicate_candidates"]]
+        assert "exact_file" not in kinds and "accounting" not in kinds, kinds
+    assert client.get(f"/api/documents/{docs[1]['id']}/pages/1", headers=auth(admin)).status_code == 200
+    actions = [x["action"] for x in client.get("/api/audit", headers=auth(admin)).json()]
+    assert {"document.split", "document.joined", "document.joined_away"} <= set(actions)
+    # the file stays until its last invoice is deleted
+    for d in listed(client, admin, batch["id"]):
+        assert client.get(f"/api/documents/{d['id']}/file", headers=auth(admin)).status_code == 200
+
+
+def test_what_cannot_be_split_or_joined(client: TestClient, synth: ModuleType, three: tuple[list[Any], bytes]) -> None:
+    _, pdf = three
+    admin = setup_admin(client)
+    _, batch = company_and_batch(client, admin, synth)
+    for name in ("one.pdf", "two.pdf"):
+        assert upload(client, admin, batch["id"], (name, pdf)).status_code == 201
+    drain(client)
+    docs = client.get("/api/documents", headers=auth(admin), params={"batch_id": batch["id"]}).json()["items"]
+    one = sorted((d for d in docs if d["original_name"] == "one.pdf"), key=lambda d: d["pages"][0])
+    two = sorted((d for d in docs if d["original_name"] == "two.pdf"), key=lambda d: d["pages"][0])
+    a, b, c = one
+    assert len(two) == 3
+    for page in (1, 5):  # outside this one-page invoice
+        assert_error(act(client, admin, b, "split", first_page=page), 422, "invalid_page")
+    assert_error(join(client, admin, a, c), 422, "not_adjacent")
+    assert_error(join(client, admin, a, a), 422, "not_adjacent")
+    assert_error(join(client, admin, a, two[1]), 422, "not_adjacent")  # the same file, but another upload of it
+    assert_error(join(client, admin, a, {**b, "version": b["version"] + 1}), 409, "stale")
+    assert_error(join(client, admin, {**a, "version": a["version"] + 1}, b), 409, "stale")
+    assert act(client, admin, b, "reject", reason="not ours").status_code == 200
+    b = current(client, admin, b["id"])
+    r = join(client, admin, a, b)
+    assert_error(r, 409, "invalid_state")
+    assert "page 2" in r.json()["detail"]["message"] and "Reopen" in r.json()["detail"]["message"]
+    assert act(client, admin, b, "reopen").status_code == 200
+    b = current(client, admin, b["id"])
+    assert client.post(f"/api/batches/{batch['id']}/pause", headers=auth(admin)).status_code == 200
+    assert_error(join(client, admin, a, b), 409, "batch_closed")
+    assert [d["pages"] for d in listed(client, admin, batch["id"]) if d["original_name"] == "one.pdf"] == [
+        [0, 0],
+        [1, 1],
+        [2, 2],
+    ]
+
+
+def test_files_read_before_this_version(client: TestClient, synth: ModuleType, three: tuple[list[Any], bytes]) -> None:
+    """They carry no file id. Their parts are found by batch and content, unless that file was uploaded twice."""
+    _, pdf = three
+    admin = setup_admin(client)
+    _, batch = company_and_batch(client, admin, synth)
+    assert upload(client, admin, batch["id"], ("old.pdf", pdf)).status_code == 201
+    drain(client)
+
+    def forget() -> None:
+        with client.app_state.sessionmaker() as db:  # type: ignore[attr-defined]
+            db.execute(update(Document).values(file_id=None))
+            db.commit()
+
+    forget()
+    a = listed(client, admin, batch["id"])[0]
+    assert len(current(client, admin, a["id"])["file_parts"]) == 3
+    assert upload(client, admin, batch["id"], ("old-again.pdf", pdf)).status_code == 201
+    drain(client)
+    forget()
+    assert [x["id"] for x in current(client, admin, a["id"])["file_parts"]] == [a["id"]]

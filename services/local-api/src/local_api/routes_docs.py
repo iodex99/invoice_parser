@@ -5,6 +5,7 @@ from __future__ import annotations
 import hashlib
 import io
 import logging
+import uuid
 from datetime import date, timedelta
 from pathlib import Path
 from typing import Annotated, Any, Literal
@@ -41,6 +42,7 @@ from .deps import (
     aware,
 )
 from .learning import learn_from, rule_out
+from .page_split import file_parts, join_documents, split_document
 from .processing import (
     EditError,
     UploadRejected,
@@ -168,6 +170,7 @@ def doc_summary(d: Document, names: dict[str, str] | None = None) -> dict[str, A
         "part_index": d.part_index,
         "pages": [d.page_from, d.page_to],
         "page_count": d.page_count,
+        "pages_fixed": d.pages_fixed,
         "status": d.status,
         "status_reason": d.status_reason,
         "route": d.route,
@@ -188,7 +191,8 @@ def doc_summary(d: Document, names: dict[str, str] | None = None) -> dict[str, A
 
 
 def doc_detail(d: Document) -> dict[str, Any]:
-    names = _names(object_session(d), {u for u in (_lock_holder(d), d.reviewed_by) if u})
+    db = object_session(d)
+    names = _names(db, {u for u in (_lock_holder(d), d.reviewed_by) if u})
     return {
         **doc_summary(d, names),
         "extraction": d.extraction,
@@ -203,7 +207,13 @@ def doc_detail(d: Document) -> dict[str, Any]:
         "reviewed_by_name": names.get(d.reviewed_by) if d.reviewed_by else None,
         "reviewed_at": d.reviewed_at.isoformat() if d.reviewed_at else None,
         "exported_in": d.exported_in,
+        "file_parts": [_part_out(x) for x in file_parts(db, d)] if db is not None else [],
     }
+
+
+def _part_out(d: Document) -> dict[str, Any]:
+    s = doc_summary(d, {})
+    return {k: s[k] for k in ("id", "pages", "status", "invoice_number", "supplier", "version")}
 
 
 # ------------------------------------------------------------------------------------------ batches
@@ -489,7 +499,13 @@ def get_page_image(
     img.convert("RGB").save(buf, format="PNG", optimize=True)
     data = buf.getvalue()
     cache.parent.mkdir(parents=True, exist_ok=True)
-    cache.write_bytes(data)
+    # Written aside and moved into place, so a second viewer of the same page never reads half a picture.
+    part = cache.with_name(f"{cache.name}.{uuid.uuid4().hex}.tmp")
+    try:
+        part.write_bytes(data)
+        part.replace(cache)
+    except OSError:  # another viewer has the finished picture open; theirs is the same
+        part.unlink(missing_ok=True)
     return Response(data, media_type="image/png")
 
 
@@ -769,7 +785,7 @@ def retry(doc_id: str, body: RetryIn, p: CanUpload, db: DbDep, state: StateDep) 
     """Process again: after a failure, or with the open password of a protected PDF."""
     d = _doc(db, doc_id, p.user)
     _check_version(d, body.version)
-    if d.status not in {"failed", "password_required", "unsupported"} or d.part_index:
+    if d.status not in {"failed", "password_required", "unsupported"} or (d.part_index and not d.pages_fixed):
         raise api_error(status.HTTP_409_CONFLICT, "invalid_state", "Only failed or locked files can be retried.")
     if body.password:
         d.password_enc = state.box.seal(body.password)
@@ -785,6 +801,89 @@ def retry(doc_id: str, body: RetryIn, p: CanUpload, db: DbDep, state: StateDep) 
     )
     _commit(db, d)
     return doc_summary(d)
+
+
+def _open_for_pages(db: DbDep, d: Document, user: User) -> None:
+    """Splitting and joining read the pages again, so only an undecided invoice nobody else has open qualifies."""
+    _check_lock(d, user.id)
+    if d.status not in EDITABLE:
+        raise api_error(
+            status.HTTP_409_CONFLICT,
+            "invalid_state",
+            f"The invoice on page {(d.page_from or 0) + 1} is {d.status.replace('_', ' ')}. Reopen it first."
+            if d.status in DECIDED
+            else f"A document that is {d.status.replace('_', ' ')} cannot be split or joined.",
+        )
+    b = db.get(Batch, d.batch_id)
+    if b is not None and b.status in ("paused", "cancelled"):
+        raise api_error(
+            status.HTTP_409_CONFLICT,
+            "batch_closed",
+            "The batch is paused. Resume it first, so the pages can be read again."
+            if b.status == "paused"
+            else "The batch is cancelled, so its pages cannot be read again.",
+        )
+
+
+class SplitIn(Strict):
+    version: int
+    first_page: int = Field(ge=1, le=100_000)  # of the second invoice, numbered from 0 as in ``pages``
+
+
+@router.post("/documents/{doc_id}/split")
+def split_doc(doc_id: str, body: SplitIn, p: CanReview, db: DbDep) -> dict[str, Any]:
+    """These pages hold two invoices: divide them before ``first_page`` and read both again."""
+    d = _doc(db, doc_id, p.user)
+    _check_version(d, body.version)
+    _open_for_pages(db, d, p.user)
+    if d.page_from is None or d.page_to is None or not d.page_from < body.first_page <= d.page_to:
+        raise api_error(422, "invalid_page", "Choose a page after the first page of this invoice.")
+    new = split_document(db, d, body.first_page)
+    audit.record(
+        db,
+        "document.split",
+        user=p.user,
+        entity="document",
+        entity_id=d.id,
+        details={"new_document": new.id, "pages": [d.page_from, d.page_to], "new_pages": [new.page_from, new.page_to]},
+    )
+    _commit(db, d)
+    return {"document": doc_summary(d), "new_document": doc_summary(new)}
+
+
+class JoinIn(Strict):
+    version: int
+    other_id: str = Field(max_length=32)
+    other_version: int
+
+
+@router.post("/documents/{doc_id}/join")
+def join_doc(doc_id: str, body: JoinIn, p: CanReview, db: DbDep, state: StateDep) -> dict[str, Any]:
+    """The invoice before or after in the same file is part of this one: put the pages together and read them again.
+    The other entry goes; its pages are now this document's."""
+    d, other = _doc(db, doc_id, p.user), _doc(db, body.other_id, p.user)
+    _check_version(d, body.version)
+    _check_version(other, body.other_version)
+    parts = file_parts(db, d)
+    ids = [x.id for x in parts]
+    if d.id == other.id or other.id not in ids or abs(ids.index(d.id) - ids.index(other.id)) != 1:
+        raise api_error(422, "not_adjacent", "Only the invoice just before or after in the same file can be joined.")
+    _open_for_pages(db, d, p.user)
+    _open_for_pages(db, other, p.user)
+    first, second = sorted((d, other), key=lambda x: x.page_from or 0)
+    if first.page_to is None or second.page_from != first.page_to + 1:
+        raise api_error(422, "not_adjacent", "Pages between these two invoices were deleted, so they cannot be joined.")
+    join_documents(db, state.settings, d, other, user=p.user)
+    audit.record(
+        db,
+        "document.joined",
+        user=p.user,
+        entity="document",
+        entity_id=d.id,
+        details={"joined_document": body.other_id, "pages": [d.page_from, d.page_to]},
+    )
+    _commit(db, d)
+    return {"document": doc_summary(d)}
 
 
 @router.delete("/documents/{doc_id}")

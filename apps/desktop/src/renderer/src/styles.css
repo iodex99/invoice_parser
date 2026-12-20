@@ -2977,6 +2977,55 @@ fieldset:disabled .input {
   background-image: radial-gradient(var(--canvas-dot) 1px, transparent 1px);
   background-size: 16px 16px;
 }
+.page-strip {
+  display: flex;
+  gap: 16px;
+  align-items: flex-start;
+  overflow-x: auto;
+  padding: 8px 2px 12px;
+}
+.page-own {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 12px;
+  border: 2px solid var(--line);
+  border-radius: 12px;
+}
+.page-strip .btn {
+  margin: 0;
+  white-space: nowrap;
+}
+.page-strip .btn[aria-pressed='true'] {
+  outline: 2px solid currentColor;
+  font-weight: 600;
+}
+.page-neighbour {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 6px;
+  width: 170px;
+  flex: none;
+  text-align: center;
+  padding-top: 14px;
+}
+.page-thumb {
+  margin: 0;
+  width: 130px;
+  flex: none;
+  text-align: center;
+}
+.page-thumb img,
+.page-thumb-empty {
+  display: block;
+  width: 100%;
+  border: 1px solid var(--line);
+  background: #fff;
+}
+.page-thumb-empty {
+  aspect-ratio: 210 / 297;
+}
 .viewer-bar {
   display: flex;
   align-items: center;

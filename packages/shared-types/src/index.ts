@@ -386,6 +386,8 @@ export interface DocumentSummary {
   part_index: number;
   pages: [number | null, number | null];
   page_count: number | null;
+  /** A reviewer split or joined its pages, so reading again keeps them as they are. */
+  pages_fixed: boolean;
   status: DocumentStatus;
   status_reason: string | null;
   route: string | null;
@@ -440,7 +442,19 @@ export interface DuplicateCandidate {
   detail: string;
 }
 
+/** One invoice of an uploaded file, as listed with each of its siblings. */
+export interface FilePart {
+  id: string;
+  pages: [number | null, number | null];
+  status: DocumentStatus;
+  invoice_number: string | null;
+  supplier: string | null;
+  version: number;
+}
+
 export interface DocumentDetail extends DocumentSummary {
+  /** Every invoice of the same uploaded file in page order, this one included. */
+  file_parts: FilePart[];
   extraction: ExtractedInvoice | null;
   classification: Classification | null;
   duplicate_candidates: DuplicateCandidate[] | null;

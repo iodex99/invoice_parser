@@ -8,7 +8,6 @@ mixed pages OCR only the large image regions that carry no text.
 from __future__ import annotations
 
 import logging
-import re
 import time
 from collections.abc import Callable
 from dataclasses import dataclass, field
@@ -36,6 +35,7 @@ from .models import BBox, DocumentType, Evidence, ExtractedInvoice, Field, Field
 from .ocr import OcrEngine, run_ocr
 from .pdftext import extract_pdf_text, render_page
 from .qr import EInvoiceQr, find_einvoice
+from .segment import segment_documents
 from .text import PageText, Word
 from .validate import ValidationConfig, validate_invoice
 
@@ -145,15 +145,16 @@ def load_pages(
     engine: OcrEngine | None = None,
     password: str | None = None,
     progress: ProgressFn | None = None,
-) -> tuple[list[PageText], list[PageReport], list[str], EInvoiceQr | None]:
+    only: range | None = None,
+) -> tuple[list[PageText], list[PageReport], list[str], dict[int, EInvoiceQr]]:
     pages: list[PageText] = []
     reports: list[PageReport] = []
     hashes: list[str] = []
-    qr: EInvoiceQr | None = None
+    qrs: dict[int, EInvoiceQr] = {}  # by page: in a file of many invoices each carries its own
     if inspection.kind == FileKind.PDF:
-        text_pages, _ = extract_pdf_text(path, password)
+        text_pages, _ = extract_pdf_text(path, password, only)
         total = len(text_pages)
-        for p in text_pages:
+        for done, p in enumerate(text_pages, 1):
             t0 = time.perf_counter()
             steps: list[str] = []
             quality = dict(p.quality)
@@ -166,8 +167,8 @@ def load_pages(
             if img is not None:
                 gray = to_gray(img)
                 hashes.append(average_hash(gray))
-                if opts.decode_qr and qr is None:
-                    qr = find_einvoice(gray, opts.irp_public_key)
+                if opts.decode_qr and (qr := find_einvoice(gray, opts.irp_public_key)) is not None:
+                    qrs[p.index] = qr
             else:
                 hashes.append("")
             if p.kind in {"scanned", "searchable_scan"} and img is not None:
@@ -205,15 +206,17 @@ def load_pages(
             pages.append(p)
             reports.append(PageReport(p.index, p.kind, p.source, p.ocr_conf, steps, quality, time.perf_counter() - t0))
             if progress:
-                progress("page", p.index + 1, total)
+                progress("page", done, total)
     else:
         frames = load_image(str(path))
         for i, frame in enumerate(frames):
+            if only is not None and i not in only:
+                continue
             t0 = time.perf_counter()
             gray = to_gray(frame)
             hashes.append(average_hash(gray))
-            if opts.decode_qr and qr is None:
-                qr = find_einvoice(gray, opts.irp_public_key)
+            if opts.decode_qr and (qr := find_einvoice(gray, opts.irp_public_key)) is not None:
+                qrs[i] = qr
             o = _ocr_image(gray, engine, opts, photo=True)
             h, w = gray.shape
             p = PageText(
@@ -232,7 +235,7 @@ def load_pages(
             reports.append(PageReport(i, "image", "ocr", o.conf, o.steps, o.quality, time.perf_counter() - t0))
             if progress:
                 progress("page", i + 1, len(frames))
-    return pages, reports, hashes, qr
+    return pages, reports, hashes, qrs
 
 
 def _large_image_regions(path: Path, index: int, password: str | None) -> list[tuple[float, float, float, float]]:
@@ -247,37 +250,6 @@ def _large_image_regions(path: Path, index: int, password: str | None) -> list[t
             if (x1 - x0) * (bottom - top) / (w * h) >= 0.15:
                 out.append((max(0, x0 / w), max(0, top / h), min(1, x1 / w), min(1, bottom / h)))
         return out
-
-
-_PAGE_INV_NO = re.compile(
-    r"(?i)(invoice|bill|inv\.?|credit\s+note|debit\s+note)\s*(?:no|number|#)\.?\s*[:\-#]?\s*([A-Za-z0-9][A-Za-z0-9/\-_.]*\d[A-Za-z0-9/\-_.]*)"
-)
-_TITLE = re.compile(r"(?i)\b(tax\s+invoice|invoice|bill\s+of\s+supply|credit\s+note|debit\s+note)\b")
-_CONTINUED = re.compile(r"(?i)\b(continued|contd\.?|page\s+\d+\s+of\s+\d+)\b")
-
-
-def segment_documents(pages: list[PageText]) -> list[list[PageText]]:
-    """Split the pages of one file into logical invoices.
-
-    A page starts a new invoice when it carries an invoice title near the top and an invoice number that differs
-    from the current invoice's number. Pages without their own number, or saying "continued", belong to the
-    previous invoice. When unsure, pages stay together (and the reviewer can split them).
-    """
-    groups: list[list[PageText]] = []
-    current_no: str | None = None
-    for p in pages:
-        top_text = "\n".join(ln.text for ln in p.lines() if ln.y1 < 0.45)
-        m = _PAGE_INV_NO.search(top_text)
-        number = m.group(2).upper() if m else None
-        has_title = bool(_TITLE.search(top_text))
-        continued = bool(_CONTINUED.search(top_text)) and not number
-        starts_new = not groups or (has_title and number is not None and number != current_no and not continued)
-        if starts_new:
-            groups.append([p])
-            current_no = number or current_no
-        else:
-            groups[-1].append(p)
-    return groups
 
 
 def apply_qr_evidence(inv: ExtractedInvoice, qr: EInvoiceQr) -> None:
@@ -333,6 +305,13 @@ def apply_qr_evidence(inv: ExtractedInvoice, qr: EInvoiceQr) -> None:
             pass
 
 
+def _copies_message(numbers: list[int]) -> str:
+    if len(numbers) == 1:
+        return f"Page {numbers[0]} is a copy of this invoice and was not counted again."
+    listed = ", ".join(str(n) for n in numbers[:-1])
+    return f"Pages {listed} and {numbers[-1]} are copies of this invoice and were not counted again."
+
+
 def process_file(
     path: Path,
     *,
@@ -340,7 +319,10 @@ def process_file(
     options: PipelineOptions | None = None,
     engine: OcrEngine | None = None,
     progress: ProgressFn | None = None,
+    invoice_pages: tuple[int, int] | None = None,
 ) -> ProcessResult:
+    """Read a file. ``invoice_pages`` (first and last page, from 0): a person decided that exactly these pages are one
+    invoice, so only they are read and they are not divided again."""
     from .extract import extract_document
 
     opts = options or PipelineOptions()
@@ -348,14 +330,15 @@ def process_file(
     inspection = inspect_file(path, password=password)
     if not inspection.processable:
         return ProcessResult(inspection, [], [], [], time.perf_counter() - t0)
-    pages, reports, hashes, qr = load_pages(path, inspection, opts, engine, password, progress)
+    only = range(invoice_pages[0], invoice_pages[1] + 1) if invoice_pages else None
+    pages, reports, hashes, qrs = load_pages(path, inspection, opts, engine, password, progress, only)
     invoices: list[ExtractedInvoice] = []
-    for group in segment_documents(pages):
+    for group in segment_documents(pages, one_invoice=invoice_pages is not None):
         try:
-            inv = extract_document(group)
+            inv = extract_document(group.pages)
         except Exception:  # one unreadable document must not stop a batch; record it for review instead
-            log.exception("extraction failed for pages %s of a document", [p.index for p in group])
-            inv = ExtractedInvoice(page_range=(group[0].index, group[-1].index))
+            log.exception("extraction failed for pages %s of a document", [p.index for p in group.pages])
+            inv = ExtractedInvoice()
             inv.issues.append(
                 Issue(
                     code="extract_internal_error",
@@ -364,9 +347,19 @@ def process_file(
                 )
             )
         inv.engine_version = ENGINE_VERSION
-        map_evidence_to_source(inv, group)
-        if qr is not None and len(invoices) == 0:
-            apply_qr_evidence(inv, qr)
+        inv.page_range = group.page_range
+        map_evidence_to_source(inv, group.pages)
+        page_qr = next((qrs[p.index] for p in (*group.pages, *group.copies) if p.index in qrs), None)
+        if page_qr is not None:
+            apply_qr_evidence(inv, page_qr)
+        if group.copies:
+            inv.issues.append(
+                Issue(
+                    code="extract_copies",
+                    severity="info",
+                    message=_copies_message([p.index - inv.page_range[0] + 1 for p in group.copies]),
+                )
+            )
         if inv.text_source == "ocr" and (inv.ocr_mean_confidence or 0) < 0.75:
             inv.issues.append(
                 Issue(

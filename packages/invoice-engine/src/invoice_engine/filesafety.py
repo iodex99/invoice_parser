@@ -16,6 +16,8 @@ from typing import Any
 
 from PIL import Image
 
+from .pdfium_lock import PDFIUM_LOCK
+
 # Pillow raises DecompressionBombError above 2x this value; we check dimensions before decoding as well.
 MAX_IMAGE_PIXELS = 120_000_000  # ~ an A3 page at 1200 dpi
 Image.MAX_IMAGE_PIXELS = MAX_IMAGE_PIXELS
@@ -146,7 +148,8 @@ def inspect_file(path: Path, *, limits: Limits | None = None, password: str | No
             kind, SafetyStatus.UNSUPPORTED, digest, size, detail="Unsupported or unrecognised file content."
         )
     if kind == FileKind.PDF:
-        return _inspect_pdf(path, digest, size, limits, password)
+        with PDFIUM_LOCK:
+            return _inspect_pdf(path, digest, size, limits, password)
     result = _inspect_image(path, kind, digest, size, limits)
     if b"%PDF-" in head[:1024]:
         result.warnings.append("the image also contains a PDF header (polyglot file); it is read as an image only")

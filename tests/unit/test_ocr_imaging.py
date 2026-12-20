@@ -2,7 +2,7 @@ import cv2
 import numpy as np
 import pytest
 from invoice_engine.imaging import estimate_skew
-from invoice_engine.ocr import _split_chars_into_words
+from invoice_engine.ocr import _split_chars_into_words, plain_characters
 
 
 def _boxes(xs: list[tuple[int, int]]) -> list[list[list[float]]]:
@@ -41,3 +41,12 @@ def test_estimate_skew_independent_of_opencv_angle_convention(angle: float) -> N
     est = estimate_skew(rotated)
     assert abs(abs(est) - abs(angle)) < 0.3
     assert abs(est) < 45
+
+
+def test_look_alike_symbols_are_read_as_the_plain_characters() -> None:
+    assert plain_characters("ΚΑV/25−26/0108") == "KAV/25-26/0108"
+    assert plain_characters("Phase Ⅱ, № 44") == "Phase II, No 44"
+    assert plain_characters("₹ 1,450.00 per m² ½") == "₹ 1,450.00 per m² ½"
+    chars = list("Phase Ⅱ")
+    words = _split_chars_into_words(chars, _boxes([(i * 10, i * 10 + 9) for i in range(7)]), [0.9] * 7, 100, 10)
+    assert [w.text for w in words] == ["Phase", "II"]

@@ -98,6 +98,21 @@ export const GUIDES: Guide[] = [
     keywords: 'check correct fix approve field review shortcuts blocked evidence',
   },
   {
+    id: 'pages',
+    title: 'Split or join the pages of a file',
+    summary: 'When two invoices were read as one, or one as two.',
+    perm: 'review',
+    steps: [
+      'Open the invoice and click Split / join… above its page picture.',
+      'Two invoices in one? Click Split here where the second begins.',
+      'One invoice in two? Click Join with this invoice on the one before or after.',
+      'Click Split and read again (or Join and read again). The pages are read afresh.',
+    ],
+    tip: 'Do this before correcting values: what was typed on those pages is dropped.',
+    go: { screen: 'queue', label: 'Open the Document queue' },
+    keywords: 'multiple invoices one pdf pages merge combine separate divide wrong part several scan',
+  },
+  {
     id: 'approve-many',
     title: 'Approve many invoices at once',
     summary: 'Approve the auto-ready ones together.',

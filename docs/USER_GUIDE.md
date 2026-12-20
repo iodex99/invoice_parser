@@ -199,6 +199,11 @@ chips, or sort each topic A to Z (steps stay in order). Topics with a match open
 
 1. **Upload.** Open *Batches & upload* and drag invoices onto the dashed box, or click *Choose files…*. Files
    go into the open batch (or a new, dated one). Reading starts at once; the progress bar shows how far it got.
+   **One PDF with many invoices** is fine (up to 500 pages): each invoice gets its own line in the queue, an invoice
+   over several pages stays together, and Original / Duplicate / Triplicate copies that follow each other are counted
+   once (a note on the invoice names the copied pages). Two limits: a page must hold only one invoice, so two small
+   bills scanned side by side need a page each; and a faint number on a scan can make the app join or split pages
+   wrongly, which you put right while reviewing (*Split / join…*, below).
    **Paper invoices without a scanner:** *Photograph with phone…* shows a QR code. Scan it with a phone on the
    office Wi-Fi (the steps beside the code name the Wi-Fi the server is on, when it is on Wi-Fi), photograph each
    page (the phone says if a photo is too dark, too far or blurred) and tap *Send invoice*. Photos already on the
@@ -220,6 +225,11 @@ chips, or sort each topic A to Z (steps stay in order). Topics with a match open
    - Click a field to see where it was read on the page.
    - Press **N** to jump to the next field that still needs a look (uncertain, missing, invalid or flagged).
      The button *Next to check* shows how many are left.
+   - **Two invoices read as one, or one read as two** (a file of many pages): click *Split / join…* above the page
+     picture. Click *Split here* where the second invoice begins, or *Join with this invoice* for the one before or
+     after, then *… and read again*. The pages are read afresh and the split-off invoice is next in the list. Do this
+     before correcting values: what was typed on those pages is dropped. An invoice already approved, rejected or set
+     aside must be reopened first.
    - **Narrowing the review:** *Find a field* (for example “GSTIN”) and *Show* (*Filled in or flagged*, *Needs a
      look*: the fields **N** visits, or *Every field*) choose which fields are listed. The issues have chips by
      severity and a *Most serious first* / *As found* order. Line items can be searched by description, HSN/SAC or

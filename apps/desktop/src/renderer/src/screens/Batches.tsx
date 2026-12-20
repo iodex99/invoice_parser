@@ -374,7 +374,7 @@ export function BatchesScreen(): ReactNode {
           <div className="dropzone-main">
             <div className="dropzone-title">{dragging ? 'Drop to add these files' : 'Drag invoices here'}</div>
             <div className="small muted">
-              PDFs, scans and photos (PNG, JPG, TIFF). Files are read on this server only.
+              PDFs, scans and photos (PNG, JPG, TIFF). One file can hold many invoices. Files are read on this server only.
             </div>
           </div>
           <div className="dropzone-side">

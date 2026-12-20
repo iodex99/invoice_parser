@@ -195,7 +195,9 @@ def _fingerprint(doc: Document) -> Fingerprint:
         invoice_no_key=doc.invoice_no_key,
         invoice_date=date.fromisoformat(doc.invoice_date) if doc.invoice_date else None,
         grand_total=Decimal(doc.grand_total) if doc.grand_total else None,
-        part_index=doc.part_index or 0,  # parts of one multi-invoice file share its SHA-256 but are other invoices
+        # Invoices of one file share its SHA-256. The page each starts on tells them apart, also when a reviewer has
+        # split or joined pages in one upload and not in the other.
+        part_index=first,
     )
 
 
@@ -317,7 +319,12 @@ def process_job(db: DbSession, job: Job, settings: Settings, engine: Any = None,
     db.commit()
     try:
         password = box.open(doc.password_enc) if (box and doc.password_enc) else None
-        res = process_file(Path(doc.stored_path), password=password, options=PipelineOptions(), engine=engine)
+        fixed = None
+        if doc.pages_fixed and doc.page_from is not None and doc.page_to is not None:
+            fixed = (doc.page_from, doc.page_to)
+        res = process_file(
+            Path(doc.stored_path), password=password, options=PipelineOptions(), engine=engine, invoice_pages=fixed
+        )
     except Exception as e:  # unexpected engine failure: retry, then fail visibly
         log.exception("processing failed for document %s", doc.id)
         if job.attempts >= settings.job_max_attempts:
@@ -331,7 +338,9 @@ def process_job(db: DbSession, job: Job, settings: Settings, engine: Any = None,
     insp = res.inspection
     doc.file_kind = insp.kind.value
     doc.page_count = insp.page_count
-    doc.page_hashes = res.page_hashes
+    if fixed is None:
+        doc.page_hashes = res.page_hashes  # a fixed document keeps those of the whole file
+        doc.file_id = doc.id
     doc.engine_version = ENGINE_VERSION
     doc.processing_seconds = round(res.seconds, 3)
     if not insp.processable:
@@ -362,6 +371,7 @@ def process_job(db: DbSession, job: Job, settings: Settings, engine: Any = None,
                     file_kind=doc.file_kind,
                     page_count=doc.page_count,
                     part_index=i,
+                    file_id=doc.file_id,
                     page_hashes=doc.page_hashes,
                     engine_version=ENGINE_VERSION,
                     status="processing",

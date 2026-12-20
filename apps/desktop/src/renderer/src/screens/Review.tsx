@@ -12,6 +12,7 @@ import { useCallback, useEffect, useMemo, useRef, useState, type KeyboardEvent, 
 import { ApiError, del, errorMessage, get, patch, post } from '../api';
 import { BookingPanel } from '../components/BookingPanel';
 import { PageViewer } from '../components/PageViewer';
+import { PagesDialog, type PagesChange } from '../components/PagesDialog';
 import {
   Button,
   DocStatusBadge,
@@ -69,11 +70,14 @@ import {
   type LineSort,
 } from '../lib/reviewFilter';
 import { routeLabel } from '../lib/history';
+import { canArrangePages, queueAfter } from '../lib/pages';
 import { useSession } from '../state/session';
 
 const EDITABLE = new Set(['needs_review', 'auto_ready', 'blocked']);
 const DECIDED = new Set(['approved', 'rejected', 'duplicate', 'excluded']);
 const RETRYABLE = new Set(['failed', 'password_required', 'unsupported']);
+/** In the reading queue: the screen looks again every two seconds until it is done. */
+const BEING_READ = new Set(['queued', 'processing']);
 const LOCK_REFRESH_MS = 5 * 60_000;
 /** Away from the keyboard this long, the invoice is let go, so a colleague can take it (the server's lock lasts 15). */
 const AWAY_MS = 10 * 60_000;
@@ -105,7 +109,7 @@ interface LineOps {
   restore: number[];
 }
 const NO_LINE_OPS: LineOps = { add: 0, remove: [], restore: [] };
-type Dialog = null | 'reject' | 'exclude' | 'duplicate' | 'retry' | 'delete' | 'help';
+type Dialog = null | 'reject' | 'exclude' | 'duplicate' | 'retry' | 'delete' | 'pages' | 'help';
 
 function fieldDomId(path: string): string {
   return `f-${path.replace(/\./g, '-')}`;
@@ -382,6 +386,16 @@ export function ReviewScreen({ docId, queue }: { docId: string; queue: string[] 
     lock.k === 'mine' ? 60_000 : null,
   );
 
+  useInterval(
+    () =>
+      void load().then((d) => {
+        if (!d || BEING_READ.has(d.status)) return;
+        setPage(d.pages[0] ?? 0);
+        if (EDITABLE.has(d.status) && can('review') && !readOnly) void takeLock();
+      }),
+    doc && BEING_READ.has(doc.status) ? 2000 : null,
+  );
+
   useEffect(() => {
     if (!can('manage_users')) return;
     get<User[]>('/api/users')
@@ -641,7 +655,7 @@ export function ReviewScreen({ docId, queue }: { docId: string; queue: string[] 
     });
   };
 
-  const reloadAfterConflict = async (): Promise<void> => {
+  const dropDrafts = (): void => {
     if (timer.current) window.clearTimeout(timer.current);
     timer.current = null; // nothing is pending any more (the unmount cleanup checks this)
     draftsRef.current = {};
@@ -651,6 +665,49 @@ export function ReviewScreen({ docId, queue }: { docId: string; queue: string[] 
     setConflict(null);
     setSaveState('idle');
     setSaveError(null);
+  };
+
+  /** Split this invoice's pages, or join them with its neighbour's; the server reads them again. */
+  const arrangePages = async (change: PagesChange): Promise<void> => {
+    if (!doc) return;
+    setActionError(null);
+    await decisionGate.run(async () => {
+      setActing('pages');
+      try {
+        await flush(); // a save on its way would change the version in between; what it saves is dropped anyway
+        const version = docRef.current?.version ?? doc.version;
+        let next: string[];
+        if ('split' in change) {
+          const r = await post<{ new_document: DocumentSummary }>(`/api/documents/${doc.id}/split`, {
+            version,
+            first_page: change.split,
+          });
+          next = queueAfter(queue, doc.id, { added: r.new_document.id });
+          notify('Split into two invoices. The second one is next in the list.', 'success');
+        } else {
+          const other = change.join.part;
+          await post(`/api/documents/${doc.id}/join`, { version, other_id: other.id, other_version: other.version });
+          next = queueAfter(queue, doc.id, { removed: other.id });
+          notify('Joined into one invoice.', 'success');
+        }
+        dropDrafts();
+        setFocused(null);
+        setDialog(null);
+        setLock({ k: 'none' }); // taken again when the pages have been read
+        navigate({ name: 'review', docId: doc.id, queue: next });
+        const d = await load();
+        setPage(d?.pages[0] ?? 0);
+      } catch (e) {
+        setActionError(errorMessage(e));
+        if (e instanceof ApiError && e.code === 'stale') void load(); // the neighbour changed: show it as it is now
+      } finally {
+        setActing(null);
+      }
+    });
+  };
+
+  const reloadAfterConflict = async (): Promise<void> => {
+    dropDrafts();
     const d = await load();
     if (d && EDITABLE.has(d.status) && can('review') && !readOnly) await takeLock();
   };
@@ -869,7 +926,7 @@ export function ReviewScreen({ docId, queue }: { docId: string; queue: string[] 
               Reopen
             </Button>
           ) : null}
-          {RETRYABLE.has(doc.status) && can('upload') && !readOnly && !doc.part_index ? (
+          {RETRYABLE.has(doc.status) && can('upload') && !readOnly && (!doc.part_index || doc.pages_fixed) ? (
             <Button small onClick={() => setDialog('retry')}>
               Retry…
             </Button>
@@ -917,7 +974,9 @@ export function ReviewScreen({ docId, queue }: { docId: string; queue: string[] 
         </Notice>
       ) : null}
       {readOnly ? <Notice kind="warning">The licence is read-only; changes are blocked.</Notice> : null}
-      {!EDITABLE.has(doc.status) ? (
+      {BEING_READ.has(doc.status) ? (
+        <Notice>Reading the pages… This screen shows the invoice as soon as it is done.</Notice>
+      ) : !EDITABLE.has(doc.status) ? (
         <Notice>
           This document is <strong>{doc.status.replace(/_/g, ' ')}</strong>
           {doc.reviewed_by_name && DECIDED.has(doc.status)
@@ -943,6 +1002,14 @@ export function ReviewScreen({ docId, queue }: { docId: string; queue: string[] 
           showBoxes={showBoxes}
           onToggleBoxes={() => setShowBoxes((v) => !v)}
           onBoxClick={focusPath}
+          onArrange={
+            editable && canArrangePages(pages.length, doc.file_parts ?? [], doc.id)
+              ? () => {
+                  setActionError(null);
+                  setDialog('pages');
+                }
+              : undefined
+          }
         />
 
         <div className="form-pane">
@@ -1421,6 +1488,16 @@ export function ReviewScreen({ docId, queue }: { docId: string; queue: string[] 
           )}
           <ErrorBox message={actionError} />
         </Modal>
+      ) : null}
+      {dialog === 'pages' ? (
+        <PagesDialog
+          doc={doc}
+          pages={pages}
+          busy={acting === 'pages'}
+          error={actionError}
+          onApply={(c) => void arrangePages(c)}
+          onClose={() => setDialog(null)}
+        />
       ) : null}
       {dialog === 'help' ? <ShortcutHelp onClose={() => setDialog(null)} /> : null}
     </div>

@@ -9,17 +9,17 @@ const DPI = 110;
 
 /** Small LRU of rendered pages (data URLs) so paging back and forth does not re-fetch. */
 const cache = new Map<string, string>();
-const CACHE_MAX = 24;
+const CACHE_MAX = 48;
 
-async function loadPage(docId: string, page: number): Promise<string> {
-  const key = `${docId}:${page}:${DPI}`;
+export async function loadPage(docId: string, page: number, dpi: number = DPI): Promise<string> {
+  const key = `${docId}:${page}:${dpi}`;
   const hit = cache.get(key);
   if (hit) {
     cache.delete(key);
     cache.set(key, hit);
     return hit;
   }
-  const url = unwrap(await window.ip.pageImage(docId, page, DPI));
+  const url = unwrap(await window.ip.pageImage(docId, page, dpi));
   cache.set(key, url);
   while (cache.size > CACHE_MAX) cache.delete(cache.keys().next().value as string);
   return url;
@@ -38,6 +38,7 @@ export function PageViewer({
   showBoxes,
   onToggleBoxes,
   onBoxClick,
+  onArrange,
 }: {
   docId: string;
   pages: number[];
@@ -51,6 +52,8 @@ export function PageViewer({
   showBoxes: boolean;
   onToggleBoxes: () => void;
   onBoxClick: (path: string) => void;
+  /** opens "Pages of this invoice" (split, join); left out where there is nothing to split or join */
+  onArrange?: () => void;
 }): ReactNode {
   const [src, setSrc] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -94,6 +97,11 @@ export function PageViewer({
         <Button small disabled={idx >= pages.length - 1} onClick={() => onPage(pages[idx + 1]!)} aria-label="Next page">
           ›
         </Button>
+        {onArrange ? (
+          <Button small onClick={onArrange} title="Two invoices read as one, or one read as two? Split or join pages">
+            Split / join…
+          </Button>
+        ) : null}
         <span className="sep" />
         <Button small disabled={zi <= 0} onClick={() => onZoom(ZOOMS[Math.max(0, zi - 1)]!)} aria-label="Zoom out">
           −

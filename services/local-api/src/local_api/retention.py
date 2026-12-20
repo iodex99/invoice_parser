@@ -82,7 +82,7 @@ def delete_document(
     if not shared_sha:
         pages = settings.cache_dir / "pages" / sha[:2]
         if pages.is_dir():
-            for f in pages.glob(f"{sha}-*.png"):
+            for f in pages.glob(f"{sha}-*"):
                 removed["cached_pages"] += int(_unlink_inside(f, settings.cache_dir))
     audit.record(
         db,

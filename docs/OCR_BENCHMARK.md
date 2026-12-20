@@ -27,6 +27,7 @@ Machine: Intel Core i3-1115G4 (2 cores / 4 threads), Windows 11, CPU only, with 
 |---|---|---|---|---|---|---|
 | Digital PDFs, seed 777 (held out from tuning) | 60 | 100.00% | 100.00% | 100.00% | 100.00% | 0.18 s |
 | Simulated scans (OCR), seed 20250401 | 11 | 99.35% | 100.00% | 95.56% | 98.58% | 12.9 s |
+| The same scans with PP-OCRv5 (0.4.0, 2026-12-20) | 11 | 100.00% | 100.00% | 100.00% | 100.00% | 11.9 s |
 
 The 14 header fields are: document type, invoice number, invoice date, supplier and buyer GSTIN, supplier and
 buyer name, line-item count, taxable amount, CGST, SGST, IGST, grand total and original invoice number (credit
@@ -34,7 +35,7 @@ notes). Addresses are compared line by line after whitespace and punctuation nor
 field by field (description, HSN/SAC, quantity, unit, rate, taxable value) and an item counts as correct only
 when every one of its fields matches.
 
-The remaining scan errors are genuine OCR misreads, not parsing faults:
+With PP-OCRv3 the remaining scan errors were genuine OCR misreads, not parsing faults (PP-OCRv5 reads all three):
 
 * `KAV/25-26/0054` read as `KAVI25-26/0054` (the slash taken for an "I").
 * `Copper Wire 1.5 sq mm (90 m coil)` lost its closing bracket on two invoices.
@@ -75,10 +76,12 @@ python tests/synthetic-invoices/degrade.py SRC2 OUT2 --limit 6 --evaluate --json
     --kinds clean_scan,coffee_stain,water_damage,crumpled,phone_photo,phone_photo_glare,faded_thermal,stamp_signature,fax,low_resolution,skewed,worst_case
 ```
 
-The damage seed is the default (31). Engine: commit `222d3ba` (the tables below; the previous run, on `94a4d32`,
-is quoted where it differs); each kind was read in a fresh process. Machine as above (Intel Core i3-1115G4, CPU
-only). Other work (test suites, a browser) shared the CPU during parts of the run, which inflated some times
-(fax, sideways, upside down, motion blur), so treat the seconds as pessimistic and not comparable between rows.
+The damage seed is the default (31). Engine: version 0.4.0 (2026-12-20), with PP-OCRv5 English recognition; each kind
+was read in a fresh process. The same images were read by commit `222d3ba` with PP-OCRv3 on 2026-12-08; its means are
+quoted for comparison, and its full tables are in this file's history (release 0.3.0). A few extraction fixes were
+made in between, so not all of the difference is the new model's. Machine as above (Intel Core i3-1115G4, CPU only).
+Other work (test suites, the running app) shared the CPU during the first rows, so treat the seconds as pessimistic
+and not comparable between rows.
 
 How to read the columns:
 
@@ -92,90 +95,102 @@ How to read the columns:
 * **Auto-ready with a wrong value:** an invoice routed as ready for bulk approval although some value on it is
   wrong.
 
-No scanned page is ever auto-ready unless every critical field was read with OCR confidence of at least 0.9, so
-almost every scan goes to review.
+The "marked OK" column covers the header fields and totals. For item lines the check is the last column: it counts an
+invoice with any wrong value, on a line or in the header.
+
+No scanned page is auto-ready unless every critical field, and every description, HSN/SAC, quantity, rate and amount on
+its item lines, was read with OCR confidence of at least 0.9 and nothing was flagged.
 
 ### Main set (240 images)
 
 | Damage | Files | Header fields | Line items | Missing | Wrong | Wrong but marked OK | Auto-ready with a wrong value | Auto-ready / review / blocked | s per file |
 |---|---|---|---|---|---|---|---|---|---|
-| clean scan | 10 | 100.0% | 100.0% | 0 | 0 | 0 | 0 | 0 / 10 / 0 | 18.708 |
-| photocopy | 10 | 96.2% | 82.1% | 0 | 11 | 0 | 0 | 0 / 9 / 1 | 16.601 |
-| carbon copy | 10 | 96.9% | 89.3% | 0 | 8 | 0 | 0 | 0 / 9 / 1 | 15.443 |
-| faded thermal | 10 | 98.8% | 96.4% | 0 | 3 | 0 | 0 | 0 / 10 / 0 | 13.983 |
-| fax | 10 | 93.1% | 89.3% | 3 | 11 | 0 | 0 | 2 / 6 / 2 | 39.043 |
-| low resolution | 10 | 97.5% | 78.6% | 0 | 10 | 0 | 0 | 0 / 10 / 0 | 9.531 |
-| heavy jpeg | 10 | 98.1% | 89.3% | 0 | 6 | 0 | 0 | 0 / 9 / 1 | 9.241 |
-| skewed | 10 | 100.0% | 100.0% | 0 | 0 | 0 | 0 | 0 / 10 / 0 | 10.88 |
-| sideways | 10 | 98.8% | 96.4% | 0 | 3 | 0 | 0 | 0 / 10 / 0 | 33.446 |
-| upside down | 10 | 98.1% | 96.4% | 0 | 4 | 0 | 0 | 0 / 10 / 0 | 26.665 |
-| phone photo | 10 | 98.8% | 100.0% | 0 | 2 | 0 | 0 | 0 / 10 / 0 | 10.783 |
-| phone photo glare | 10 | 98.8% | 96.4% | 0 | 3 | 0 | 0 | 0 / 10 / 0 | 11.146 |
-| hand shadow | 10 | 97.5% | 100.0% | 0 | 4 | 0 | 0 | 0 / 10 / 0 | 10.155 |
-| motion blur | 10 | 67.5% | 17.9% | 19 | 47 | 0 | 0 | 0 / 3 / 7 | 52.909 |
-| crumpled | 10 | 98.8% | 100.0% | 0 | 2 | 0 | 0 | 0 / 10 / 0 | 10.188 |
-| fold crease | 10 | 98.8% | 92.9% | 0 | 4 | 0 | 0 | 0 / 10 / 0 | 10.714 |
-| coffee stain | 10 | 98.1% | 100.0% | 0 | 3 | 0 | 0 | 0 / 10 / 0 | 10.391 |
-| water damage | 10 | 97.5% | 92.9% | 0 | 6 | 0 | 0 | 0 / 10 / 0 | 9.711 |
-| ink smudge | 10 | 98.8% | 96.4% | 0 | 3 | 0 | 0 | 0 / 10 / 0 | 10.364 |
-| stamp signature | 10 | 98.1% | 100.0% | 2 | 1 | 0 | 0 | 0 / 8 / 2 | 10.872 |
-| handwritten marks | 10 | 96.2% | 82.1% | 1 | 10 | 0 | 0 | 0 / 10 / 0 | 9.514 |
-| watermark | 10 | 97.5% | 96.4% | 0 | 5 | 0 | 0 | 0 / 10 / 0 | 9.673 |
-| punched torn | 10 | 97.5% | 100.0% | 0 | 4 | 0 | 0 | 0 / 10 / 0 | 9.618 |
-| worst case | 10 | 95.0% | 67.9% | 4 | 13 | 0 | 0 | 0 / 7 / 3 | 10.956 |
+| carbon copy | 10 | 100.0% | 100.0% | 0 | 0 | 0 | 0 | 4 / 6 / 0 | 11.5 |
+| clean scan | 10 | 100.0% | 100.0% | 0 | 0 | 0 | 0 | 2 / 8 / 0 | 11.4 |
+| coffee stain | 10 | 100.0% | 100.0% | 0 | 0 | 0 | 0 | 3 / 7 / 0 | 11.6 |
+| crumpled | 10 | 100.0% | 100.0% | 0 | 0 | 0 | 0 | 3 / 7 / 0 | 10.8 |
+| faded thermal | 10 | 100.0% | 100.0% | 0 | 0 | 0 | 0 | 2 / 8 / 0 | 10.7 |
+| fax | 10 | 94.4% | 96.4% | 1 | 9 | 0 | 0 | 1 / 8 / 1 | 16.0 |
+| fold crease | 10 | 100.0% | 89.3% | 0 | 3 | 0 | 0 | 1 / 9 / 0 | 13.3 |
+| hand shadow | 10 | 100.0% | 100.0% | 0 | 0 | 0 | 0 | 5 / 5 / 0 | 12.5 |
+| handwritten marks | 10 | 99.4% | 100.0% | 1 | 0 | 0 | 0 | 3 / 7 / 0 | 11.3 |
+| heavy jpeg | 10 | 99.4% | 96.4% | 0 | 2 | 0 | 0 | 0 / 9 / 1 | 14.0 |
+| ink smudge | 10 | 100.0% | 100.0% | 0 | 0 | 0 | 0 | 6 / 4 / 0 | 13.2 |
+| low resolution | 10 | 100.0% | 100.0% | 0 | 0 | 0 | 0 | 3 / 7 / 0 | 9.2 |
+| motion blur | 10 | 95.0% | 96.4% | 1 | 8 | 0 | 0 | 0 / 9 / 1 | 10.9 |
+| phone photo | 10 | 100.0% | 100.0% | 0 | 0 | 0 | 0 | 4 / 6 / 0 | 9.1 |
+| phone photo glare | 10 | 99.4% | 100.0% | 0 | 1 | 0 | 0 | 1 / 9 / 0 | 9.7 |
+| photocopy | 10 | 100.0% | 100.0% | 0 | 0 | 0 | 0 | 0 / 10 / 0 | 8.1 |
+| punched torn | 10 | 100.0% | 100.0% | 0 | 0 | 0 | 0 | 3 / 7 / 0 | 8.1 |
+| sideways | 10 | 100.0% | 100.0% | 0 | 0 | 0 | 0 | 5 / 5 / 0 | 28.6 |
+| skewed | 10 | 100.0% | 100.0% | 0 | 0 | 0 | 0 | 3 / 7 / 0 | 8.9 |
+| stamp signature | 10 | 98.8% | 100.0% | 2 | 0 | 0 | 0 | 1 / 7 / 2 | 8.3 |
+| upside down | 10 | 100.0% | 100.0% | 0 | 0 | 0 | 0 | 2 / 8 / 0 | 22.0 |
+| water damage | 10 | 100.0% | 100.0% | 0 | 0 | 0 | 0 | 1 / 9 / 0 | 8.0 |
+| watermark | 10 | 100.0% | 100.0% | 0 | 0 | 0 | 0 | 4 / 6 / 0 | 8.0 |
+| worst case | 10 | 98.1% | 82.1% | 1 | 7 | 0 | 0 | 1 / 7 / 2 | 8.8 |
 
-Mean over the 24 kinds: 96.5% of header fields, 90.0% of line items (engine `94a4d32`: 96.2% and 86.6%;
-`5abdbcb`: 94.2% and 82.6%). Only three rows changed from `94a4d32`: heavy JPEG (93.1% / 46.4% before), skewed
-(98.1% / 71.4%) and worst case (94.4% / 57.1%); every other row is identical in accuracy.
+| Mean over the 24 kinds | Header fields | Line items | Wrong | Missing | Auto-ready (all correct) |
+|---|---|---|---|---|---|
+| PP-OCRv3 (`222d3ba`) | 96.5% | 90.0% | 163 | 29 | 2 |
+| PP-OCRv5 (0.4.0) | 99.3% | 98.4% | 30 | 6 | 58 |
 
 ### Other layouts (72 images)
 
 | Damage | Files | Header fields | Line items | Missing | Wrong | Wrong but marked OK | Auto-ready with a wrong value | Auto-ready / review / blocked | s per file |
 |---|---|---|---|---|---|---|---|---|---|
-| clean scan | 6 | 99.0% | 93.5% | 0 | 3 | 0 | 0 | 0 / 6 / 0 | 10.689 |
-| coffee stain | 6 | 100.0% | 100.0% | 0 | 0 | 0 | 0 | 0 / 6 / 0 | 11.039 |
-| crumpled | 6 | 97.9% | 93.5% | 2 | 2 | 0 | 0 | 0 / 5 / 1 | 11.291 |
-| faded thermal | 6 | 89.6% | 71.0% | 2 | 12 | 0 | 0 | 0 / 5 / 1 | 11.83 |
-| fax | 6 | 82.3% | 93.5% | 9 | 10 | 0 | 0 | 0 / 4 / 2 | 10.841 |
-| low resolution | 6 | 97.9% | 61.3% | 0 | 14 | 0 | 0 | 0 / 6 / 0 | 10.039 |
-| phone photo | 6 | 99.0% | 83.9% | 0 | 6 | 0 | 0 | 0 / 6 / 0 | 11.546 |
-| phone photo glare | 6 | 90.6% | 93.5% | 0 | 6 | 0 | 0 | 0 / 6 / 0 | 11.359 |
-| skewed | 6 | 100.0% | 93.5% | 0 | 2 | 0 | 0 | 0 / 6 / 0 | 12.559 |
-| stamp signature | 6 | 95.8% | 96.8% | 3 | 2 | 0 | 0 | 0 / 6 / 0 | 12.713 |
-| water damage | 6 | 100.0% | 80.7% | 0 | 6 | 0 | 0 | 0 / 6 / 0 | 10.752 |
-| worst case | 6 | 90.6% | 61.3% | 9 | 12 | 0 | 0 | 0 / 3 / 3 | 14.016 |
+| clean scan | 6 | 100.0% | 100.0% | 0 | 0 | 0 | 0 | 0 / 6 / 0 | 9.0 |
+| coffee stain | 6 | 100.0% | 96.8% | 0 | 1 | 0 | 0 | 0 / 6 / 0 | 9.0 |
+| crumpled | 6 | 97.9% | 96.8% | 2 | 1 | 0 | 0 | 0 / 5 / 1 | 9.0 |
+| faded thermal | 6 | 99.0% | 93.5% | 1 | 2 | 0 | 0 | 0 / 6 / 0 | 8.9 |
+| fax | 6 | 92.7% | 96.8% | 4 | 4 | 0 | 0 | 0 / 5 / 1 | 10.4 |
+| low resolution | 6 | 99.0% | 100.0% | 0 | 1 | 0 | 0 | 0 / 6 / 0 | 10.1 |
+| phone photo | 6 | 100.0% | 100.0% | 0 | 0 | 0 | 0 | 0 / 6 / 0 | 11.5 |
+| phone photo glare | 6 | 100.0% | 100.0% | 0 | 0 | 0 | 0 | 0 / 6 / 0 | 11.4 |
+| skewed | 6 | 100.0% | 96.8% | 0 | 1 | 0 | 0 | 1 / 5 / 0 | 10.5 |
+| stamp signature | 6 | 96.9% | 96.8% | 1 | 3 | 0 | 0 | 0 / 6 / 0 | 10.1 |
+| water damage | 6 | 100.0% | 90.3% | 0 | 3 | 0 | 0 | 0 / 6 / 0 | 9.2 |
+| worst case | 6 | 96.9% | 77.4% | 3 | 7 | 0 | 0 | 0 / 4 / 2 | 10.1 |
 
-Mean over the 12 kinds: 95.2% of header fields, 85.2% of line items, identical to `94a4d32` (engine `5abdbcb`:
-94.4% and 76.6%).
+| Mean over the 12 kinds | Header fields | Line items | Wrong | Missing | Auto-ready (all correct) |
+|---|---|---|---|---|---|
+| PP-OCRv3 (`222d3ba`) | 95.2% | 85.2% | 75 | 25 | 0 |
+| PP-OCRv5 (0.4.0) | 98.5% | 95.4% | 23 | 11 | 1 |
 
 ### What still goes wrong
 
-* **No wrong value is marked OK and no invoice with a wrong value is auto-ready** on either set. The only two
-  auto-ready images (both fax) were entirely correct.
-* **Motion blur** is now deblurred, but remains the weakest case: 67.5% of header fields (29% before), 17.9% of
-  line items (0% before), 7 of 10 invoices blocked. Descriptions lose the space before a number ("Box5",
-  "MCB32A"); this is left alone, because a rule to put the space back would break codes such as "RJ45". The
-  deblurring only handles straight-line shake. Real camera shake curves, and a defocused photo is a different
-  blur that is not corrected.
-* **Fax:** 93.1% of header fields and 89.3% of line items on the main set (83.1% and 25.0% before), 82.3% and
-  93.5% on the other layouts (72.9% and 3.2% before). Amounts whose separators a fax turned into ";" or ":",
-  or whose 0 became O, are now read but marked uncertain with the raw OCR text kept. Header fields on the other
-  layouts are still the lowest of any kind: names and addresses lose letters.
-* **Line items are still weak** on low resolution (78.6% and 61.3%) and the combined worst case (67.9% and
-  61.3%), which mixes low resolution, blur, stains and skew. Heavy JPEG compression is now at 89.3% (46.4%
-  before) and skew at 100% (71.4%). These rows go to review, where each is shown against the highlighted image.
-* **Faded thermal paper on the other layouts** (89.6% header fields, 71.0% items) and **glare across the dark
-  header band** of the designed invoice (90.6% header fields) lose header values that the classic layouts keep.
+* **No wrong value is marked OK and no invoice with a wrong value is auto-ready** on either set. All 59 auto-ready
+  images were entirely correct. Before item lines counted towards routing, the new model let one screening scan with
+  a wrong description through ("90m" for "90 m"); that is why they count now.
+* **Two rows are slightly lower than with PP-OCRv3**, by one line each: line items on fold creases (92.9% before,
+  89.3% now) and on coffee stains in the other layouts (100% before, 96.8% now).
+* **The combined worst case** (low resolution, blur, stains and skew together) is the weakest for line items: 82.1%
+  and 77.4% (67.9% and 61.3% before).
+* **Fax** is the weakest for header fields: 94.4% and 92.7% (93.1% and 82.3% before). Names lose or change letters.
+* **Motion blur** went from 67.5% to 95.0% of header fields and from 17.9% to 96.4% of line items. The deblurring only
+  handles straight-line shake. Real camera shake curves, and a defocused photo is a different blur that is not
+  corrected.
+* **Stamps and handwriting over a value** can still hide it: the GSTIN or name under them is left empty.
 * **Turned pages are slow:** a sideways or upside-down page is read again after it is turned, so it takes about
   twice as long as an upright one.
+
+## Files with several invoices (2026-12-20)
+
+* Digital: two combined PDFs of 12 invoices each, over all six layouts and with one two-page invoice: all 24 invoices
+  found with the right pages and numbers (before: TallyPrime-style bills were joined to the invoice before them, and a
+  file of only such bills became one invoice). `tests/unit/test_segment.py` covers each layout, copies, monthly bills
+  that differ only in number and date, and two suppliers with the same number.
+* Scanned: one 9-page file with a copy, a two-page invoice and two bills with the same total: split correctly, except
+  two different bills the test had given the same supplier and the same number, which were joined and blocked.
+* Two invoices on one page are not separated.
 
 ## Engine configuration
 
 * Detection: PP-OCRv4 detection (bundled with RapidOCR, Apache-2.0).
-* Recognition, primary: PP-OCRv3 English (`models/ocr/manifest.json`, Apache-2.0). It emits real word spaces.
+* Recognition, primary: PP-OCRv5 English (`models/ocr/manifest.json`, Apache-2.0). It emits real word spaces. Up to
+  version 0.3.0 it was PP-OCRv3 English; the models compared are listed in ADR 0002.
 * Recognition, fallback: PP-OCRv4 Chinese/English (bundled with RapidOCR). Lines the English model reads with
-  confidence below 0.80 are re-read with it, and the higher-confidence reading wins. This rescues very long
-  lines (such as amounts in words) that the English model garbles. Spaces are rebuilt from character gaps.
+  confidence below 0.80 are re-read with it, and the higher-confidence reading wins. Spaces are rebuilt from character gaps.
 * Tesseract: supported as an optional engine (`IP_OCR_ENGINE=tesseract`) but **not benchmarked**, because it is
   not installed on the development machine. No comparison with Tesseract has been made.
 
@@ -274,7 +289,7 @@ Mean over the 12 kinds: 95.2% of header fields, 85.2% of line items, identical t
 
 * A real-invoice benchmark on firm-provided, anonymised samples (scans, phone photos, thermal receipts). The
   damaged-image results above are simulated and say nothing certain about real damage.
-* Motion-blurred photos (curved shake, defocus), the weakest case above, and low-resolution line items.
+* Motion-blurred photos (curved shake, defocus), faxes, and line items on pages with several kinds of damage.
 * Photos from real phones through phone capture (`docs/PHONE_CAPTURE.md`), to check the photo advice
   thresholds, which are calibrated on simulated damage only.
 * Tesseract comparison on the same set, once installed on a test machine.

@@ -1,6 +1,6 @@
 """Offline OCR engines.
 
-Primary: RapidOCR (PP-OCRv4 detection + recognition ONNX models, Apache-2.0) on ONNX Runtime CPU.
+Primary: RapidOCR (PP-OCRv4 detection, PP-OCRv5 English recognition; ONNX models, Apache-2.0) on ONNX Runtime CPU.
 Fallback: Tesseract via its local executable, used only when installed and configured.
 
 No engine downloads models or contacts any service at runtime. Models ship inside the installer.
@@ -46,6 +46,32 @@ class OcrEngine(Protocol):
     def recognize(self, gray: np.ndarray) -> list[Word]: ...
 
 
+# The PP-OCRv5 recogniser also knows symbols that print like ordinary characters: Greek capitals, one-character Roman
+# numerals, several dashes. An invoice number holding one would look right on screen and match nothing, so each is
+# read as the plain character it looks like. Symbols with a meaning of their own (m², ½, ₹) are kept.
+_LOOKALIKES = str.maketrans(
+    {
+        **dict(zip("ΑΒΕΖΗΙΚΜΝΟΡΤΥΧοÅ", "ABEZHIKMNOPTYXoÅ", strict=True)),
+        **{
+            chr(0x2160 + i): s
+            for i, s in enumerate(["I", "II", "III", "IV", "V", "VI", "VII", "VIII", "IX", "X", "XI", "XII"])
+        },
+        **{
+            chr(0x2170 + i): s
+            for i, s in enumerate(["i", "ii", "iii", "iv", "v", "vi", "vii", "viii", "ix", "x", "xi", "xii"])
+        },
+        **dict.fromkeys("‐‑‒–—―−", "-"),
+        **dict.fromkeys("‘’‛′‵", "'"),
+        **dict.fromkeys("“”„‟″", '"'),
+        **{"№": "No", "∕": "/", "∗": "*", "∶": ":", "‚": ","},
+    }
+)
+
+
+def plain_characters(text: str) -> str:
+    return text.translate(_LOOKALIKES)
+
+
 def _split_chars_into_words(
     chars: list[str],
     boxes: list[list[list[float]]],
@@ -86,7 +112,7 @@ def _split_chars_into_words(
         y0 = min(r[1] for r in cur_rects)
         x1 = max(r[2] for r in cur_rects)
         y1 = max(r[3] for r in cur_rects)
-        words.append(Word("".join(cur_chars), x0 / w, y0 / h, x1 / w, y1 / h, min(cur_conf), "ocr"))
+        words.append(Word(plain_characters("".join(cur_chars)), x0 / w, y0 / h, x1 / w, y1 / h, min(cur_conf), "ocr"))
         cur_chars.clear()
         cur_rects.clear()
         cur_conf.clear()
@@ -122,7 +148,7 @@ def models_dir() -> Path:
     return Path("models") / "ocr"
 
 
-EN_REC_MODEL = "en_PP-OCRv3_rec_infer.onnx"
+EN_REC_MODEL = "en_PP-OCRv5_rec_mobile.onnx"
 # Lines the primary model reads with lower confidence than this are re-read by the fallback model.
 FALLBACK_BELOW = 0.80
 # Lines below this confidence after both attempts are discarded as noise (RapidOCR's own default is 0.5).
@@ -132,9 +158,8 @@ DROP_BELOW = 0.50
 class RapidOcrEngine:
     """RapidOCR with two recognisers.
 
-    Primary: PP-OCRv3 English recognition, which emits real word spaces. Its weakness is very long lines,
-    which it can garble; those come back with low confidence and are re-read with the bundled PP-OCRv4
-    Chinese/English recogniser (spaces rebuilt from character gaps). The higher-confidence reading wins.
+    Primary: PP-OCRv5 English recognition, which emits real word spaces. Lines it reads with low confidence
+    are re-read with the bundled PP-OCRv4 Chinese/English recogniser (spaces rebuilt from character gaps). The higher-confidence reading wins.
     If the English model file is absent, the bundled recogniser is used alone.
     """
 
@@ -177,7 +202,7 @@ class RapidOcrEngine:
             )
         xs = [p[0] + dx for p in box]
         ys = [p[1] + dy for p in box]
-        parts = str(text).split()
+        parts = plain_characters(str(text)).split()
         x0, x1 = min(xs), max(xs)
         total = sum(len(p) for p in parts) or 1
         cursor = x0

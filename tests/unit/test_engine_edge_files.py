@@ -4,6 +4,8 @@ import base64
 import io
 import json
 import struct
+import subprocess
+import sys
 import zlib
 from datetime import date
 from decimal import Decimal
@@ -219,3 +221,27 @@ def test_same_number_from_a_different_supplier_is_not_a_duplicate() -> None:
     a = _fp("a", sha256="1" * 64)
     b = _fp("b", sha256="2" * 64, supplier_key="29AAGCB7383J1Z4")
     assert find_duplicates(b, [a]) == []
+
+
+# ------------------------------------------------------------------------------------------ several users at once
+_AT_ONCE = """
+import sys
+from concurrent.futures import ThreadPoolExecutor
+from pathlib import Path
+from invoice_engine.filesafety import inspect_file
+from invoice_engine.pdftext import page_count, render_page
+
+f = Path(sys.argv[1])
+def use(i):
+    return (render_page(f, 0, dpi=50).width > 0, page_count(f) == 1, inspect_file(f).processable)
+with ThreadPoolExecutor(6) as ex:
+    assert all(all(r) for r in ex.map(use, range(120)))
+"""
+
+
+def test_pdfs_can_be_used_by_many_threads_at_once(tmp_path: Path) -> None:
+    """pdfium is not thread safe: without PDFIUM_LOCK two reviewers opening pages together end the whole server.
+    Run in its own process, because the failure is a crash and not an exception."""
+    pdf = _write(tmp_path, "ok.pdf", _pdf())
+    r = subprocess.run([sys.executable, "-c", _AT_ONCE, str(pdf)], capture_output=True, text=True, timeout=120)
+    assert r.returncode == 0, f"exit {r.returncode}: {r.stderr[-500:]}"

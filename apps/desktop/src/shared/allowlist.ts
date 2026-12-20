@@ -74,7 +74,7 @@ export const ROUTES: readonly Rule[] = [
   rule('PATCH', '/api/documents/{id}/booking'),
   rule('POST', '/api/documents/{id}/lock'),
   rule('DELETE', '/api/documents/{id}/lock'),
-  rule('POST', '/api/documents/{id}/(approve|reject|exclude|mark-duplicate|reopen|retry)'),
+  rule('POST', '/api/documents/{id}/(approve|reject|exclude|mark-duplicate|reopen|retry|split|join)'),
   // administration
   rule('GET', '/api/dashboard'),
   rule('GET', '/api/audit'),

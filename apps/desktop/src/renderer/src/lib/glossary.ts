@@ -47,7 +47,7 @@ export const GLOSS_TOPICS: GlossTopic[] = [
 ];
 
 const FLOW: [string, string][] = [
-  ['Upload', 'Drop PDFs, scans or phone photos into a batch under Batches & upload. Each file is checked, then read on this server.'],
+  ['Upload', 'Drop PDFs, scans or phone photos into a batch under Batches & upload. Each file is checked, then read on this server. One PDF can hold many invoices, each over one or more pages: every invoice gets its own line in the queue, and Original, Duplicate and Triplicate copies are counted once. Put only one invoice on a page. Divided wrongly? Use **Split / join…** above the page picture.'],
   [
     'Read',
     'The app reads the text layer of digital PDFs and uses local OCR for scans and photos. Every value keeps a note of where on the page it came from.',
