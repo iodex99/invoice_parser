@@ -4,6 +4,32 @@ All notable changes. Versions follow semantic versioning. Dates are IST.
 
 ## [Unreleased]
 
+## [0.4.0] - 2026-12-20
+
+### Added
+- **Split / join pages.** When a file's pages were divided into invoices wrongly, *Split / join…* above the page picture
+  shows them with *Split here* between two pages and *Join with this invoice* for the one before or after. The pages are
+  read again as chosen. Migration `0010`.
+
+### Changed
+- **Scans and photos are read by a newer model** (PP-OCRv5 English instead of PP-OCRv3; free, offline, part of the
+  installer). On the project's damaged synthetic scans it reads more values correctly and with more confidence; the
+  measured figures are in `docs/OCR_BENCHMARK.md`. They are not a measure of real supplier invoices.
+- **Item lines count towards *Ready*.** An invoice with a doubtful description, HSN/SAC, quantity, rate or amount on
+  any line goes to review and says which line to check. Before, only header fields and totals were looked at.
+
+### Fixed
+- **The server could stop when pages were opened at the same moment** (two reviewers, or one reviewer while files were
+  being read). The PDF library cannot do two things at once; its calls now take turns.
+- **A PDF of many invoices in TallyPrime's usual layout** (the number printed under its label) was read as a single
+  invoice. Every page is now read on its own before the file is split.
+- **Original, Duplicate and Triplicate copies in one file** had their item lines added together. Copies that follow
+  each other are now counted once, and a note on the invoice names the copied pages.
+- **Two suppliers' invoices with the same number in one file** were joined.
+- **E-invoice QR codes** in a file of many invoices: each is checked against its own invoice, not only the first.
+- A symbol that only looks like a letter (a Greek capital, a one-character Roman numeral, a long dash) is read as the
+  plain character.
+
 ## [0.3.0] - 2026-12-19
 
 ### Added
