@@ -254,7 +254,22 @@ chips, or sort each topic A to Z (steps stay in order). Topics with a match open
    approved together from the queue. A quick look is still wise.
 4. **Export.** *Tally exports* shows three steps: make the Excel file, download it, import it. The step to do
    next is highlighted. *Export approved invoices* makes the file (*Only some dates?* picks a date range, with
-   the calendar button or DD-MM-YYYY), then *Download Excel…* saves it. The file is in the
+   the calendar button or DD-MM-YYYY), then *Download Excel…* saves it.
+   **Every export asks how this client's Tally takes the bills**, because firms keep Tally differently. It asks
+   only what matters for the bills in it:
+   - *Which bills?* Purchase bills, sales invoices, credit and debit notes, when there is more than one kind. Bills
+     left out stay approved for a later export.
+   - *Goods bills: with stock items or amounts only?* With stock items (Tally's *Item Invoice*) writes item,
+     quantity and rate, and Tally's stock moves. Amounts only (*Accounting Invoice*) writes the ledgers only, for a
+     company that keeps accounts only. This is never chosen for you; the company's usual way is marked *usual*, with
+     what its Tally files show. With stock items, the godown is asked when the company has more than one.
+   - *Party balances:* bill by bill (a new bill reference for each invoice) or on account.
+   - *TDS on purchase bills*, when the company's Tally has TDS set up.
+   - *Voucher type*, when the client's Tally has more than one of that kind (for example *Purchase* and
+     *Purchase GST*).
+   The other answers start at the company's usual way. They apply to that export only, unless *Make this the usual
+   way* is ticked (it names what would change, and the change is written to the audit log). Each export's *Details*
+   says how its bills were entered. The file is in the
    TallyPrime template and is checked against the template rules before it is released. When the bills use names
    Tally does not have, there are two files: **New masters…** (those ledgers, units, godowns and stock items, filled
    from the invoices) and **Vouchers…**. Import the masters first. Every export stays under

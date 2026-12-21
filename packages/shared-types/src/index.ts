@@ -675,6 +675,51 @@ export interface ExportSummary {
   } | null;
   excluded: { document_id: string; name: string; reasons: string[] }[];
   tally_import_verified: boolean;
+  /** How the bills were put into Tally for this export (missing: made before exports asked). */
+  choices?: ExportChosen;
+}
+
+export type BillKind = 'purchase' | 'sales' | 'credit_note' | 'debit_note';
+
+/** What an export was made with. Null: the question did not apply (no goods bills, no purchases). */
+export interface ExportChosen {
+  kinds: BillKind[];
+  with_items: boolean | null;
+  godown: string | null;
+  bill_by_bill: boolean;
+  deduct_tds: boolean | null;
+  voucher_types: Partial<Record<BillKind, string>>;
+}
+
+/** The answers sent with a new export. A missing answer means the company's usual way. */
+export interface ExportChoices {
+  kinds?: BillKind[];
+  with_items?: boolean;
+  godown?: string;
+  bill_by_bill?: boolean;
+  deduct_tds?: boolean;
+  voucher_types?: Partial<Record<BillKind, string>>;
+  /** Make these the company's usual way. */
+  remember?: boolean;
+}
+
+/** What to ask before exporting the approved bills of some dates, with the company's usual answers. */
+export interface ExportPlan {
+  count: number;
+  bills: Partial<Record<BillKind, number>>;
+  /** Bills with at least one line counted in a quantity, by kind. */
+  goods_bills: Partial<Record<BillKind, number>>;
+  /** Approved bills whose kind is not decided (not exported). */
+  unclassified: number;
+  with_items: { usual: boolean; why: string | null; warn_with: string | null; batch_items: number };
+  /** The client's godowns (empty: its Tally files were not read, or it has none). */
+  godowns: string[];
+  godown: string;
+  bill_by_bill: boolean;
+  tds: { possible: boolean; usual: boolean };
+  /** For each kind in the export: the voucher type usually used, and the client's types of that kind. */
+  voucher_types: Partial<Record<BillKind, { usual: string; options: string[] }>>;
+  tally_read: boolean;
 }
 
 export interface ExportRecord {

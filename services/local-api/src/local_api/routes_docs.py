@@ -41,6 +41,8 @@ from .deps import (
     api_error,
     aware,
 )
+from .export_choices import ExportChoices, chosen, plan, remember
+from .export_choices import apply as apply_choices
 from .learning import learn_from, rule_out
 from .page_split import file_parts, join_documents, split_document
 from .processing import (
@@ -48,6 +50,7 @@ from .processing import (
     UploadRejected,
     apply_edits,
     apply_item_ops,
+    effective_classification,
     enqueue,
     evaluate_document,
     iter_exportable,
@@ -918,6 +921,7 @@ class ExportIn(Strict):
     date_from: date | None = None
     date_to: date | None = None
     document_ids: list[str] | None = Field(default=None, max_length=20000)
+    choices: ExportChoices | None = None  # how the client's Tally takes these bills; missing: the company's usual way
 
     @model_validator(mode="after")
     def _range_in_order(self) -> ExportIn:
@@ -940,6 +944,22 @@ def export_out(e: Export) -> dict[str, Any]:
     }
 
 
+@router.get("/companies/{company_id}/exports/plan")
+def export_plan(
+    company_id: str, p: CanExport, db: DbDep, date_from: date | None = None, date_to: date | None = None
+) -> dict[str, Any]:
+    """What to ask before exporting the approved bills of these dates: the kinds of bill, and how the client's Tally
+    takes them, with the company's usual answers."""
+    c = _company(db, company_id, p.user)
+    bills = []
+    for d in iter_exportable(db, c.id, date_from=date_from, date_to=date_to):
+        inv = load_invoice(d)
+        bills.append(
+            (effective_classification(inv, c, (d.classification or {}).get("override_category")).category, inv)
+        )
+    return {"count": len(bills), **plan(c, bills)}
+
+
 @router.post("/companies/{company_id}/exports", status_code=201)
 def create_export(company_id: str, body: ExportIn, p: CanExport, db: DbDep, state: StateDep) -> dict[str, Any]:
     """Build one verified Tally import workbook from approved documents. It is re-read and checked against the
@@ -951,15 +971,24 @@ def create_export(company_id: str, body: ExportIn, p: CanExport, db: DbDep, stat
         docs = [d for d in docs if d.id in wanted]
     if not docs:
         raise api_error(status.HTTP_409_CONFLICT, "nothing_to_export", "There are no approved documents to export.")
-    mapping = LedgerMapping.model_validate(c.ledger_mapping or {})
+    choices = body.choices or ExportChoices()
+    mapping, changes = apply_choices(c, LedgerMapping.model_validate(c.ledger_mapping or {}), choices)
     items: list[ExportItem] = []
     by_ref: dict[str, Document] = {}
     gstin = c.gstins[0] if c.gstins else None
     in_stock = tally_items(c)
+    kinds_in: list[str] = []
+    goods = False
     for d in docs:
         ref = f"{d.id[:8]}"
-        by_ref[ref] = d
         inv, cls, r = build_document(c, d, mapping, in_stock)
+        kind = cls.category.value if cls.category else None
+        if choices.kinds is not None and kind not in choices.kinds:
+            continue  # another kind of bill: it stays approved for a later export
+        by_ref[ref] = d
+        if kind and kind not in kinds_in:
+            kinds_in.append(kind)
+        goods = goods or any(it.quantity.effective for it in inv.active_items)
         issues = list(r.issues)
         booked = find_bill(db, c, inv, cls, mapping)
         if booked:
@@ -967,6 +996,10 @@ def create_export(company_id: str, body: ExportIn, p: CanExport, db: DbDep, stat
         if r.voucher is None and not issues:
             issues.append(BuildIssue("not_built", "The voucher could not be built."))
         items.append(ExportItem(ref, d.original_name, gstin, r.voucher, issues))
+    if not items:
+        raise api_error(
+            status.HTTP_409_CONFLICT, "nothing_to_export", "None of the approved invoices is of the kinds chosen."
+        )
     export_id = new_id()
     out = state.settings.exports_dir / c.id / f"{export_id}.xlsx"
     out.parent.mkdir(parents=True, exist_ok=True)
@@ -1020,6 +1053,9 @@ def create_export(company_id: str, body: ExportIn, p: CanExport, db: DbDep, stat
                 if not i.exportable
             ],
             "tally_import_verified": False,
+            "choices": chosen(
+                mapping, [k for k in ("purchase", "sales", "credit_note", "debit_note") if k in kinds_in], goods
+            ),
         },
     )
     db.add(exp)
@@ -1034,6 +1070,17 @@ def create_export(company_id: str, body: ExportIn, p: CanExport, db: DbDep, stat
         entity_id=export_id,
         details={"company_id": c.id, "exported": summary.exported, "excluded": summary.excluded, "sha256": digest},
     )
+    if choices.remember:
+        changed = remember(c, changes)
+        if changed:
+            audit.record(
+                db,
+                "company.booking_changed",
+                user=p.user,
+                entity="company",
+                entity_id=c.id,
+                details={"settings": changed, "from_export": export_id},
+            )
     try:
         db.commit()
     except StaleDataError as e:

@@ -335,3 +335,82 @@ def test_a_bill_with_the_same_number_and_another_total_is_not_called_the_same() 
         in_tally_issue((bill, "same")).message
     )
     assert "with another total" in in_tally_issue((bill, "other_total")).message
+
+
+def test_an_export_asks_how_the_clients_tally_takes_the_bills(api: Api, bill: tuple[Any, Path]) -> None:
+    """Each client keeps Tally its own way: the export asks, only what matters for its bills, and writes accordingly."""
+    spec, pdf = bill
+    extra = [
+        {"metadata": {"type": "Voucher Type", "name": "Purchase GST"}, "parent": "Purchase", "isactive": True},
+        {"metadata": {"type": "Voucher Type", "name": "Sales"}, "parent": "Sales", "isactive": True},
+        {"metadata": {"type": "Godown", "name": "Main Location"}},
+        {"metadata": {"type": "Godown", "name": "Shop"}},
+    ]
+    sug = api.read(masters(spec.buyer.gstin, *extra))
+    mapping = {k: v for k, v in sug["ledger_mapping"].items() if k != "use_inventory"}
+    body = {"name": spec.buyer.name, "gstins": sug["gstins"], "ledger_mapping": mapping}
+    c = api.send("POST", "/companies", {**body, "tally_import_id": sug["import_id"]}, 201)
+    d = api.upload(c["id"], pdf)
+    api.send("POST", f"/documents/{d['id']}/approve", {"version": d["version"]})
+
+    plan = api.get(f"/companies/{c['id']}/exports/plan")
+    assert plan["count"] == 1 and plan["bills"] == {"purchase": 1} and plan["goods_bills"] == {"purchase": 1}
+    assert plan["with_items"]["usual"] is False  # shown beside the question; the person still answers it
+    assert "no stock items" in plan["with_items"]["warn_with"]
+    assert plan["voucher_types"] == {"purchase": {"usual": "Purchase", "options": ["Purchase", "Purchase GST"]}}
+    assert plan["godowns"] == ["Main Location", "Shop"] and plan["tds"] == {"possible": False, "usual": False}
+
+    url = f"/companies/{c['id']}/exports"
+    assert api.send("POST", url, {"choices": {"kinds": ["sales"]}}, 409)["detail"]["code"] == "nothing_to_export"
+    for bad, code in (
+        ({"godown": "Warehouse 9"}, "unknown_godown"),
+        ({"deduct_tds": True}, "tds_unknown"),
+        ({"voucher_types": {"purchase": "Sales"}}, "unknown_voucher_type"),
+    ):
+        assert api.send("POST", url, {"choices": bad}, 422)["detail"]["code"] == code
+    assert api.send("POST", url, {"choices": {"surprise": 1}}, 422)  # unknown answers are refused
+
+    ask = {"with_items": True, "godown": "shop", "bill_by_bill": False, "voucher_types": {"purchase": "purchase gst"}}
+    exp = api.send("POST", url, {"choices": ask}, 201)
+    assert exp["summary"]["choices"] == {
+        "kinds": ["purchase"],
+        "with_items": True,
+        "godown": "Shop",  # spelled as in Tally
+        "bill_by_bill": False,
+        "deduct_tds": False,
+        "voucher_types": {"purchase": "Purchase GST"},
+    }
+    r = api.c.get(f"/api/exports/{exp['id']}/download", headers=api.h)
+    ws = load_workbook(io.BytesIO(r.content)).worksheets[0]
+    head = [h.value for h in ws[1]]
+    rows = [dict(zip(head, (x.value for x in row), strict=False)) for row in ws.iter_rows(min_row=2)]
+    rows = [x for x in rows if any(v is not None for v in x.values())]
+    assert {x["Voucher Type Name"] for x in rows} == {"Purchase GST"}
+    assert "Item Invoice" in {x.get("Change Mode ") for x in rows}
+    assert {x.get("Item Allocations - Godown Name") for x in rows if x.get("Item Name")} == {"Shop"}
+    assert not any(x.get("Bill Name") for x in rows)
+    usual = api.get(f"/companies/{c['id']}")["ledger_mapping"]  # the answers were for this export only
+    assert usual["use_inventory"] is False and usual["godown"] != "Shop" and usual["bill_by_bill"] is True
+    assert usual["voucher_type_names"]["purchase"] == "Purchase"
+
+    with api.state.sessionmaker() as db:  # the same bill once more, this time with amounts only, remembered
+        from local_api.db import Document
+
+        doc = db.get(Document, d["id"])
+        assert doc is not None
+        doc.status, doc.exported_in = "approved", None
+        db.commit()
+    remembered = {"with_items": False, "voucher_types": {"purchase": "Purchase GST"}, "remember": True}
+    exp = api.send("POST", url, {"choices": remembered}, 201)
+    assert exp["summary"]["choices"]["with_items"] is False and exp["summary"]["choices"]["godown"] is None
+    r = api.c.get(f"/api/exports/{exp['id']}/download", headers=api.h)
+    ws = load_workbook(io.BytesIO(r.content)).worksheets[0]
+    modes = {row[head.index("Change Mode ")].value for row in ws.iter_rows(min_row=2)} - {None}
+    items = {row[head.index("Item Name")].value for row in ws.iter_rows(min_row=2)} - {None}
+    assert modes == {"Accounting Invoice"} and not items
+    usual = api.get(f"/companies/{c['id']}")["ledger_mapping"]
+    assert usual["voucher_type_names"]["purchase"] == "Purchase GST" and usual["use_inventory"] is False
+    log = api.get("/audit", action="company.booking_changed")
+    entries = log["items"] if isinstance(log, dict) else log
+    # only what changed is recorded: amounts only was already the company's way
+    assert [e["details"] for e in entries] == [{"settings": ["voucher_type_names"], "from_export": exp["id"]}]

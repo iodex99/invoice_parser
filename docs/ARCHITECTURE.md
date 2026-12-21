@@ -77,7 +77,10 @@ Invoice Parser has two systems that share no customer data.
     Accounting Vouchers template, all in one workbook. The workbook is re-read and verified before it is released
     as a single `.xlsx`. Masters the client's Tally does not have are written into a copy of its *All Masters*
     template, checked the same way and offered beside it. Exclusions, warnings and masters required are stored with the export and shown in the app.
-    Tally import itself is **not** verified automatically.
+    Tally import itself is **not** verified automatically. Before each export the person says how the client's
+    Tally takes the bills (`export_choices.py`): which kinds, stock items or amounts only (Item / Accounting
+    Invoice), godown, bill by bill, TDS and voucher type. Only what applies is asked; the answers override the
+    company's `ledger_mapping` for that export and are stored with it.
 
 pdfium (page pictures and file checks) is not thread safe. Every use in a process takes `PDFIUM_LOCK`
 (`pdfium_lock.py`), since page views and the worker threads run side by side.

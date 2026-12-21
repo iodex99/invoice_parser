@@ -1,7 +1,8 @@
-import type { DocumentList, ExportRecord } from '@invoice-parser/shared-types';
+import type { DocumentList, ExportChoices, ExportPlan, ExportRecord } from '@invoice-parser/shared-types';
 import { Fragment, useEffect, useMemo, useState, type FormEvent, type ReactNode } from 'react';
 import { del, errorMessage, get, post, unwrap } from '../api';
 import { DateField } from '../components/DateField';
+import { ExportChoicesDialog } from '../components/ExportChoicesDialog';
 import { Icon } from '../components/Icon';
 import { downloadedExports, ImportGuide, markDownloaded } from '../components/ImportGuide';
 import { Button, Empty, ErrorBox, IconButton, Loading, PageHeader, PromptDialog, SortHeading } from '../components/ui';
@@ -33,6 +34,7 @@ import {
   type MasterFilter,
   type NameOrder,
 } from '../lib/exportDetail';
+import { chosenSummary } from '../lib/exportChoices';
 import { masterLabel, orderedKinds, readiness, readinessHeadline, type CheckState } from '../lib/exportReadiness';
 import { expectedVouchers, exportStage, type ExportStage } from '../lib/importGuide';
 import { ariaSort } from '../lib/userList';
@@ -342,6 +344,11 @@ function ExportDetail({ e, onGuide }: { e: ExportRecord; onGuide: () => void }):
   const head = readinessHeadline(checks);
   return (
     <div className="export-detail">
+      {s.choices ? (
+        <p className="small xc-chosen">
+          <strong>Entered as:</strong> {chosenSummary(s.choices)}
+        </p>
+      ) : null}
       <div className={`readiness rd-${head.state}`}>
         <strong>{head.text}</strong>
         <ul className="readiness-list">
@@ -410,6 +417,9 @@ export function ExportsScreen(): ReactNode {
   const [deleting, setDeleting] = useState<ExportRecord | null>(null);
   const [downloaded, setDownloaded] = useState(downloadedExports);
   const [guide, setGuide] = useState<{ e: ExportRecord; path?: string } | null>(null);
+  // the questions asked before the file is made, for the dates chosen
+  const [asking, setAsking] = useState<{ plan: ExportPlan; df: string | null; dt: string | null } | null>(null);
+  const [askError, setAskError] = useState<string | null>(null);
   const canExport = can('export') && !readOnly;
   const [filter, setFilter] = useState<ExportFilter>(DEFAULT_EXPORT_FILTER);
   const shown = useMemo(() => filterExports(list.data ?? [], filter, downloaded), [list.data, filter, downloaded]);
@@ -441,7 +451,33 @@ export function ExportsScreen(): ReactNode {
     setBusy('create');
     setError(null);
     try {
-      const e = await post<ExportRecord>(`/api/companies/${companyId}/exports`, { date_from: df, date_to: dt });
+      const q: Record<string, string> = {};
+      if (df) q.date_from = df;
+      if (dt) q.date_to = dt;
+      const plan = await get<ExportPlan>(`/api/companies/${companyId}/exports/plan`, q);
+      if (!plan.count) setError('No approved invoices in these dates.');
+      else {
+        setAskError(null);
+        setAsking({ plan, df, dt });
+      }
+    } catch (err) {
+      setError(errorMessage(err));
+    } finally {
+      setBusy(null);
+    }
+  };
+
+  const make = async (choices: ExportChoices): Promise<void> => {
+    if (!companyId || !asking) return;
+    setBusy('make');
+    setAskError(null);
+    try {
+      const e = await post<ExportRecord>(`/api/companies/${companyId}/exports`, {
+        date_from: asking.df,
+        date_to: asking.dt,
+        choices,
+      });
+      setAsking(null);
       notify(
         e.exported
           ? `Excel file ready: ${e.exported} invoice(s)${e.excluded ? `, ${e.excluded} not exported (see Details)` : ''}. Now download it.`
@@ -451,7 +487,7 @@ export function ExportsScreen(): ReactNode {
       if (!e.exported) setOpen(e.id);
       await Promise.all([list.reload(), approved.reload()]);
     } catch (err) {
-      setError(errorMessage(err));
+      setAskError(errorMessage(err));
     } finally {
       setBusy(null);
     }
@@ -620,6 +656,16 @@ export function ExportsScreen(): ReactNode {
         </li>
       </ol>
       <ErrorBox message={error} />
+      {asking ? (
+        <ExportChoicesDialog
+          plan={asking.plan}
+          companyName={companyName}
+          busy={busy === 'make'}
+          error={askError}
+          onCancel={() => setAsking(null)}
+          onExport={(c) => void make(c)}
+        />
+      ) : null}
       {guide ? (
         <ImportGuide
           e={guide.e}

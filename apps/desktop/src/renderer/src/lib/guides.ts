@@ -127,14 +127,14 @@ export const GUIDES: Guide[] = [
     summary: 'Make the Excel file and import it in TallyPrime.',
     perm: 'export',
     steps: [
-      'Open Tally exports and click Export approved invoices.',
+      'Open Tally exports, click Export approved invoices and say how this client’s Tally takes the bills (stock items or not, …).',
       'Download the file. If Tally lacks some names there are two: New masters… and Vouchers….',
       'In TallyPrime press Alt+O → Masters and import the masters file first, if there is one.',
       'Then Alt+O → Transactions and the vouchers file. Mapping template: Default Template.',
     ],
     tip: 'Check that Tally’s voucher count matches. The import is not verified automatically.',
     go: { screen: 'exports', label: 'Open Tally exports' },
-    keywords: 'tallyprime excel xlsx download import vouchers masters missing date range',
+    keywords: 'tallyprime excel xlsx download import vouchers masters missing date range inventory stock items accounting invoice item invoice amounts only godown voucher type bill by bill tds',
   },
   {
     id: 'import-problem',
