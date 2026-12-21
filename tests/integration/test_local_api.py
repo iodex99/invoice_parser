@@ -1415,7 +1415,7 @@ def test_migrations_keep_existing_users(tmp_path: Path) -> None:
         assert conn.execute(text("SELECT company_id, user_id FROM company_members")).all() == [("c1", "u1")]
         # a company from before has nothing added by hand
         assert conn.execute(text("SELECT added_masters FROM companies")).all() == [(None,)]
-    assert current(eng) == "0010"
+    assert current(eng) == "0011"
     eng.dispose()
 
 

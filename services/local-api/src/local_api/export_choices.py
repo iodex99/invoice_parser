@@ -21,6 +21,7 @@ from tally_templates.vouchers import LedgerMapping, name_key
 from .db import Company
 from .deps import api_error
 from .routes_auth import Strict
+from .tally_files import DECIDED_ONE, decide
 
 Kind = Literal["purchase", "sales", "credit_note", "debit_note"]
 KINDS: tuple[Kind, ...] = ("purchase", "sales", "credit_note", "debit_note")
@@ -192,9 +193,18 @@ def chosen(mapping: LedgerMapping, kinds: list[str], goods: bool) -> dict[str, A
 
 
 def remember(c: Company, upd: dict[str, Any]) -> list[str]:
-    """Make this export's answers the company's usual way. Returns the settings changed."""
+    """Make this export's answers the company's usual way. Returns the settings changed.
+
+    They are noted as chosen on purpose, so that reading the client's Tally files again does not undo them."""
     current = dict(c.ledger_mapping or {})
     changed = [k for k in _REMEMBERED if k in upd and current.get(k) != upd[k]]
     if changed:
         c.ledger_mapping = {**current, **{k: upd[k] for k in changed}}
+    for k in DECIDED_ONE:
+        if k in upd:
+            decide(c, k)
+    before = LedgerMapping.model_validate(current).voucher_type_names  # with the standard names where none was set
+    for kind, name in (upd.get("voucher_type_names") or {}).items():
+        if before.get(kind) != name:
+            decide(c, "voucher_type_names", kind)
     return changed

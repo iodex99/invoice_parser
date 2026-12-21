@@ -8,6 +8,9 @@ Two steps. ``condense`` keeps the few facts needed from each voucher while the f
 30 KB in the file, so a year of them is never held in memory). ``learn`` then counts what was done and states a habit
 only where the vouchers agree (``AGREE`` of them); anything else is left for the person to decide.
 
+What is counted is kept with each bill (its ``Habit``), so a company's ways come from every bill read so far: a file of
+one month adds to the year read before instead of replacing it (``learn(..., earlier=...)``, ``summarize``).
+
 Not learned from: cancelled, optional, memorandum and reversing vouchers, orders, notes of goods moved, stock and
 payroll vouchers. Narrations, bank details and addresses are not read at all.
 """
@@ -18,7 +21,7 @@ import re
 from collections import Counter, defaultdict
 from collections.abc import Iterable, Mapping
 from dataclasses import dataclass, field
-from datetime import datetime
+from datetime import date, datetime, timedelta
 from decimal import Decimal, InvalidOperation
 from typing import Any
 
@@ -28,6 +31,7 @@ from pydantic import BaseModel, Field
 MAX_VOUCHERS = 300_000
 MAX_NAME = 256
 AGREE = Decimal("0.8")  # the share of vouchers that must agree before something counts as the firm's way
+REMEMBER_DAYS = 366  # bills read before count while booked within this many days of the newest bill read
 
 # what a ledger is for, as far as booking a bill goes; a ledger in none of these is an expense, asset, bank …
 USES = ("sales", "purchase", "debtor", "creditor", "cgst", "sgst", "utgst", "igst", "cess", "tds", "round_off", "asset")
@@ -53,6 +57,26 @@ class LedgerBook(BaseModel):
     voucher_types: dict[str, str] = Field(default_factory=dict)  # voucher type -> the type it is under
 
 
+class Habit(BaseModel):
+    """How one bill was booked in Tally. Kept with the bill, so that the firm's ways are counted from every bill read
+    so far and not only from the latest file. Names of ledgers and godowns only; no amounts, narrations or items."""
+
+    type: str  # the voucher type
+    party_ledger: bool = False  # the party is a debtor or creditor ledger
+    nature: str | None = (
+        None  # local | interstate | exempt | export: what the bill's sales or purchase ledger is used for
+    )
+    trade: list[str] = Field(default_factory=list)  # its sales or purchase ledgers
+    rate: str | None = None  # the bill's GST rate, when it has one trade ledger
+    items: bool = False  # entered with stock items
+    godowns: list[str] = Field(default_factory=list)
+    expense: str | None = None  # a purchase not to a purchase ledger: the one ledger it went to ("" when several)
+    journal: str | None = None  # a supplier's bill entered by journal: the ledger debited
+    tds: list[list[str]] = Field(default_factory=list)  # [expense ledger, nature of payment]
+    tds_on_bill: bool | None = None  # for parties with TDS on in Tally: whether it was deducted on the bill
+    bill_wise: bool | None = None  # the party's amount was set against a bill (bill by bill), or not
+
+
 class BookedBill(BaseModel):
     """One bill already entered in Tally, to recognise it when it comes in again."""
 
@@ -63,6 +87,7 @@ class BookedBill(BaseModel):
     date: str  # YYYY-MM-DD: the supplier's invoice date when Tally has it, else the voucher date
     booked_on: str  # YYYY-MM-DD: the voucher date
     amount: str  # the bill's total, before any TDS
+    habit: Habit | None = None  # how it was booked (bills kept by versions before 0.6 have none)
 
 
 @dataclass(slots=True)
@@ -79,6 +104,7 @@ class VoucherFact:
     has_items: bool
     godowns: tuple[str, ...]
     new_refs: tuple[str, ...]  # bill names newly raised on the party
+    billed: frozenset[str]  # ledgers (casefolded) whose amount was set against bills
     tds: tuple[tuple[str, str], ...]  # (expense ledger, nature of payment)
 
 
@@ -87,6 +113,7 @@ class Learned(BaseModel):
 
     vouchers: int = 0  # all vouchers in the file
     learned_from: int = 0  # posted sales, purchases, notes and suppliers' bills entered by journal
+    earlier: int = 0  # of those, bills read from other files before
     skipped: int = 0  # cancelled, optional or memorandum
     date_from: str | None = None
     date_to: str | None = None
@@ -106,6 +133,8 @@ class Learned(BaseModel):
     tds_not_on_bill: int = 0  # bills of parties with TDS on in Tally, entered without it
     tds_natures: dict[str, str] = Field(default_factory=dict)  # expense ledger -> nature of payment
     party_gstins: dict[str, str] = Field(default_factory=dict)  # GSTIN -> party ledger
+    bill_wise: int = 0  # sales and purchase bills set against a bill of the party …
+    not_bill_wise: int = 0  # … and those entered on account
     bills: list[BookedBill] = Field(default_factory=list)
 
 
@@ -172,6 +201,7 @@ def condense(m: Mapping[str, Any]) -> VoucherFact | None:
     entries: list[tuple[str, Decimal]] = []
     godowns: dict[str, None] = {}
     refs: dict[str, None] = {}
+    billed: set[str] = set()
     tds: dict[tuple[str, str], None] = {}
     has_items = False
     party = _text(m.get("partyledgername"))
@@ -195,9 +225,11 @@ def condense(m: Mapping[str, Any]) -> VoucherFact | None:
     for e in _list(m.get("ledgerentries")) or _list(m.get("allledgerentries")):
         take(e)
         for b in _list(e.get("billallocations")):
-            name = _text(b.get("name"))
-            if name and _text(b.get("billtype")) == "New Ref":
+            name, how = _text(b.get("name")), _text(b.get("billtype"))
+            if name and how == "New Ref":
                 refs[name] = None
+            if how and (ledger := _text(e.get("ledgername"))):
+                billed.add(ledger.casefold())
         for t in _list(e.get("taxobjectallocations")):
             expense, nature = _text(t.get("expenses")), _text(t.get("category"))
             if _text(t.get("taxtype")) == "TDS" and expense and nature:
@@ -224,6 +256,7 @@ def condense(m: Mapping[str, Any]) -> VoucherFact | None:
         has_items=has_items,
         godowns=tuple(godowns),
         new_refs=tuple(refs),
+        billed=frozenset(billed),
         tds=tuple(tds),
     )
 
@@ -282,82 +315,180 @@ def learn(facts: Iterable[VoucherFact], book: LedgerBook, *, tds_parties: Iterab
     use = {n.casefold(): u for u, names in book.uses.items() for n in names}
     known = {n.casefold(): n for n in book.ledgers}
     with_tds = {n.casefold() for n in tds_parties}
-    out = Learned()
-    t = _Tally()
+    bills: list[BookedBill] = []
     for v in facts:
         cat = category_of(v.type_name, book)
         if cat is None:
             continue
-        if cat == "journal":
-            _journal(v, use, known, t, out)
-            continue
-        party_key = (v.party or "").casefold()
-        mine = [(n, a) for n, a in v.entries if n.casefold() == party_key]
-        rest = [(n, a) for n, a in v.entries if n.casefold() != party_key]
-        if not v.party or not mine or not rest:
+        b = _journal(v, use, known) if cat == "journal" else _bill(v, cat, use, known, with_tds)
+        if b is not None:
+            bills.append(b)
+    out = summarize(bills)
+    out.bills = bills
+    return out
+
+
+def still_counted(
+    earlier: Iterable[BookedBill], kinds: set[str], period: tuple[str | None, str | None] | None
+) -> list[BookedBill]:
+    """The earlier bills that newer ones of ``kinds`` over ``period`` do not replace. For the period it covers a file is
+    the record (as when its bills are stored), so a bill changed or deleted in Tally since counts as it is now."""
+    lo, hi = period or (None, None)
+    if not (kinds and lo and hi):
+        return list(earlier)
+    return [b for b in earlier if not (b.category in kinds and lo <= b.booked_on <= hi)]
+
+
+def recent(bills: Iterable[BookedBill], newest: str) -> list[BookedBill]:
+    """The bills with a ``Habit`` booked within ``REMEMBER_DAYS`` before ``newest`` (YYYY-MM-DD): a firm that changes
+    its ways is followed within a year, and older bills stop counting (they are still kept, to notice duplicates)."""
+    try:
+        since = (date.fromisoformat(newest) - timedelta(days=REMEMBER_DAYS)).isoformat()
+    except ValueError:
+        since = ""
+    return [b for b in bills if b.habit is not None and b.booked_on >= since]
+
+
+def with_earlier(learned: Learned, earlier: Iterable[BookedBill], period: tuple[str, str] | None = None) -> Learned:
+    """What ``learned`` (one file's bills, or none) teaches together with the company's bills read from other files
+    before. Earlier bills the file replaces (``still_counted``) and those over a year older than the newest bill read
+    (``recent``) are left out."""
+    kept = still_counted(earlier, {b.category for b in learned.bills}, period)
+    newest = max((b.booked_on for b in (*kept, *learned.bills)), default="")
+    before = recent(kept, newest)
+    if not before:
+        return learned
+    out = summarize([*before, *learned.bills])
+    out.earlier = len(before)
+    for k in ("vouchers", "skipped", "date_from", "date_to", "by_type", "bills"):
+        setattr(out, k, getattr(learned, k))
+    return out
+
+
+def _bill(
+    v: VoucherFact, cat: str, use: Mapping[str, str], known: Mapping[str, str], with_tds: set[str]
+) -> BookedBill | None:
+    """A sales, purchase or note voucher: the bill, and how it was booked."""
+    party_key = (v.party or "").casefold()
+    mine = [(n, a) for n, a in v.entries if n.casefold() == party_key]
+    rest = [(n, a) for n, a in v.entries if n.casefold() != party_key]
+    if not v.party or not mine or not rest:
+        return None
+    party = known.get(party_key, v.party)
+    is_party = use.get(party_key) in _PARTIES
+    h = Habit(type=v.type_name, party_ledger=is_party)
+    h.tds = [[known.get(expense.casefold(), expense), nature] for expense, nature in v.tds]
+    if is_party and cat in ("sales", "purchase"):
+        h.bill_wise = party_key in v.billed
+
+    taxes = {use[n.casefold()] for n, a in rest if a and use.get(n.casefold()) in _TAXES}
+    tax = abs(sum((a for n, a in rest if use.get(n.casefold()) in _TAXES - {"cess"}), Decimal(0)))
+    tds_total = abs(sum((a for n, a in rest if use.get(n.casefold()) == "tds"), Decimal(0)))
+    base = [(n, a) for n, a in rest if use.get(n.casefold()) not in (*_TAXES, "tds", "round_off")]
+    total = abs(sum((a for _, a in mine), Decimal(0))) + tds_total
+    outward = cat in ("sales", "credit_note")
+    number = v.number if outward else (v.reference or next(iter(v.new_refs), None))
+    bill = BookedBill(
+        category=cat,
+        party=party,
+        gstin=v.party_gstin,
+        number=number,
+        date=(None if outward else v.reference_date) or v.date,
+        booked_on=v.date,
+        amount=f"{total:.2f}",
+        habit=h,
+    )
+    if cat not in ("sales", "purchase") or not base:
+        return bill
+    trade = [n for n, _ in base if use.get(n.casefold()) == cat]
+    if trade:
+        if v.foreign and outward:
+            h.nature = "export"
+        elif "igst" in taxes:
+            h.nature = "interstate"
+        elif taxes:
+            h.nature = "local"
+        else:
+            h.nature = "exempt"
+        base_total = abs(sum((a for _, a in base), Decimal(0)))
+        rate = _snap(tax * 100 / base_total) if tax and base_total else None
+        h.trade = list(dict.fromkeys(known.get(n.casefold(), n) for n in trade))
+        if rate is not None and len(set(trade)) == 1:
+            h.rate = _fmt(rate)
+        h.items = v.has_items
+        h.godowns = list(v.godowns)
+    elif cat == "purchase" and is_party:
+        others = {known.get(n.casefold(), n) for n, _ in base}
+        one = len(others) == 1 and use.get(base[0][0].casefold()) != "asset"  # an asset bought once is no habit
+        h.expense = others.pop() if one else ""
+        if party_key in with_tds:
+            h.tds_on_bill = bool(tds_total)
+    return bill
+
+
+def _journal(v: VoucherFact, use: Mapping[str, str], known: Mapping[str, str]) -> BookedBill | None:
+    """A supplier's bill entered by journal: one party credited with a new bill, one expense debited."""
+    credited = [(n, a) for n, a in v.entries if a > 0 and use.get(n.casefold()) in _PARTIES]
+    if len(credited) != 1 or not v.new_refs:
+        return None
+    name, amount = credited[0]
+    skip = (*_TAXES, *_PARTIES, "tds", "round_off", "asset")
+    debited = {known.get(n.casefold(), n) for n, a in v.entries if a < 0 and use.get(n.casefold()) not in skip}
+    if len(debited) != 1:
+        return None
+    tds = sum((a for n, a in v.entries if a > 0 and use.get(n.casefold()) == "tds"), Decimal(0))
+    return BookedBill(
+        category="purchase",
+        party=known.get(name.casefold(), name),
+        gstin=v.party_gstin,
+        number=v.reference or v.new_refs[0],
+        date=v.reference_date or v.date,
+        booked_on=v.date,
+        amount=f"{amount + tds:.2f}",
+        habit=Habit(type=v.type_name, party_ledger=True, journal=debited.pop()),
+    )
+
+
+def summarize(bills: Iterable[BookedBill]) -> Learned:
+    """The firm's ways, counted from how each bill was booked (bills without a ``Habit`` are passed over). Only the
+    counts are filled: ``bills`` stays empty."""
+    out = Learned()
+    t = _Tally()
+    bill_wise: Counter[str] = Counter()
+    for b in bills:
+        h = b.habit
+        if h is None:
             continue
         out.learned_from += 1
-        t.types[cat][v.type_name] += 1
-        party = known.get(party_key, v.party)
-        is_party = use.get(party_key) in _PARTIES
-        if v.party_gstin and is_party:
-            t.gstins[v.party_gstin].add(party)
-        for expense, nature in v.tds:
-            t.natures[known.get(expense.casefold(), expense)][nature] += 1
-
-        taxes = {use[n.casefold()] for n, a in rest if a and use.get(n.casefold()) in _TAXES}
-        tax = abs(sum((a for n, a in rest if use.get(n.casefold()) in _TAXES - {"cess"}), Decimal(0)))
-        tds_total = abs(sum((a for n, a in rest if use.get(n.casefold()) == "tds"), Decimal(0)))
-        base = [(n, a) for n, a in rest if use.get(n.casefold()) not in (*_TAXES, "tds", "round_off")]
-        total = abs(sum((a for _, a in mine), Decimal(0))) + tds_total
-        outward = cat in ("sales", "credit_note")
-        number = v.number if outward else (v.reference or next(iter(v.new_refs), None))
-        out.bills.append(
-            BookedBill(
-                category=cat,
-                party=party,
-                gstin=v.party_gstin,
-                number=number,
-                date=(None if outward else v.reference_date) or v.date,
-                booked_on=v.date,
-                amount=f"{total:.2f}",
-            )
-        )
-        if cat not in ("sales", "purchase") or not base:
+        if h.journal is not None:
+            t.by_journal[b.party][h.journal] += 1
             continue
-        trade = [n for n, _ in base if use.get(n.casefold()) == cat]
-        if trade:
-            if v.foreign and outward:
-                nature_key = "export"
-            elif "igst" in taxes:
-                nature_key = "interstate"
-            elif taxes:
-                nature_key = "local"
-            else:
-                nature_key = "exempt"
-            base_total = abs(sum((a for _, a in base), Decimal(0)))
-            rate = _snap(tax * 100 / base_total) if tax and base_total else None
-            for n in dict.fromkeys(trade):
-                name = known.get(n.casefold(), n)
-                t.nature[f"{cat}:{nature_key}"][name] += 1
-                if rate is not None and len(set(trade)) == 1:
-                    t.by_rate[f"{cat}:{nature_key}:{_fmt(rate)}"][name] += 1
-            if v.has_items:
+        t.types[b.category][h.type] += 1
+        if b.gstin and h.party_ledger:
+            t.gstins[b.gstin].add(b.party)
+        for expense, nature in h.tds:
+            t.natures[expense][nature] += 1
+        if h.bill_wise is not None:
+            bill_wise["yes" if h.bill_wise else "no"] += 1
+        if h.trade and h.nature:
+            for name in h.trade:
+                t.nature[f"{b.category}:{h.nature}"][name] += 1
+                if h.rate is not None:
+                    t.by_rate[f"{b.category}:{h.nature}:{h.rate}"][name] += 1
+            if h.items:
                 out.with_items += 1
             else:
                 out.without_items += 1
-            t.godowns.update(set(v.godowns))
-            if cat == "purchase" and is_party:
-                t.godown_of[party].update(set(v.godowns))
-        if cat == "purchase" and is_party:
-            others = {known.get(n.casefold(), n) for n, _ in base}
-            one = len(others) == 1 and use.get(base[0][0].casefold()) != "asset"  # an asset bought once is no habit
-            t.supplier[party][_STOCK if trade else (others.pop() if one else "")] += 1
-            if not trade and party_key in with_tds:
-                if tds_total:
-                    out.tds_on_bill += 1
-                else:
-                    out.tds_not_on_bill += 1
+            t.godowns.update(set(h.godowns))
+            if b.category == "purchase" and h.party_ledger:
+                t.godown_of[b.party].update(set(h.godowns))
+                t.supplier[b.party][_STOCK] += 1
+        elif h.expense is not None:
+            t.supplier[b.party][h.expense] += 1
+        if h.tds_on_bill is True:
+            out.tds_on_bill += 1
+        elif h.tds_on_bill is False:
+            out.tds_not_on_bill += 1
 
     for party, votes in t.by_journal.items():  # only for suppliers whose bills are never entered as purchases
         if party not in t.supplier:
@@ -375,31 +506,5 @@ def learn(facts: Iterable[VoucherFact], book: LedgerBook, *, tds_parties: Iterab
     out.supplier_godowns = {p: top for p, c in sorted(t.godown_of.items()) if (top := dominant(c))}
     out.party_gstins = {g: next(iter(names)) for g, names in sorted(t.gstins.items()) if len(names) == 1}
     out.tds_natures = {e: top for e, c in sorted(t.natures.items()) if (top := dominant(c))}
+    out.bill_wise, out.not_bill_wise = bill_wise["yes"], bill_wise["no"]
     return out
-
-
-def _journal(v: VoucherFact, use: Mapping[str, str], known: Mapping[str, str], t: _Tally, out: Learned) -> None:
-    """A supplier's bill entered by journal: one party credited with a new bill, one expense debited."""
-    credited = [(n, a) for n, a in v.entries if a > 0 and use.get(n.casefold()) in _PARTIES]
-    if len(credited) != 1 or not v.new_refs:
-        return
-    name, amount = credited[0]
-    skip = (*_TAXES, *_PARTIES, "tds", "round_off", "asset")
-    debited = {known.get(n.casefold(), n) for n, a in v.entries if a < 0 and use.get(n.casefold()) not in skip}
-    if len(debited) != 1:
-        return
-    party = known.get(name.casefold(), name)
-    tds = sum((a for n, a in v.entries if a > 0 and use.get(n.casefold()) == "tds"), Decimal(0))
-    t.by_journal[party][debited.pop()] += 1
-    out.learned_from += 1
-    out.bills.append(
-        BookedBill(
-            category="purchase",
-            party=party,
-            gstin=v.party_gstin,
-            number=v.reference or v.new_refs[0],
-            date=v.reference_date or v.date,
-            booked_on=v.date,
-            amount=f"{amount + tds:.2f}",
-        )
-    )

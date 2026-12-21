@@ -254,6 +254,8 @@ export interface TallyTransactions {
   with_items: number;
   without_items: number;
   tds_on_bill: number;
+  /** Bills read from files before, counted with these (absent from versions before 0.6). */
+  bills_before?: number;
 }
 
 /** One possible answer to a question the Tally files leave open; `apply` goes into the ledger settings. */

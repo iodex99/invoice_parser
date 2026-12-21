@@ -91,6 +91,9 @@ class Company(Base):
     tally_masters: Mapped[dict[str, Any] | None] = mapped_column(JSON)
     # masters created in the client's Tally after its file was read, added here by name (see ``company_masters``)
     added_masters: Mapped[list[Any] | None] = mapped_column(JSON)
+    # booking settings a person chose on purpose (export "remember", a supplier's ledger in review), with the day:
+    # reading Tally files again does not change them, it points out where the files differ (see ``tally_files``)
+    decided: Mapped[dict[str, Any] | None] = mapped_column(JSON(none_as_null=True))
     archived: Mapped[bool] = mapped_column(Boolean, default=False)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
     version: Mapped[int] = mapped_column(Integer, default=1)
@@ -136,6 +139,9 @@ class TallyBill(Base):
     date: Mapped[str] = mapped_column(String(10))  # the bill's own date
     booked_on: Mapped[str] = mapped_column(String(10))  # the voucher's date
     amount: Mapped[str] = mapped_column(String(40))
+    # how it was booked (voucher type, ledgers, stock, godowns, TDS, bill-wise): the company's ways are counted from
+    # every bill read so far. None for bills read by versions before 0.6
+    habit: Mapped[dict[str, Any] | None] = mapped_column(JSON(none_as_null=True))
     __table_args__ = (
         Index("ix_tally_bills_number", "company_id", "number_key"),
         Index("ix_tally_bills_date", "company_id", "date"),

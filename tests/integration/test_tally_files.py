@@ -20,6 +20,7 @@ from openpyxl import load_workbook
 
 pytest.importorskip("local_api")
 
+from invoice_engine.gstin import checksum_char
 from local_api.app import create_app
 from local_api.booking import _similar_parties
 from local_api.config import Settings
@@ -265,6 +266,13 @@ def test_choices_made_while_reviewing_are_remembered(api: Api, bill: tuple[Any, 
     bad = api.send("PATCH", url, {"version": view["version"], "stock_items": {"not on the invoice": "X"}}, 422)
     assert bad["detail"]["code"] == "invalid_name"
 
+    # the supplier's ledger chosen in review stands when the client's Tally files are read again
+    party = f"{spec.seller.name} - Pune"
+    api.send("PATCH", url, {"version": api.get(f"/documents/{d['id']}")["version"], "ledger": "Office Supplies"})
+    seen = api.read(tally([booked(party, None, "Repairs", "R-1", "20261101", "10.00", "r1")]), company_id=c["id"])
+    assert "purchase_ledger_by_party" not in seen["ledger_mapping"]
+    assert any(n.startswith(f"Kept as chosen: {party}: bills to “Office Supplies”.") for n in seen["notes"])
+
 
 def test_an_export_comes_with_the_masters_tally_lacks(api: Api, bill: tuple[Any, Path]) -> None:
     spec, pdf = bill
@@ -415,6 +423,12 @@ def test_an_export_asks_how_the_clients_tally_takes_the_bills(api: Api, bill: tu
     # only what changed is recorded: amounts only was already the company's way
     assert [e["details"] for e in entries] == [{"settings": ["voucher_type_names"], "from_export": exp["id"]}]
 
+    # reading the client's Tally again does not undo what was chosen on purpose: it says where the files differ
+    bought = booked("Someone", None, "Office Supplies", "T-1", "20261101", "100.00", "t1")
+    again = api.read(tally([bought]), company_id=c["id"])
+    assert "purchase" not in again["ledger_mapping"].get("voucher_type_names", {})
+    assert any(n.startswith("Kept as chosen: Purchases as “Purchase GST” vouchers.") for n in again["notes"])
+
 
 def test_review_asks_for_the_line_rates_the_export_needs(api: Api, synth: ModuleType, tmp_path: Path) -> None:
     """A bill that mixes GST rates without printing them per line, and with no HSN summary, cannot be exported as it
@@ -459,3 +473,42 @@ def test_review_asks_for_the_line_rates_the_export_needs(api: Api, synth: Module
     assert detail["code"] == "nothing_to_export" and detail["held_back"] == 1
     assert "can go into Tally yet" in detail["message"] and "Enter the GST rate" in detail["message"]
     assert api.get(f"/documents/{d2['id']}")["status"] == "approved"  # still waiting, not lost
+
+
+def test_the_company_remembers_every_file_read(api: Api) -> None:
+    """How bills were booked is counted from every file read, not only the latest: one odd bill does not undo a year."""
+    ours = "27AABCS1234F1Z"
+    ours += checksum_char(ours)
+    book = masters(ours, led("Our Supplier", "Sundry Creditors"))
+
+    def bill_wise(v: dict[str, Any]) -> dict[str, Any]:
+        v["ledgerentries"][0]["billallocations"] = [{"name": v["reference"], "billtype": "New Ref"}]
+        return v
+
+    year = [
+        bill_wise(booked("Our Supplier", None, "Office Supplies", f"Y-{m}", f"2026{m:02d}05", "118.00", f"y{m}"))
+        for m in range(4, 10)
+    ]
+    sug = api.read(tally(year), book)
+    assert sug["ledger_mapping"]["purchase_ledger_by_party"] == {"Our Supplier": "Office Supplies"}
+    assert sug["ledger_mapping"]["bill_by_bill"] is True  # the bills were raised bill by bill
+    body = {"name": "Remembering Traders", "gstins": sug["gstins"], "ledger_mapping": sug["ledger_mapping"]}
+    c = api.send("POST", "/companies", {**body, "tally_import_id": sug["import_id"]}, 201)
+
+    # a month later, one bill booked another way and on account: the year read before still counts
+    odd = booked("Our Supplier", None, "Repairs", "L-1", "20261105", "50.00", "l1")
+    later = api.read(tally([odd]), company_id=c["id"])
+    m = later["ledger_mapping"]
+    assert m["purchase_ledger_by_party"] == {"Our Supplier": "Office Supplies"} and m["bill_by_bill"] is True
+    assert later["counts"]["bills_before"] == 6
+    assert (later["transactions"]["bills"], later["transactions"]["bills_before"]) == (1, 6)
+    c = api.send("PATCH", f"/companies/{c['id']}", {"version": c["version"], "tally_import_id": later["import_id"]})
+    with api.state.sessionmaker() as db:
+        rows = db.query(TallyBill).filter(TallyBill.company_id == c["id"]).all()
+        assert len(rows) == 7 and all(r.habit for r in rows)
+        assert sorted(r.habit["bill_wise"] for r in rows) == [False, *[True] * 6]
+
+    # the masters read again on their own still know how the bills were booked
+    again = api.read(book, company_id=c["id"])
+    assert again["ledger_mapping"]["purchase_ledger_by_party"] == {"Our Supplier": "Office Supplies"}
+    assert again["ledger_mapping"]["bill_by_bill"] is True

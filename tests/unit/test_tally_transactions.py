@@ -29,7 +29,7 @@ from tally_templates.masters import (
     suggest_later,
 )
 from tally_templates.masters_book import plan_masters, verify_masters_workbook, write_masters_workbook, year_start
-from tally_templates.transactions import Learned, amount_of
+from tally_templates.transactions import BookedBill, Learned, amount_of, summarize, with_earlier
 from tally_templates.vouchers import PURCHASE_LEDGER, BuildResult, LedgerMapping, build_voucher
 
 
@@ -428,3 +428,88 @@ def test_nothing_missing_needs_no_workbook() -> None:
 )
 def test_the_financial_year_starts_in_april(day: date, start: date) -> None:
     assert year_start(day) == start
+
+
+# ------------------------------------------------------------------------------------------ remembering
+def plain(no: str, **kw: Any) -> dict[str, Any]:
+    """A goods bill entered as amounts only, without stock items."""
+    return voucher("GST Purchase", "Goods Supplier", [("Purchase B", "-1000.00"), *GST], reference=no, **kw)
+
+
+def read_with(earlier: list[BookedBill], *files: list[dict[str, Any]]) -> tuple[Suggestion, Learned]:
+    data = read_tally(*(io.BytesIO(export(f)) for f in files))
+    learned = learn_from(data, ledger_book(data.masters), earlier=earlier)
+    return suggest(data.masters, learned), learned
+
+
+def test_a_later_file_adds_to_what_was_read_before() -> None:
+    _, year = read(masters(), [goods(f"G-{m}", date=f"2026{m:02d}10") for m in range(4, 13)])
+    later = [plain("P-1", date="20270105"), plain("P-2", date="20270106")]
+    alone, _ = read(masters(), later)
+    assert alone.ledger_mapping["use_inventory"] is False  # two bills on their own would undo the year
+    s, learned = read_with(year.bills, masters(), later)
+    assert s.ledger_mapping["use_inventory"] is True  # 9 of the 11 bills read so far have stock items
+    assert s.ledger_mapping["godown"] == "Shop"
+    assert learned.earlier == 9 and [b.number for b in learned.bills] == ["P-1", "P-2"]  # only the new are stored
+    assert s.counts["bills_before"] == 9
+
+
+def test_a_period_read_again_is_counted_as_tally_has_it_now() -> None:
+    _, first = read(masters(), [goods(f"G-{i}") for i in range(5)])
+    # the same days read again: the bills were changed in Tally to amounts only
+    s, learned = read_with(first.bills, masters(), [plain(f"P-{i}") for i in range(5)])
+    assert learned.earlier == 0 and s.ledger_mapping["use_inventory"] is False
+
+
+def test_bills_over_a_year_old_stop_counting() -> None:
+    _, old = read(masters(), [goods(f"G-{i}", date="20250410") for i in range(9)])
+    s, learned = read_with(old.bills, masters(), [plain("P-1", date="20260510"), plain("P-2", date="20260511")])
+    assert learned.earlier == 0 and s.ledger_mapping["use_inventory"] is False
+
+
+def test_what_was_read_before_counts_when_the_masters_are_read_again() -> None:
+    _, year = read(masters(), [goods(f"G-{i}") for i in range(4)])
+    data = read_tally(export(masters()))
+    recalled = with_earlier(Learned(), year.bills)
+    assert recalled.earlier == 4
+    s = suggest(data.masters, recalled)
+    assert s.ledger_mapping["use_inventory"] is True and s.ledger_mapping["godown"] == "Shop"
+    assert "stock" not in {q.id for q in s.questions}
+
+
+def test_how_a_bill_was_booked_survives_being_stored() -> None:
+    bills = [
+        goods("G-1"),
+        freight("F-1", refs=["F-1"]),
+        sale("S-1"),
+        voucher("Journal", "Adviser", [("Professional Fees", "-20000.00")], refs=["ADV/7"]),
+    ]
+    _, learned = read(masters(), bills)
+    stored = [
+        BookedBill.model_validate(json.loads(json.dumps(b.model_dump(mode="json", exclude_defaults=True))))
+        for b in learned.bills
+    ]
+    again = summarize(stored)
+    file_only = {"bills", "vouchers", "skipped", "by_type", "date_from", "date_to"}
+    assert again.model_dump(exclude=file_only) == learned.model_dump(exclude=file_only)
+    assert all(b.habit is not None for b in stored)
+    # a bill kept by an older version, without a habit, is not counted
+    assert summarize([BookedBill(**{**b.model_dump(), "habit": None}) for b in learned.bills]).learned_from == 0
+
+
+def test_bill_by_bill_is_learned_from_the_bills() -> None:
+    s, learned = read(masters(), [freight(f"F-{i}", refs=[f"F-{i}"]) for i in range(4)])
+    assert (learned.bill_wise, learned.not_bill_wise) == (4, 0) and s.ledger_mapping["bill_by_bill"] is True
+    s, learned = read(masters(), [freight(f"F-{i}") for i in range(4)])
+    assert (learned.bill_wise, learned.not_bill_wise) == (0, 4) and s.ledger_mapping["bill_by_bill"] is False
+    # half and half: the vouchers do not settle it, and the setting is left as it is
+    s, _ = read(masters(), [freight("F-1", refs=["F-1"]), freight("F-2")])
+    assert "bill_by_bill" not in s.ledger_mapping
+
+
+def test_bill_by_bill_from_transactions_read_on_a_later_day() -> None:
+    first = read_tally(export(masters()))
+    book = ledger_book(first.masters)
+    later = read_tally(export([freight(f"F-{i}") for i in range(3)]))
+    s = suggest_later(book, learn_from(later, book), first.masters.godowns, tds_set=False)
+    assert s.ledger_mapping["bill_by_bill"] is False

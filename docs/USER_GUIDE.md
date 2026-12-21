@@ -102,8 +102,8 @@ The **Dashboard** shows a getting-started checklist. Work through it top to bott
      every export can say which names Tally does not have yet.
    * **Transactions** say how the client books: which sales and purchase ledgers are really used, which ledger each
      supplier's bills go to (a transporter's to *Freight Inward*, a landlord's to *Rent*), with or without stock
-     items, the godown, the voucher types, and whether TDS is deducted on the bill. They also say which bills are in
-     Tally already.
+     items, the godown, the voucher types, bill by bill or on account, and whether TDS is deducted on the bill. They
+     also say which bills are in Tally already.
 
    *How this company books* sums it up in a few lines. If a line is wrong, change it on the next step. A habit is
    taken only when at least four of every five vouchers agree. Anything less is asked, once, with the usual
@@ -123,7 +123,11 @@ The **Dashboard** shows a getting-started checklist. Work through it top to bott
    * a bill marked reverse charge is exported with *Applicable for Reverse Charge* set.
 
    **Read newer files…** on the same step brings the app up to date: every few months, or after many changes in
-   Tally. Transactions of the same period replace those read before. Your own answers are kept.
+   Tally. The app remembers every file read: a newer file adds to what was learned before, so a month of odd bills
+   does not undo a year (bills over a year old stop counting, so a change in how the firm works is followed).
+   Transactions of the same period replace those read before. Your own answers are kept, and so are choices made on
+   purpose (export answers kept as the usual way, a supplier's ledger chosen in review): where the files show
+   otherwise, the app says so under *Notes* and leaves the choice to you.
 
    **A ledger created in Tally later.** For a new ledger or two (a new supplier, a new expense head) there is no need
    to export again. Open the company (pencil) → *Tally files* → *Find a ledger, or add one created in Tally since*: type the name exactly as in Tally, choose what it is (supplier, customer, purchase, expense …) and,

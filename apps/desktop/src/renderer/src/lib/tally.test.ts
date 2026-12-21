@@ -110,10 +110,12 @@ describe('how the company books', () => {
       Purchases: 'Purchase @18% (one for each rate)',
       Expenses: '1 supplier has their own ledger',
       Goods: 'Entered with stock items, in Shop',
+      Bills: 'Bill by bill, each under its own number',
       TDS: 'Deducted when paying, not on the bill',
       Parties: '1 party recognised by GSTIN',
     });
     expect(lines.find((l) => l.key === 'expenses')?.pairs).toEqual([['Swift Logistics', 'Freight Inward']]);
+    expect(habits({ bill_by_bill: false }).find((l) => l.key === 'bills')?.text).toBe('On account, not bill by bill');
   });
 
   it('counts what was read', () => {
@@ -132,5 +134,9 @@ describe('how the company books', () => {
         tds_on_bill: 4,
       }),
     ).toBe('66 vouchers, 01-03-2027 to 31-03-2027');
+    const later = { read_at: '', vouchers: 1, bills: 1, date_from: null, date_to: null, suppliers: 0 };
+    expect(transactionsLine({ ...later, with_items: 0, without_items: 1, tds_on_bill: 0, bills_before: 6 })).toBe(
+      '1 voucher · with 6 bills read before',
+    );
   });
 });

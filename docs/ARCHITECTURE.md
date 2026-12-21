@@ -90,8 +90,17 @@ pdfium (page pictures and file checks) is not thread safe. Every use in a proces
 `tally_templates.masters` reads the masters and `tally_templates.transactions` the vouchers, both streamed, in memory.
 `suggest` turns them into a `LedgerMapping` plus questions:
 
-* a habit (a ledger, voucher type, godown, stock items or not, TDS on the bill) is taken when at least 80% of the
-  vouchers that show it agree; otherwise it becomes a question with the most used option as its default;
+* a habit (a ledger, voucher type, godown, stock items or not, bill by bill or on account, TDS on the bill) is taken
+  when at least 80% of the vouchers that show it agree; otherwise it becomes a question with the most used option as
+  its default;
+* the habits are counted from every bill read so far, not only the latest file: each bill in `tally_bills` keeps how it
+  was booked (`habit`: voucher type, ledgers, rate, stock items, godowns, TDS, bill-wise; names only, no amounts).
+  A file read again replaces the bills of its period (kinds and dates), and bills over a year older than the newest
+  stop counting, so a firm that changes its ways is followed. Masters read again on their own count the stored bills
+  too (`transactions.with_earlier`, `tally_files.stored_bills`);
+* what a person chose on purpose (an export's answers kept as the company's usual way, a supplier's ledger or a party
+  chosen in review) is noted in `companies.decided`. Reading files again does not change those settings; the reading
+  says where the files differ (`tally_files.keep_decisions`), and the export still asks every time;
 * the ledger of a purchase line is chosen in this order: the reviewer's choice for this bill, the supplier's rule, the
   SAC, the purchase ledger;
 * a bill is the same as one in Tally by party and number, or, where Tally has no number, by party, date and total. It is

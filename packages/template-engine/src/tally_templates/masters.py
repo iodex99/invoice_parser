@@ -34,12 +34,14 @@ from pydantic import BaseModel, Field
 
 from .transactions import (
     MAX_VOUCHERS,
+    BookedBill,
     Learned,
     LedgerBook,
     VoucherFact,
     condense,
     dominant,
     learn,
+    with_earlier,
 )
 from .vouchers import LedgerMapping, TallyItem, fmt_rate, name_key
 
@@ -1203,9 +1205,13 @@ def suggest(m: TallyMasters, learned: Learned | None = None) -> Suggestion:
 
     _suggest_stock(m, seen, mp)
 
-    # bills are raised by reference only where the parties are kept bill by bill
+    # bills are raised by reference only where the parties are kept bill by bill: as the bills in Tally were
+    # entered, else as the party ledgers are set
+    way = dominant({"yes": seen.bill_wise, "no": seen.not_bill_wise})
     parties_kept = [led.bill_wise for led in m.ledgers if led.under in (DEBTORS, CREDITORS)]
-    if False in parties_kept and True not in parties_kept:
+    if way:
+        mp.mapping["bill_by_bill"] = way == "yes"
+    elif False in parties_kept and True not in parties_kept:
         mp.mapping["bill_by_bill"] = False
 
     # batch-wise stock items: the template carries no batch the invoice could give, so say which they are
@@ -1252,6 +1258,7 @@ def suggest(m: TallyMasters, learned: Learned | None = None) -> Suggestion:
             "vouchers": learned.vouchers,
             "bills": len(learned.bills),
             "suppliers_learned": len(learned.supplier_ledgers),
+            "bills_before": learned.earlier,  # bills from files read before, counted with these
         }
     return s
 
@@ -1328,6 +1335,7 @@ _FROM_VOUCHERS = {
     "use_inventory",
     "godown",
     "godown_by_party",
+    "bill_by_bill",
     *(f"{side}_ledger{suffix}" for side in ("sales", "purchase") for suffix in _NATURES.values()),
 }
 
@@ -1353,19 +1361,24 @@ def suggest_later(book: LedgerBook, learned: Learned, godowns: list[str], *, tds
         s.ledger_mapping["deduct_tds"] = False
     s.questions = [q for q in s.questions if q.default is not None and (q.id != "godown" or learned.godowns)]
     s.notes = []
-    s.counts = {k: v for k, v in s.counts.items() if k in ("files", "vouchers", "bills", "suppliers_learned")}
+    s.counts = {
+        k: v for k, v in s.counts.items() if k in ("files", "vouchers", "bills", "suppliers_learned", "bills_before")
+    }
     return s
 
 
-def learn_from(data: TallyData, book: LedgerBook, tds_parties: Iterable[str] = ()) -> Learned:
-    """What the vouchers read teach, with the file's totals for the person to check."""
+def learn_from(
+    data: TallyData, book: LedgerBook, tds_parties: Iterable[str] = (), earlier: Iterable[BookedBill] = ()
+) -> Learned:
+    """What the vouchers read teach, with the file's totals for the person to check. ``earlier``: the company's bills
+    read from other files before; they count too (see ``with_earlier``)."""
     out = learn(data.vouchers, book, tds_parties=tds_parties)
     out.vouchers = data.voucher_count
     out.skipped = data.voucher_count - len(data.vouchers)
     out.by_type = dict(sorted(data.voucher_kinds.items(), key=lambda kv: (-kv[1], kv[0])))
     if data.period:
         out.date_from, out.date_to = data.period
-    return out
+    return with_earlier(out, earlier, data.period)
 
 
 # ------------------------------------------------------------------------------------------ checking an export

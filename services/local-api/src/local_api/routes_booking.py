@@ -21,6 +21,7 @@ from .deps import CanReview, CanView, DbDep, api_error
 from .processing import effective_classification, load_invoice
 from .routes_auth import Strict
 from .routes_docs import EDITABLE, _check_lock, _check_version, _company, _doc
+from .tally_files import decide
 
 router = APIRouter(prefix="/api")
 MAX_NAME = 256
@@ -86,6 +87,7 @@ def set_booking(doc_id: str, body: BookingIn, p: CanReview, db: DbDep) -> dict[s
         gstin, printed = party.gstin.effective, party.legal_name.effective
         if gstin:
             mapping.party_ledger_by_gstin = {**mapping.party_ledger_by_gstin, gstin: name}
+            decide(c, "party_ledger_by_gstin", gstin)
         elif printed:
             mapping.party_ledger_by_name = remember(mapping.party_ledger_by_name, printed, name)
         else:
@@ -100,6 +102,7 @@ def set_booking(doc_id: str, body: BookingIn, p: CanReview, db: DbDep) -> dict[s
             if not key:
                 raise api_error(422, "missing_party", "The invoice has no party name. Fill it in first.")
             mapping.purchase_ledger_by_party = remember(mapping.purchase_ledger_by_party, key, ledger or None)
+            decide(c, "purchase_ledger_by_party", key)
             d.book_ledger = None
             changed.append("supplier_ledger")
         else:

@@ -144,6 +144,11 @@ export function habits(m: Obj): Habit[] {
     label: 'Goods',
     text: m.use_inventory === true ? `Entered with stock items, in ${str(m.godown) || 'Main Location'}` : 'Amounts only, no stock items',
   });
+  out.push({
+    key: 'bills',
+    label: 'Bills',
+    text: m.bill_by_bill === false ? 'On account, not bill by bill' : 'Bill by bill, each under its own number',
+  });
   if (countOf(m.tds_natures)) {
     out.push({ key: 'tds', label: 'TDS', text: m.deduct_tds === true ? 'Deducted on the bill' : 'Deducted when paying, not on the bill' });
   }
@@ -152,10 +157,11 @@ export function habits(m: Obj): Habit[] {
   return out;
 }
 
-/** "66 vouchers, 01-03-2027 to 31-03-2027". */
+/** "66 vouchers, 01-03-2027 to 31-03-2027", and the bills read before that count with them. */
 export function transactionsLine(t: TallyTransactions): string {
   const period = t.date_from && t.date_to ? `, ${formatDate(t.date_from)} to ${formatDate(t.date_to)}` : '';
-  return `${n(t.vouchers, 'voucher')}${period}`;
+  const before = t.bills_before ? ` · with ${n(t.bills_before, 'bill')} read before` : '';
+  return `${n(t.vouchers, 'voucher')}${period}${before}`;
 }
 
 /** "164 ledgers, 22 stock items". */

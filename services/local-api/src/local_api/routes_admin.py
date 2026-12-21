@@ -63,7 +63,7 @@ from .processing import recheck_open_documents
 from .retention import DeletionError, delete_company
 from .routes_auth import USERNAME_PATTERN, Strict, _check_password, user_out
 from .security import Perm, Role, hash_password
-from .tally_files import attach, read_company_files, store_bills
+from .tally_files import attach, keep_decisions, read_company_files, store_bills, stored_bills
 from .user_import import MAX_BYTES as MAX_IMPORT_BYTES
 from .user_import import MAX_ROWS as MAX_IMPORT_ROWS
 from .user_import import (
@@ -752,6 +752,7 @@ def read_tally_masters(
         raise api_error(422, "too_many_files", f"Choose at most {MAX_FILES} files at a time.")
     earlier: dict[str, Any] | None = None
     tds_parties: list[str] = []
+    c: Company | None = None
     if company_id:
         c = _get_company(db, company_id, p.user)
         earlier = c.tally_masters
@@ -762,10 +763,15 @@ def read_tally_masters(
     if before is not None:
         earlier = before.data
     names = [Path(u.filename or "").name[:128] for u in uploads]
+    # how the company's bills were booked counts from everything read before, not only from these files
+    stored = stored_bills(db, c.id) if c is not None else []
+    pending = before.data if before is not None and before.data.get("bills") else None
     try:
-        sug, keep = read_company_files([u.file for u in uploads], names, earlier, tds_parties)
+        sug, keep = read_company_files([u.file for u in uploads], names, earlier, tds_parties, stored, pending)
     except TallyMastersError as e:
         raise api_error(422, e.code, str(e)) from e
+    if c is not None:
+        keep_decisions(sug, c.ledger_mapping or {}, c.decided or {})
     if "bills" not in keep and before is not None and before.data.get("bills") is not None:
         # masters chosen again after the transactions, in the same form: the transactions still count
         keep |= {"transactions": before.data["transactions"], "bills": before.data["bills"]}
