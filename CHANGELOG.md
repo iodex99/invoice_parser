@@ -4,6 +4,18 @@ All notable changes. Versions follow semantic versioning. Dates are IST.
 
 ## [Unreleased]
 
+## [0.5.0] - 2026-12-21
+
+### Added
+- **Every export asks how the client's Tally takes the bills.** Firms keep Tally differently, so before the file is
+  made the app asks, only what matters for the bills in it: which kinds of bill; for goods bills, with stock items
+  (Item Invoice, stock moves) or amounts only (Accounting Invoice, for a company that keeps accounts only), never
+  chosen for the person; the godown; bill by bill or on account; TDS on purchases; and the voucher type when the
+  client has several. The company's usual way is chosen and marked, with the reason from its Tally files. The
+  answers apply to that export, or become the company's usual way when asked (audit `company.booking_changed`).
+  Each export's details say how its bills were entered. Answers naming a godown or voucher type are checked against
+  the client's Tally files.
+
 ## [0.4.0] - 2026-12-20
 
 ### Added
