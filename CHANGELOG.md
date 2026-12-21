@@ -4,6 +4,26 @@ All notable changes. Versions follow semantic versioning. Dates are IST.
 
 ## [Unreleased]
 
+## [0.6.0] - 2026-12-21
+
+### Changed
+- **The app remembers every Tally file read, not only the latest.** Each past bill now keeps how it was booked, so a
+  company's ways (ledgers, a supplier's usual ledger, stock items, godown, voucher types, TDS) are counted from all
+  bills read in the last year. Reading one month of transactions adds to the year read before instead of replacing
+  what was learned; a period read again still replaces its own bills, and bills over a year old stop counting, so a
+  change in how the firm works is followed. Reading the masters again on their own keeps what the bills showed.
+- **Choices made on purpose are kept.** Export answers kept as the company's usual way, and a supplier's ledger or a
+  party chosen in review, are no longer changed by reading Tally files again; the reading says where the files show
+  otherwise, under *Notes*.
+
+### Added
+- **Bill by bill or on account is learned from the bills** themselves (whether the party's amount was set against a
+  bill), not only from the party ledgers' setting. *How this company books* shows it.
+- Bills read before are counted beside the transactions read ("with 120 bills read before").
+
+Bills read by earlier versions keep serving to notice duplicates; read the transactions once again to let them count
+towards the company's ways.
+
 ## [0.5.1] - 2026-12-21
 
 ### Fixed
