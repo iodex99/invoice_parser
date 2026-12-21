@@ -4,6 +4,20 @@ All notable changes. Versions follow semantic versioning. Dates are IST.
 
 ## [Unreleased]
 
+## [0.5.1] - 2026-12-21
+
+### Fixed
+- **A bill that is approved can be exported.** Review now builds each bill's voucher as the export will, so a bill
+  the export would leave out (mixed GST rates with no rate per line, IGST with CGST/SGST, entries that do not
+  balance) is blocked in review with the same reason, instead of being approved and then left out at export.
+- **Rates from the HSN summary.** A bill printed without a GST rate per line, Tally style, takes each line's rate from
+  its own HSN-wise tax summary when the summary agrees with the lines. The summary's amounts are also read into the
+  right columns when its headings sit left of right-aligned amounts.
+- **No empty export file.** When every chosen bill has to be held back, the export says what to fix instead of
+  making a file with no vouchers.
+- A blank page or a file with no invoice now says "No invoice was found in this file" instead of "A unknown is not an
+  accounting voucher"; a quotation, order, challan or statement is named in plain words.
+
 ## [0.5.0] - 2026-12-21
 
 ### Added
