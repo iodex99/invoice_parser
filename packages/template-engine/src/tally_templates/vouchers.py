@@ -130,6 +130,7 @@ class BuildIssue:
     code: str
     message: str
     severity: Literal["error", "warning"] = "error"
+    lines: tuple[int, ...] = ()  # the item lines (their ``index``) it is about, when it is about some
 
 
 @dataclass
@@ -286,6 +287,30 @@ def _snap_rate(r: Decimal) -> Decimal | None:
     return best if abs(best - r) <= Decimal("0.15") else None
 
 
+def _summary_rates(inv: ExtractedInvoice, interstate: bool) -> dict[str, Decimal]:
+    """The GST rate of each HSN/SAC from the bill's own HSN-wise tax summary, for lines printed without a rate. A row
+    counts only where its taxable value is what the bill's lines of that HSN add up to, and its tax is a standard
+    rate of it; an HSN listed twice (two rates) is left out."""
+    lines: dict[str, Decimal] = {}
+    for it in inv.active_items:
+        h = (it.hsn_sac.effective or "").replace(" ", "")
+        if h and it.taxable_value.effective is not None:
+            lines[h] = lines.get(h, ZERO) + Decimal(it.taxable_value.effective)
+    seen: dict[str, int] = {}
+    out: dict[str, Decimal] = {}
+    for row in inv.tax_summary:
+        h = (row.hsn_sac or "").replace(" ", "")
+        seen[h] = seen.get(h, 0) + 1
+        taxable = row.taxable_value
+        if not h or h not in lines or taxable is None or taxable <= 0 or abs(lines[h] - taxable) > Decimal("0.05"):
+            continue
+        tax = (row.igst or ZERO) if interstate else (row.cgst or ZERO) + (row.sgst or ZERO)
+        r = _snap_rate(Decimal(tax) * 100 / Decimal(taxable)) if tax else None
+        if r is not None:
+            out[h] = r
+    return {h: r for h, r in out.items() if seen[h] == 1}
+
+
 def _line_rate(it: LineItem, interstate: bool) -> Decimal | None:
     if it.gst_rate.effective is not None:
         return _snap_rate(Decimal(it.gst_rate.effective))
@@ -428,8 +453,11 @@ def build_voucher(
     usable_items = [it for it in inv.active_items if it.taxable_value.effective is not None]
     unknown_rate_items: list[int] = []
     if usable_items:
+        from_summary = _summary_rates(inv, interstate) if inv.tax_summary else {}
         for it in usable_items:
             r = _line_rate(it, interstate)
+            if r is None:
+                r = from_summary.get((it.hsn_sac.effective or "").replace(" ", ""))
             if r is None:
                 if tax_total == 0:
                     r = Decimal(0)
@@ -464,6 +492,7 @@ def build_voucher(
                 "unknown_rate",
                 f"The invoice mixes GST rates but does not print the rate of item(s) {listed}. "
                 "Enter the GST rate for these items in review.",
+                lines=tuple(unknown_rate_items),
             )
         )
     if issues:

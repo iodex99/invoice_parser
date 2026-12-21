@@ -56,7 +56,9 @@ every side, and notes mirror their parent.
 Rules:
 
 * **Rate-wise ledgers.** Items are grouped by GST rate, using the printed rate, or one derived from printed line
-  tax and snapped to a standard GST rate within ±0.15 points. Each group gets its own sales/purchase ledger and
+  tax and snapped to a standard GST rate within ±0.15 points, or, for a line printed without either, its HSN/SAC's
+  rate in the bill's own HSN-wise tax summary (used only where that row's taxable value is what the bill's lines
+  of that HSN add up to, and the HSN is listed once). Each group gets its own sales/purchase ledger and
   tax ledgers (`Sales @18%`, `Output CGST @9%`...). Inter-state invoices use the interstate ledger names.
 * **Printed totals are authoritative.** The printed CGST/SGST/IGST totals are split across rates in proportion
   to each rate's implied tax. Charges are taxed at the highest rate present, and any paisa remainder goes to
@@ -65,8 +67,10 @@ Rules:
   most ₹1.00 and matches the printed (or validated, derived) round-off. Any other difference refuses the voucher.
 * **Refusals, never guesses.** No voucher is built when: the type is undecided; the date, total or party name is
   missing; IGST and CGST/SGST are both present; the invoice mixes GST rates without printing which item has
-  which rate; item values disagree with the taxable total; the entries do not balance. Each refusal appears in
-  the export's details in the app with a plain-language reason.
+  which rate; item values disagree with the taxable total; the entries do not balance. Review builds the voucher
+  the same way, so these refusals (the ones the reader's checks do not already raise) block approval with the
+  same reason (`export_refused`) and a bill that is approved can be exported. A bill approved before that is held
+  back by the export with its reason; when every chosen bill is held back, no file is made.
 * **Inventory.** With "use inventory" on, every item becomes a stock-item allocation under its rate's
   sales/purchase ledger (Item Invoice mode). If any item lacks a description, quantity or rate, the whole
   voucher falls back to Accounting Invoice mode with a warning. Item and non-item ledgers are never mixed.

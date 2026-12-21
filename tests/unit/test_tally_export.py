@@ -97,6 +97,14 @@ def test_classify_unrelated_company() -> None:
     assert c.category is None and c.needs_review and "another client" in (c.reason or "")
 
 
+def test_a_file_that_is_not_a_bill_says_so_in_plain_words() -> None:
+    blank = classify(make_invoice(doc_type=DocumentType.UNKNOWN, igst="180.00"), BUYER)
+    assert blank.category is None and blank.needs_review
+    assert blank.reason == "No invoice was found in this file; it is left out of the export."
+    quote = classify(make_invoice(doc_type=DocumentType.QUOTATION, igst="180.00"), BUYER)
+    assert quote.reason == "This looks like a quotation, not a bill to enter in Tally; it is left out of the export."
+
+
 def test_same_gstin_both_sides_is_a_conflict() -> None:
     c = classify(make_invoice(buyer_gstin=SELLER_GSTIN, igst="180.00"), SELLER)
     assert c.category is None and c.needs_review
@@ -107,7 +115,7 @@ def test_same_gstin_both_sides_is_a_conflict() -> None:
 )
 def test_non_vouchers_excluded(dt: DocumentType) -> None:
     c = classify(make_invoice(doc_type=dt, igst="180.00"), SELLER)
-    assert c.category is None and "not an accounting voucher" in (c.reason or "")
+    assert c.category is None and "not a bill to enter in Tally" in (c.reason or "")
 
 
 def test_credit_note_both_directions() -> None:

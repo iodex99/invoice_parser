@@ -688,7 +688,9 @@ def test_a_line_rate_unlike_tallys_stock_item_needs_review(
     d = edit(d["version"], {"items.0.gst_rate": str(printed)})
     found = warnings(d)
     assert [(i["fields"], i["expected"]) for i in found] == [(["items.0.gst_rate"], tally)]
-    assert d["status"] == "needs_review"
+    # the bill mixes rates and its other lines still have none: it cannot be exported yet, and review says so
+    assert d["status"] == "blocked"
+    assert [i["code"] for i in d["extraction"]["issues"] if i["severity"] == "error"] == ["export_refused"]
     assert Decimal(d["extraction"]["items"][0]["gst_rate"]["user_value"]) == printed
     # evaluating again does not repeat the warning
     d = edit(d["version"], {"items.0.description": desc})

@@ -20,14 +20,14 @@ from invoice_engine.confidence import Route, score_document
 from invoice_engine.dates import parse_date
 from invoice_engine.duplicates import Fingerprint, find_duplicates, invoice_no_key, supplier_key
 from invoice_engine.filesafety import FileKind, SafetyStatus, sniff
-from invoice_engine.models import DocumentType, ExtractedInvoice, FieldStatus, LineItem
+from invoice_engine.models import DocumentType, ExtractedInvoice, FieldStatus, Issue, LineItem
 from invoice_engine.numbers import parse_amount
 from invoice_engine.pipeline import PipelineOptions, process_file
 from invoice_engine.validate import validate_invoice
 from sqlalchemy import and_, or_, select, update
 from sqlalchemy.orm import Session as DbSession
 from tally_templates.masters import RATE_MISMATCH, rate_mismatches
-from tally_templates.vouchers import LedgerMapping
+from tally_templates.vouchers import LedgerMapping, build_voucher
 
 from .config import Settings
 from .db import Batch, Company, Document, Job, utcnow
@@ -244,10 +244,38 @@ def check_tally_rates(inv: ExtractedInvoice, company: Company) -> None:
     inv.issues.extend(rate_mismatches(inv, rates, mapping.stock_item_by_description))
 
 
+# refusals of the export that the reader's own checks do not already raise (a missing date, total or party is one)
+_REFUSALS_TO_SHOW = {"unknown_rate", "mixed_tax", "unbalanced", "missing_taxable"}
+EXPORT_REFUSED = "export_refused"
+
+
+def check_voucher(inv: ExtractedInvoice, cls: Classification, company: Company) -> None:
+    """Build the bill's voucher as the export will, and raise here what would make the export leave it out, so a bill
+    that is approved can be exported. Runs on every evaluation: an edit clears what it fixes."""
+    inv.issues = [i for i in inv.issues if i.code != EXPORT_REFUSED]
+    if cls.category is None:
+        return  # the voucher type is asked about first
+    mapping = LedgerMapping.model_validate(company.ledger_mapping or {})
+    try:
+        result = build_voucher(inv, cls, mapping, company_state_code=company.state_code)
+    except (ArithmeticError, ValueError):
+        return  # values out of all proportion: the reader's own checks flag them
+    if result.voucher is not None:
+        return
+    for b in result.issues:
+        if b.severity != "error" or b.code not in _REFUSALS_TO_SHOW:
+            continue
+        fields = ["totals.cgst", "totals.sgst", "totals.igst"] if b.code == "mixed_tax" else ["totals.taxable_amount"]
+        if b.code == "unknown_rate":
+            fields = [f"items.{n}.gst_rate" for n, it in enumerate(inv.items) if it.index in b.lines]
+        inv.issues.append(Issue(code=EXPORT_REFUSED, severity="error", message=b.message, fields=fields))
+
+
 def evaluate_document(db: DbSession, doc: Document, inv: ExtractedInvoice, company: Company) -> None:
     """Classify, score and duplicate-check one extracted invoice and set the document's status."""
     check_tally_rates(inv, company)
     cls = effective_classification(inv, company, (doc.classification or {}).get("override_category"))
+    check_voucher(inv, cls, company)
     inv.issues = [i for i in inv.issues if i.code != IN_TALLY]  # looked up afresh each time, like the rates
     booked = find_bill(db, company, inv, cls, LedgerMapping.model_validate(company.ledger_mapping or {}))
     if booked:

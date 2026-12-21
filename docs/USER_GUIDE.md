@@ -309,7 +309,7 @@ wait in each place and can be collapsed to icons (the arrow at its foot). Light 
 | Document status | Meaning |
 |---|---|
 | Needs review | Some fields are uncertain or there are warnings |
-| Blocked | Errors (for example totals that do not add up) must be fixed before approval |
+| Blocked | Errors (for example totals that do not add up, or lines whose GST rate the bill does not print when it mixes rates) must be fixed before approval |
 | Auto-ready | Read with high confidence, nothing flagged |
 | Possible duplicate | Looks like another document: the same file, the same supplier and invoice number, or a first page that looks the same. Open it to compare |
 | Password needed | Use *Retry…* on the document and enter the PDF's password |

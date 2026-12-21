@@ -414,3 +414,48 @@ def test_an_export_asks_how_the_clients_tally_takes_the_bills(api: Api, bill: tu
     entries = log["items"] if isinstance(log, dict) else log
     # only what changed is recorded: amounts only was already the company's way
     assert [e["details"] for e in entries] == [{"settings": ["voucher_type_names"], "from_export": exp["id"]}]
+
+
+def test_review_asks_for_the_line_rates_the_export_needs(api: Api, synth: ModuleType, tmp_path: Path) -> None:
+    """A bill that mixes GST rates without printing them per line, and with no HSN summary, cannot be exported as it
+    is. Review says so before it is approved, not the export after."""
+    from local_api.db import Document
+
+    specs = [
+        s
+        for s in synth.build_corpus(40, 31, ["compact"])
+        if len({i.gst_rate for i in s.items}) > 1 and not s.extra_pages_of_items and s.title == "TAX INVOICE"
+    ]
+    spec = specs[0]
+    c = api.send("POST", "/companies", {"name": spec.buyer.name, "gstins": [spec.buyer.gstin]}, 201)
+    pdf = tmp_path / "mixed.pdf"
+    synth.render(spec, pdf)
+    d = api.upload(c["id"], pdf)
+    refused = [i for i in d["extraction"]["issues"] if i["code"] == "export_refused"]
+    assert d["status"] == "blocked" and refused and "Enter the GST rate" in refused[0]["message"]
+    assert refused[0]["fields"] == [f"items.{n}.gst_rate" for n in range(len(spec.items))]
+    r = api.c.post(f"/api/documents/{d['id']}/approve", headers=api.h, json={"version": d["version"]})
+    assert r.status_code == 409  # not approved while the export would leave it out
+
+    # the reviewer enters each line's rate from the page; the bill can then be approved and exported
+    rates = {f"items.{n}.gst_rate": str(it.gst_rate) for n, it in enumerate(spec.items)}
+    d = api.send("PATCH", f"/documents/{d['id']}", {"version": d["version"], "changes": rates})
+    assert not [i for i in d["extraction"]["issues"] if i["code"] == "export_refused"], d["extraction"]["issues"]
+    api.send("POST", f"/documents/{d['id']}/approve", {"version": d["version"]})
+    exp = api.send("POST", f"/companies/{c['id']}/exports", {}, 201)
+    assert exp["summary"]["workbooks"][0]["vouchers"] == 1 and not exp["summary"]["excluded"]
+
+    # a bill approved before review checked this (or by an older version) is held back; with nothing else to
+    # export, no empty file is made
+    other = tmp_path / "other.pdf"
+    synth.render(next(s for s in specs[1:] if s.buyer is spec.buyer), other)
+    d2 = api.upload(c["id"], other)
+    with api.state.sessionmaker() as db:
+        db.get(Document, d2["id"]).status = "approved"
+        db.commit()
+    r = api.c.post(f"/api/companies/{c['id']}/exports", headers=api.h, json={})
+    assert r.status_code == 409, r.text
+    detail = r.json()["detail"]
+    assert detail["code"] == "nothing_to_export" and detail["held_back"] == 1
+    assert "can go into Tally yet" in detail["message"] and "Enter the GST rate" in detail["message"]
+    assert api.get(f"/documents/{d2['id']}")["status"] == "approved"  # still waiting, not lost

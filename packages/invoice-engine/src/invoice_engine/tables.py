@@ -557,6 +557,10 @@ def extract_line_items(doc: Doc) -> tuple[list[LineItem], int, list[TaxSummaryRo
 _SPECKS = re.compile(r"^[\s:;,.'`|]+|[\s:;,'`|]+$|(?<=\w)\.{2,}$")
 
 
+_MONEY = re.compile(r"^-?[\d,]+\.\d{2}$")  # an amount in rupees and paise; not an HSN code or a "9%" rate
+_SUMMARY_AMOUNTS = {"taxable", "cgst", "sgst", "igst", "cess"}
+
+
 def _tax_summary(doc: Doc, start: int) -> list[TaxSummaryRow]:
     rows: list[TaxSummaryRow] = []
     lines = doc.lines
@@ -574,6 +578,8 @@ def _tax_summary(doc: Doc, start: int) -> list[TaxSummaryRow]:
             name = _classify_cell(txt)
             if name:
                 cols.append(Column(name, seg[0].x0, seg[-1].x1))
+        amount_cols = [c.name for c in sorted(cols, key=lambda c: c.x0) if c.name != "hsn"]
+        plain = bool(amount_cols) and all(n in _SUMMARY_AMOUNTS for n in amount_cols)
         for j in range(i + 1, min(i + 30, len(lines))):
             row = lines[j]
             if row.page != lines[i].page:
@@ -583,6 +589,22 @@ def _tax_summary(doc: Doc, start: int) -> list[TaxSummaryRow]:
             if not hsn:
                 if re.match(r"(?i)\s*total", row.text):
                     break
+                continue
+            # Headings are often left-aligned over right-aligned amounts, so an amount can end past its heading. When
+            # the row has exactly one amount per column, they are in the columns' order; otherwise go by position.
+            money = sorted((w for w in row.words if _MONEY.match(w.text)), key=lambda w: w.x0)
+            if plain and len(money) == len(amount_cols):
+                got = {n: numbers.parse_amount(w.text) for n, w in zip(amount_cols, money, strict=True)}
+                rows.append(
+                    TaxSummaryRow(
+                        hsn_sac=hsn.group(0),
+                        taxable_value=got.get("taxable"),
+                        cgst=got.get("cgst"),
+                        sgst=got.get("sgst"),
+                        igst=got.get("igst"),
+                        cess=got.get("cess"),
+                    )
+                )
                 continue
             rows.append(
                 TaxSummaryRow(

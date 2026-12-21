@@ -158,6 +158,25 @@ _SALE_LIKE = {
 }
 
 
+_NOT_A_BILL = {
+    DocumentType.PROFORMA: "a proforma invoice",
+    DocumentType.QUOTATION: "a quotation",
+    DocumentType.PURCHASE_ORDER: "a purchase order",
+    DocumentType.SALES_ORDER: "a sales order",
+    DocumentType.DELIVERY_CHALLAN: "a delivery challan",
+    DocumentType.STATEMENT: "a statement of account",
+    DocumentType.PAYMENT_RECEIPT: "a payment receipt",
+}
+
+
+def _not_a_bill(dtype: DocumentType) -> str:
+    """Why a document is left out of the export, in plain words."""
+    what = _NOT_A_BILL.get(dtype)
+    if what is None:
+        return "No invoice was found in this file; it is left out of the export."
+    return f"This looks like {what}, not a bill to enter in Tally; it is left out of the export."
+
+
 def classify(inv: ExtractedInvoice, company: CompanyProfile) -> Classification:
     dtype = inv.document.document_type.effective or DocumentType.UNKNOWN
     if isinstance(dtype, str) and not isinstance(dtype, DocumentType):
@@ -169,7 +188,7 @@ def classify(inv: ExtractedInvoice, company: CompanyProfile) -> Classification:
             0.0,
             [f"document type: {dtype.value}"],
             needs_review=True,
-            reason=f"A {dtype.value.replace('_', ' ')} is not an accounting voucher; it is excluded from export.",
+            reason=_not_a_bill(dtype),
         )
     if inv.document.cancelled.effective:
         return Classification(

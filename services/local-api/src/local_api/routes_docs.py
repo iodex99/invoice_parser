@@ -1000,6 +1000,14 @@ def create_export(company_id: str, body: ExportIn, p: CanExport, db: DbDep, stat
         raise api_error(
             status.HTTP_409_CONFLICT, "nothing_to_export", "None of the approved invoices is of the kinds chosen."
         )
+    if not any(i.voucher for i in items):  # an empty file would only confuse; say what to fix instead
+        first = next((x.message for i in items for x in i.issues if x.severity == "error"), "")
+        raise api_error(
+            status.HTTP_409_CONFLICT,
+            "nothing_to_export",
+            f"None of the chosen bills can go into Tally yet. Reopen and fix them in review. {first}".strip(),
+            held_back=len(items),
+        )
     export_id = new_id()
     out = state.settings.exports_dir / c.id / f"{export_id}.xlsx"
     out.parent.mkdir(parents=True, exist_ok=True)
