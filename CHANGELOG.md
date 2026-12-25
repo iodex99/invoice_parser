@@ -4,6 +4,36 @@ All notable changes. Versions follow semantic versioning. Dates are IST.
 
 ## [Unreleased]
 
+## [0.7.1] - 2026-12-25
+
+A fresh review of 0.7.0 found the problems below. Use 0.7.1 instead of 0.7.0.
+
+### Fixed
+- **Recent bills never switch a company-wide setting.** In 0.7.0 five bills in a row, such as a month-end batch of
+  service invoices, could turn off stock items for every bill and change the sales ledger and voucher type. Such a
+  change is now only told. A supplier's ledger is followed after bills of five different days over a month or longer.
+- **TDS is not switched off by bills under the limit**, neither by a reading nor by *Follow Tally*.
+- **A return to the purchase ledger or the usual godown is applied**, not only announced. *Follow Tally* to the purchase
+  ledger no longer lets the bill's SAC decide.
+- **A ledger added by hand in the app is not taken for deleted in Tally**, so a supplier's ledger chosen in review stays.
+- **Masters and transactions read one after the other** no longer mark the settings as chosen by hand.
+- **A ledger chosen for every GST rate** is not bypassed by new ledgers for single rates.
+- **At a year end** (*Purchase* renamed, a new *Purchase* made) the setting stays with the new ledger, and suppliers seen
+  for the first time get the new one too.
+- **An answer given against what the files proposed is kept**, also when it is what every company starts with (*Amounts
+  only*, TDS *when paying*).
+- **Old ledgers per GST rate end** once the bills of that rate go to one ledger.
+- A godown deleted in Tally does not come back from past bills.
+- Reading Inventory Masters alone keeps what is known of the ledgers, and Accounting Masters alone what is known of the
+  items (units, GST rates).
+- *Reload latest* in the company form drops the Tally files read there and asks for them again.
+- A party's past is taken from within a year of the bill's own date, and its dates are shown.
+
+### Added
+- **Names deleted in Tally but still used in the settings are listed**, and bills not approved yet that would use them
+  are held for review (`gone_from_tally`) until that is settled.
+- **Every setting a reading changes is listed** with its old value.
+
 ## [0.7.0] - 2026-12-25
 
 ### Fixed
