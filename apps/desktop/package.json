@@ -1,7 +1,7 @@
 {
   "name": "@invoice-parser/desktop",
   "productName": "Invoice Parser",
-  "version": "0.7.1",
+  "version": "0.7.2",
   "private": true,
   "description": "Invoice Parser by Off Manual - desktop client for the firm-local server",
   "author": "Off Manual",

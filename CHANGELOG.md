@@ -4,6 +4,12 @@ All notable changes. Versions follow semantic versioning. Dates are IST.
 
 ## [Unreleased]
 
+## [0.7.2] - 2026-12-25
+
+### Added
+- **A supplier whose latest bills go to another ledger or godown is pointed out early**, from three bills on. The
+  setting changes by itself only after bills of five different days over a month or longer, as before.
+
 ## [0.7.1] - 2026-12-25
 
 A fresh review of 0.7.0 found the problems below. Use 0.7.1 instead of 0.7.0.

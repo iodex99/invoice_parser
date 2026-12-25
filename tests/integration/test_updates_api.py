@@ -144,7 +144,7 @@ def test_licence_without_end_date_and_updates_until(client: TestClient, settings
 def test_updates_info_and_apply_status(client: TestClient, settings: Settings) -> None:
     admin = setup_admin(client)
     out = client.get("/api/updates", headers=auth(admin)).json()
-    assert out["current_version"] == settings.app_version == "0.7.1"
+    assert out["current_version"] == settings.app_version == "0.7.2"
     assert out["update"] is None and out["apply"] is None and out["update_required"] is None
 
     downloaded(settings)
