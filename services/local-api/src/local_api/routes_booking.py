@@ -16,10 +16,10 @@ from tally_templates.vouchers import PURCHASE_LEDGER, LedgerMapping, name_key, p
 from . import audit
 from .booking import booking_view, remember
 from .company_masters import known_names
-from .company_memory import decide, undecide
+from .company_memory import LEDGER_GONE, decide, undecide
 from .db import Company
 from .deps import CanReview, CanView, DbDep, api_error
-from .processing import effective_classification, load_invoice
+from .processing import effective_classification, evaluate_document, load_invoice, recheck_open_documents
 from .routes_auth import Strict
 from .routes_docs import EDITABLE, _check_lock, _check_version, _company, _doc
 
@@ -124,6 +124,10 @@ def set_booking(doc_id: str, body: BookingIn, p: CanReview, db: DbDep) -> dict[s
     new = LedgerMapping.model_validate(mapping.model_dump()).model_dump(mode="json")
     if set(changed) - {"bill_ledger"} and new != c.ledger_mapping:
         c.ledger_mapping = new
+    if any(i.code == LEDGER_GONE for i in inv.issues):  # held for a ledger Tally no longer has: is it settled now?
+        evaluate_document(db, d, inv, c)
+        if set(changed) - {"bill_ledger"}:
+            recheck_open_documents(db, c)  # the supplier's other bills too
     # which kind of choice was made, never the names: they are client data
     audit.record(
         db, "document.booking_set", user=p.user, entity="document", entity_id=d.id, details={"changed": changed}

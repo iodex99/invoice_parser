@@ -107,7 +107,7 @@ def booking_view(db: DbSession, c: Company, d: Document) -> dict[str, Any]:
     party_known = known("Ledger", ledger) if ledger else None
     found = find_bill(db, c, inv, cls, mapping)
     past = (
-        party_bills(db, c, cls.category.value, ledger, party.gstin.effective)
+        party_bills(db, c, cls.category.value, ledger, party.gstin.effective, inv.document.invoice_date.effective)
         if party is not None and cls.category
         else []
     )

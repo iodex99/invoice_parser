@@ -9,12 +9,13 @@ const mem = (over: Partial<CompanyMemory['coverage']> = {}, bills: Partial<Compa
   habits: [],
   suppliers: [],
   suppliers_total: 0,
+  gone: [],
 });
 const supplier = (over: Partial<MemorySupplier>): MemorySupplier => ({
   party: 'Swift', ledger: 'Freight', bills: 0, seen: [], last: null, chosen_on: null, changed: null, can_follow: false, ...over,
 });
 const past: PartyHistory = {
-  bills: 12, last: [], ledgers: [{ ledger: 'Freight', bills: 11 }, { ledger: '*', bills: 1 }], items: ['Pipe', 'Rod'], low: '900.00', high: '1180.00',
+  bills: 12, last: [], date_from: '03-04-2026', date_to: '19-08-2026', ledgers: [{ ledger: 'Freight', bills: 11 }, { ledger: '*', bills: 1 }], items: ['Pipe', 'Rod'], low: '900.00', high: '1180.00',
 };
 
 describe('what the app knows', () => {
@@ -56,10 +57,12 @@ describe('what the app knows', () => {
 describe('a party’s past in review', () => {
   it('sums it up in a line', () => {
     expect(historyLine(past, 'purchase')).toBe(
-      '12 bills in Tally over the last year, ₹900.00 to ₹1,180.00, to Freight (11 of 12), the purchase ledger (1 of 12).',
+      '12 bills in Tally from 03-04-2026 to 19-08-2026, ₹900.00 to ₹1,180.00, to Freight (11 of 12), the purchase ledger (1 of 12).',
     );
     expect(historyLine({ ...past, ledgers: past.ledgers.slice(0, 1) }, 'purchase')).toContain(', to Freight.');
-    expect(historyLine({ ...past, bills: 1, low: '900.00', high: '900.00' }, 'sales')).toBe('1 bill in Tally over the last year, ₹900.00.');
+    expect(historyLine({ ...past, bills: 1, low: '900.00', high: '900.00', date_to: '03-04-2026' }, 'sales')).toBe(
+      '1 bill in Tally on 03-04-2026, ₹900.00.',
+    );
   });
 
   it('offers what the party sold before after names that look alike', () => {

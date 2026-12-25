@@ -1,3 +1,5 @@
+import { readFileSync } from 'node:fs';
+import { fileURLToPath } from 'node:url';
 import type { TallyQuestion } from '@invoice-parser/shared-types';
 import { describe, expect, it } from 'vitest';
 import { answer, applyReading, askable, chosenOption, habits, mastersLine, mergeMapping, renameNames, renamesLeft, transactionsLine, unanswered } from './tally';
@@ -127,6 +129,15 @@ describe('names changed in Tally', () => {
       tds_parties: { 'A Ltd': {} },
       batch_items: ['Pipe', 'Q'],
     });
+  });
+  it('are taken over as the server does it (tests/fixtures/settings_rules.json)', () => {
+    const file = fileURLToPath(new URL('../../../../../../tests/fixtures/settings_rules.json', import.meta.url));
+    const rules = JSON.parse(readFileSync(file, 'utf8'));
+    expect(renameNames(rules.before, rules.renamed)).toEqual(rules.after_renames);
+    expect(mergeMapping(rules.before, rules.suggested)).toEqual(rules.after_suggestion);
+    const { current, ...reading } = rules.reading;
+    expect(applyReading(current, reading, () => true)).toEqual(rules.after_reading);
+    expect(applyReading(current, reading, () => false)).toEqual(rules.after_first_reading);
   });
   it('go in once, however many files are read', () => {
     expect(renamesLeft({}, renamed)).toEqual(renamed);

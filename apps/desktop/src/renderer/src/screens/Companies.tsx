@@ -317,11 +317,16 @@ function CompanyEditor({
     if (!company) return;
     try {
       const fresh = await get<Company>(`/api/companies/${company.id}`);
-      const kept = renameNames(fresh.ledger_mapping, tally ? renamesDone : {}); // a file read here is still to be saved
-      setD(toDraft({ ...fresh, ledger_mapping: kept }));
+      // what was read here was weighed against the old settings, so it goes with them
+      setD(toDraft(fresh));
+      setTally(null);
+      setAdded([]);
+      setAnswered(new Set());
+      setRenamesDone({});
+      setFills((x) => x + 1);
       setVersion(fresh.version);
       setStale(false);
-      setError(null);
+      setError(tally ? 'The latest settings are shown. Choose the Tally files again: they were not saved.' : null);
     } catch (e) {
       setError(errorMessage(e));
     }
@@ -507,7 +512,7 @@ function CompanyEditor({
       {stale ? (
         <Notice kind="warning">
           Someone else changed this company. <Button small onClick={() => void reload()}>Reload latest</Button> (your
-          unsaved changes here will be replaced).
+          unsaved changes here will be replaced{tally ? ', and the Tally files have to be chosen again' : ''}).
         </Notice>
       ) : null}
       <Stepper steps={steps} current={step} done={progress.done} onSelect={go} locked={locked} seen={seen} />

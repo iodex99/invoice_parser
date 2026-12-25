@@ -29,7 +29,7 @@ from sqlalchemy.orm import Session as DbSession
 from tally_templates.masters import RATE_MISMATCH, rate_mismatches
 from tally_templates.vouchers import LedgerMapping, build_voucher, party_ledger
 
-from .company_memory import UNUSUAL_TOTAL, party_bills, unusual_total
+from .company_memory import LEDGER_GONE, UNUSUAL_TOTAL, gone_names, ledger_gone, party_bills, unusual_total
 from .config import Settings
 from .db import Batch, Company, Document, Job, utcnow
 from .security import SecretBox
@@ -278,7 +278,7 @@ def evaluate_document(db: DbSession, doc: Document, inv: ExtractedInvoice, compa
     cls = effective_classification(inv, company, (doc.classification or {}).get("override_category"))
     check_voucher(inv, cls, company)
     # looked up afresh each time, like the rates
-    inv.issues = [i for i in inv.issues if i.code not in (IN_TALLY, UNUSUAL_TOTAL)]
+    inv.issues = [i for i in inv.issues if i.code not in (IN_TALLY, UNUSUAL_TOTAL, LEDGER_GONE)]
     mapping = LedgerMapping.model_validate(company.ledger_mapping or {})
     booked = find_bill(db, company, inv, cls, mapping)
     far_out = None if booked else _far_out(db, company, inv, cls, mapping)
@@ -286,6 +286,9 @@ def evaluate_document(db: DbSession, doc: Document, inv: ExtractedInvoice, compa
         inv.issues.append(in_tally_issue(booked))
     elif far_out:
         inv.issues.append(far_out)
+    gone = _gone(doc, inv, cls, company, mapping)
+    if gone:
+        inv.issues.append(gone)
     override = (doc.classification or {}).get("override_category") if cls.perspective else None
     doc.classification = classification_dict(cls, override)
     sc = score_document(inv)
@@ -321,10 +324,25 @@ def evaluate_document(db: DbSession, doc: Document, inv: ExtractedInvoice, compa
         doc.status, doc.status_reason = "needs_review", in_tally_issue(booked).message
     elif far_out:
         doc.status, doc.status_reason = "needs_review", far_out.message
+    elif gone:
+        doc.status, doc.status_reason = "needs_review", gone.message
     elif sc.route == Route.AUTO_READY and not cls.needs_review:
         doc.status, doc.status_reason = "auto_ready", None
     else:
         doc.status, doc.status_reason = "needs_review", "; ".join(reasons[:3]) or (cls.reason or None)
+
+
+def _gone(
+    doc: Document, inv: ExtractedInvoice, cls: Classification, company: Company, mapping: LedgerMapping
+) -> Issue | None:
+    """The bill would be booked with a ledger, voucher type or godown the client's Tally no longer has."""
+    if cls.category is None or not gone_names(company):
+        return None
+    try:
+        built = build_voucher(inv, cls, mapping, company_state_code=company.state_code, book_ledger=doc.book_ledger)
+    except (ArithmeticError, ValueError):
+        return None
+    return ledger_gone(company, built.voucher)
 
 
 def _far_out(
@@ -335,7 +353,8 @@ def _far_out(
     if cls.category is None or party is None or total is None or not (company.tally_masters or {}).get("transactions"):
         return None
     ledger = party_ledger(party, mapping)
-    rows = party_bills(db, company, cls.category.value, ledger, party.gstin.effective)
+    day = inv.document.invoice_date.effective
+    rows = party_bills(db, company, cls.category.value, ledger, party.gstin.effective, day)
     return unusual_total(rows, Decimal(total))
 
 
@@ -350,7 +369,8 @@ def recheck_open_documents(db: DbSession, company: Company) -> int:
         inv = load_invoice(doc)
         cls = effective_classification(inv, company, (doc.classification or {}).get("override_category"))
         booked = find_bill(db, company, inv, cls, mapping)
-        if booked or _far_out(db, company, inv, cls, mapping):
+        held = any(i.code == LEDGER_GONE for i in inv.issues)  # and may be fine now
+        if booked or held or _gone(doc, inv, cls, company, mapping) or _far_out(db, company, inv, cls, mapping):
             evaluate_document(db, doc, inv, company)
         found += bool(booked)
     return found

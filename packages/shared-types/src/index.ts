@@ -355,6 +355,8 @@ export interface CompanyMemory {
   /** Bills kept, those counted for the habits, and those kept by an older version without how they were booked. */
   bills: { kept: number; counted: number; without_ways: number };
   habits: MemoryHabit[];
+  /** Settings that still use a name Tally no longer has, in plain words. */
+  gone: string[];
   suppliers: MemorySupplier[];
   suppliers_total: number;
 }
@@ -697,7 +699,7 @@ export interface Booking {
   ledger_from: 'bill' | 'supplier' | 'sac' | null;
   bill_ledger: string | null;
   supplier_ledger: string | null;
-  /** The party's past bills in the client's Tally, over the last year; null when there are none. */
+  /** The party's past bills in the client's Tally, within a year of this one; null when there are none. */
   history?: PartyHistory | null;
   /** A bill in the client's Tally that looks like this one by number, or by party, date and total. */
   in_tally: { party: string; number: string | null; date: string; amount: string; match: 'same' | 'other_total' | 'no_number' } | null;
@@ -708,6 +710,9 @@ export interface Booking {
 export interface PartyHistory {
   bills: number;
   last: { number: string | null; date: string; amount: string }[];
+  /** The first and last of them, DD-MM-YYYY: within a year of this bill's date. */
+  date_from: string;
+  date_to: string;
   /** Where they went, most used first ("*": the purchase ledger). */
   ledgers: { ledger: string; bills: number }[];
   /** Stock items on them, most used first. */

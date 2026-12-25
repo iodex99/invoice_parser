@@ -10,6 +10,7 @@ import hashlib
 import io
 import json
 from collections.abc import Iterator
+from decimal import Decimal
 from pathlib import Path
 from types import ModuleType
 from typing import Any
@@ -23,10 +24,12 @@ pytest.importorskip("local_api")
 from invoice_engine.gstin import checksum_char
 from local_api.app import create_app
 from local_api.booking import _similar_parties
+from local_api.company_memory import as_applied, combined
 from local_api.config import Settings
-from local_api.db import TallyBill
+from local_api.db import Company, TallyBill
 from local_api.processing import run_worker_once
 from local_api.tally_files import in_tally_issue
+from tally_templates.masters import Suggestion
 from tally_templates.vouchers import LedgerMapping
 
 ADMIN_PW = "Correct-Horse-42"
@@ -678,3 +681,284 @@ def test_the_only_purchase_ledger_serves_bills_with_gst_too(api: Api, bill: tupl
         "Purchase",
     )
     assert not any("No purchase ledger" in n for n in sug["notes"])
+
+
+# ------------------------------------------------------------------------------------------ what a fresh reviewer broke
+def create(api: Api, name: str, sug: Any, mapping: dict[str, Any] | None = None) -> Any:
+    body = {"name": name, "gstins": sug["gstins"], "ledger_mapping": mapping or sug["ledger_mapping"]}
+    return api.send("POST", "/companies", {**body, "tally_import_id": sug["import_id"]}, 201)
+
+
+def take_over(api: Api, c: Any, sug: Any) -> Any:
+    """Save what the form shows after a reading, with nothing changed by hand."""
+    now = api.get(f"/companies/{c['id']}")
+    mapping = combined(now["ledger_mapping"], sug["ledger_mapping"])
+    body = {"version": now["version"], "ledger_mapping": mapping, "tally_import_id": sug["import_id"]}
+    return api.send("PATCH", f"/companies/{c['id']}", body)
+
+
+def chosen(api: Api, c: Any) -> Any:
+    with api.state.sessionmaker() as db:
+        return db.get(Company, c["id"]).decided
+
+
+WEEKS = ["20260501", "20260508", "20260515", "20260522", "20260529", "20260605"]
+
+
+def supplied(gstin: str, ledger: str, mark: str, days: list[str]) -> bytes:
+    return tally(
+        [booked("Our Supplier", gstin, ledger, f"{mark}-{i}", d, "118.00", f"{mark}{i}") for i, d in enumerate(days)]
+    )
+
+
+APRIL = [f"202604{d}" for d in range(10, 20)]
+
+
+def test_masters_then_transactions_in_one_form_are_not_choices(api: Api, bill: tuple[Any, Path]) -> None:
+    ours, theirs = bill[0].buyer.gstin, bill[0].seller.gstin
+    one = api.read(masters(ours, led("Our Supplier", "Sundry Creditors", partygstin=theirs)))
+    two = api.read(supplied(theirs, "Repairs", "r", APRIL), previous=one["import_id"])
+    c = create(api, "In order", two | {"gstins": one["gstins"]}, combined(one["ledger_mapping"], two["ledger_mapping"]))
+    assert chosen(api, c) is None  # nothing was typed by a person
+
+
+def test_a_ledger_added_by_hand_is_not_taken_for_gone(api: Api, bill: tuple[Any, Path]) -> None:
+    spec, pdf = bill
+    theirs = spec.seller.gstin
+    book = masters(spec.buyer.gstin, led("Our Supplier", "Sundry Creditors", partygstin=theirs))
+    c = create(api, spec.buyer.name, api.read(book, supplied(theirs, "Repairs", "r", APRIL)))
+    added = [{"kind": "Ledger", "name": "Machine Upkeep", "under": "Indirect Expenses", "gstin": None}]
+    api.send("PATCH", f"/companies/{c['id']}", {"version": c["version"], "added_masters": added})
+    d = api.upload(c["id"], pdf)
+    api.send("PATCH", f"/documents/{d['id']}/booking", {"version": d["version"], "ledger": "Machine Upkeep"})
+    for files in ([supplied(theirs, "Repairs", "s", ["20260520"])], [book]):  # transactions alone, then masters alone
+        s = api.read(*files, company_id=c["id"])
+        assert not any("no longer in Tally" in n for n in s["notes"])
+        c = take_over(api, c, s)
+        assert c["ledger_mapping"]["purchase_ledger_by_party"] == {"Our Supplier": "Machine Upkeep"}
+
+
+def test_a_supplier_back_on_the_purchase_ledger_is_followed(api: Api, bill: tuple[Any, Path]) -> None:
+    spec, pdf = bill
+    theirs = spec.seller.gstin
+    book = masters(spec.buyer.gstin, led("Our Supplier", "Sundry Creditors", partygstin=theirs))
+    c = create(api, spec.buyer.name, api.read(book, supplied(theirs, "Repairs", "r", APRIL)))
+    s = api.read(supplied(theirs, "Purchase", "p", WEEKS), company_id=c["id"])
+    assert any("The new way is used" in n for n in s["notes"])
+    c = take_over(api, c, s)
+    assert c["ledger_mapping"]["purchase_ledger_by_party"] == {"Our Supplier": "*"}
+    d = api.upload(c["id"], pdf)
+    assert "Repairs" not in [e["ledger"] for e in api.get(f"/documents/{d['id']}/booking")["entries"]]
+
+
+def test_a_ledger_gone_from_tally_holds_the_bills_that_use_it(api: Api, bill: tuple[Any, Path]) -> None:
+    spec, pdf = bill
+    theirs = spec.seller.gstin
+
+    def book(*more: dict[str, Any]) -> bytes:
+        return masters(spec.buyer.gstin, led("Our Supplier", "Sundry Creditors", partygstin=theirs), *more)
+
+    old = book(led("Courier", "Indirect Expenses", guid="x1"))
+    c = create(api, spec.buyer.name, api.read(old, supplied(theirs, "Courier", "c", APRIL)))
+    waiting = api.upload(c["id"], pdf)
+    assert not any(i["code"] == "gone_from_tally" for i in waiting["extraction"]["issues"])
+    s = api.read(book(led("Postage and Courier", "Indirect Expenses", guid="x2")), company_id=c["id"])
+    assert any("No longer in Tally" in n and "“Courier”" in n for n in s["notes"])
+    c = take_over(api, c, s)
+    assert api.get(f"/companies/{c['id']}/memory")["gone"] == ["Our Supplier: bills to “Courier”"]
+    d = api.get(f"/documents/{waiting['id']}")
+    held = next(i["message"] for i in d["extraction"]["issues"] if i["code"] == "gone_from_tally")
+    assert d["status"] == "needs_review" and "“Courier”, which Tally no longer has" in held
+    # another ledger chosen in review settles it
+    url = f"/documents/{d['id']}/booking"
+    out = api.send("PATCH", url, {"version": d["version"], "ledger": "Postage and Courier"})
+    d = api.get(f"/documents/{d['id']}")
+    assert d["version"] == out["version"]
+    assert not any(i["code"] == "gone_from_tally" for i in d["extraction"]["issues"])
+    assert api.get(f"/companies/{c['id']}/memory")["gone"] == []
+
+
+def test_inventory_masters_alone_keep_what_is_known_of_ledgers(api: Api, bill: tuple[Any, Path]) -> None:
+    ours, theirs = bill[0].buyer.gstin, bill[0].seller.gstin
+    party = led("Our Supplier", "Sundry Creditors", partygstin=theirs)
+    book = masters(ours, party, led("Courier", "Indirect Expenses", guid="x1"))
+    c = create(api, "In parts", api.read(book, supplied(theirs, "Courier", "c", APRIL)))
+    items = tally([{"metadata": {"type": "Stock Item", "name": "Pipe"}, "guid": "s1"}])
+    c = take_over(api, c, api.read(items, company_id=c["id"]))
+    names = api.get(f"/companies/{c['id']}/masters")["names"]
+    assert "Courier" in names["Ledger"] and names["Stock item"] == ["Pipe"]
+    s = api.read(masters(ours, party, led("Courier Charges", "Indirect Expenses", guid="x1")), company_id=c["id"])
+    assert s["renamed"] == {"Ledger": {"Courier": "Courier Charges"}}
+
+
+def test_old_bills_do_not_judge_a_bill_of_today(api: Api, bill: tuple[Any, Path]) -> None:
+    spec, pdf = bill
+    theirs = spec.seller.gstin
+    book = masters(spec.buyer.gstin, led("Our Supplier", "Sundry Creditors", partygstin=theirs))
+    old = [booked("Our Supplier", theirs, "Repairs", f"O-{i}", f"202204{i + 10}", "1.18", f"g{i}") for i in range(6)]
+    c = create(api, spec.buyer.name, api.read(book, tally(old)))
+    d = api.upload(c["id"], pdf)
+    assert not any(i["code"] == "unusual_total" for i in d["extraction"]["issues"])
+    assert api.get(f"/documents/{d['id']}/booking")["history"] is None
+
+
+# ---------------------------------------------------------------------------------------- and on its second look
+PIPE = {"metadata": {"type": "Stock Item", "name": "Pipe"}, "baseunits": "Nos"}
+
+
+def form_after(api: Api, sug: Any, c: Any = None) -> dict[str, Any]:
+    """The settings the company form shows after a reading."""
+    now = api.get(f"/companies/{c['id']}")["ledger_mapping"] if c else {}
+    return as_applied(now, Suggestion.model_validate(sug), keep_answers=c is not None)
+
+
+def store(api: Api, c: Any, sug: Any, **typed: Any) -> Any:
+    now = api.get(f"/companies/{c['id']}")
+    body = {"version": now["version"], "ledger_mapping": form_after(api, sug, c) | typed}
+    return api.send("PATCH", f"/companies/{c['id']}", {**body, "tally_import_id": sug["import_id"]})
+
+
+def months(ledger: str, month: int, count: int, mark: str, party: str = "Our Supplier") -> list[dict[str, Any]]:
+    days = [f"2026{month:02d}{i + 1:02d}" for i in range(count)]
+    return [booked(party, None, ledger, f"{mark}-{i}", d, "118.00", f"{mark}{i}") for i, d in enumerate(days)]
+
+
+def with_stock(v: dict[str, Any], godown: str = "Main Location") -> dict[str, Any]:
+    line = {
+        "stockitemname": "Pipe",
+        "amount": "-118.00",
+        "accountingallocations": [{"ledgername": "Purchase", "amount": "-118.00"}],
+        "batchallocations": [{"godownname": godown}],
+    }
+    return {**v, "allinventoryentries": [line], "ledgerentries": v["ledgerentries"][:1]}
+
+
+def with_gst(v: dict[str, Any], ledger: str, half: str) -> dict[str, Any]:
+    total = 100 + 2 * Decimal(half)
+    rows = [("Our Supplier", f"{total:.2f}"), (ledger, "-100.00"), ("CGST", f"-{half}"), ("SGST", f"-{half}")]
+    return {**v, "ledgerentries": [{"ledgername": n, "amount": a} for n, a in rows]}
+
+
+def godown(name: str, **kw: Any) -> dict[str, Any]:
+    return {"metadata": {"type": "Godown", "name": name}, **kw}
+
+
+SUPPLIER = led("Our Supplier", "Sundry Creditors")
+
+
+def test_an_answer_against_the_files_is_kept_though_it_is_the_usual_one(api: Api, bill: tuple[Any, Path]) -> None:
+    s = api.read(masters(bill[0].buyer.gstin, SUPPLIER, PIPE))
+    assert form_after(api, s)["use_inventory"] is True  # proposed: Tally has stock items
+    c = create(api, "Answered", s, form_after(api, s) | {"use_inventory": False})
+    assert "use_inventory" in chosen(api, c)
+    s = api.read(tally([with_stock(v) for v in months("Purchase", 6, 3, "s")]), company_id=c["id"])
+    assert any("Kept as chosen: goods bills as amounts only" in n for n in s["notes"])
+    assert store(api, c, s)["ledger_mapping"]["use_inventory"] is False
+
+
+def test_putting_a_setting_back_in_the_form_is_a_choice(api: Api, bill: tuple[Any, Path]) -> None:
+    first = api.read(masters(bill[0].buyer.gstin, SUPPLIER), tally(months("Purchase", 4, 6, "a")))
+    c = create(api, "Put back", first, form_after(api, first))
+    assert chosen(api, c) is None
+    s = api.read(tally([with_stock(v) for v in months("Purchase", 6, 28, "s")]), company_id=c["id"])
+    assert any("Changed by these files: goods bills with stock items" in n for n in s["notes"])
+    c = store(api, c, s, use_inventory=False)  # back to what it was
+    assert list(chosen(api, c)) == ["use_inventory"]
+
+
+def test_an_open_question_changes_nothing_and_says_nothing(api: Api, bill: tuple[Any, Path]) -> None:
+    book = masters(bill[0].buyer.gstin, SUPPLIER, led("Purchase B", "Purchase Accounts"))
+    first = api.read(book, tally([with_gst(v, "Purchase", "9.00") for v in months("Purchase", 4, 6, "a")]))
+    c = create(api, "Question", first, form_after(api, first))
+    s = api.read(tally([with_gst(v, "Purchase B", "9.00") for v in months("Purchase", 6, 9, "b")]), company_id=c["id"])
+    assert "ledger:purchase" in [q["id"] for q in s["questions"]]
+    assert not any("Changed by these files" in n for n in s["notes"])
+    after = store(api, c, s)["ledger_mapping"]
+    assert after["purchase_ledger"] == c["ledger_mapping"]["purchase_ledger"] == "Purchase"
+    assert chosen(api, c) is None  # the form kept it, nobody chose it
+
+
+def test_one_ledger_for_every_rate_ends_the_ledgers_per_rate(api: Api, bill: tuple[Any, Path]) -> None:
+    rated = [led("Purchase 5%", "Purchase Accounts"), led("Purch GST 18%", "Purchase Accounts")]
+    old = [with_gst(v, "Purchase 5%", "2.50") for v in months("Purchase", 4, 5, "a")]
+    old += [with_gst(v, "Purch GST 18%", "9.00") for v in months("Purchase", 4, 5, "b")]
+    first = api.read(masters(bill[0].buyer.gstin, SUPPLIER, *rated), tally(old))
+    c = create(api, "Rates", first, form_after(api, first))
+    assert c["ledger_mapping"]["overrides"] == {"purchase:18": "Purch GST 18%", "purchase:5": "Purchase 5%"}
+    new = [with_gst(v, "Purchase", "9.00") for m in (6, 7) for v in months("Purchase", m, 28, f"c{m}")]
+    s = api.read(tally(new), company_id=c["id"])
+    assert any("purchase at 18% to “Purchase”. Before: purchase at 18% to “Purch GST 18%”" in n for n in s["notes"])
+    # no bill at 5% went elsewhere, so that one stands
+    after = store(api, c, s)["ledger_mapping"]
+    assert after["overrides"] == {"purchase:18": "Purchase", "purchase:5": "Purchase 5%"}
+
+
+def test_a_new_supplier_does_not_get_last_years_ledger(api: Api, bill: tuple[Any, Path]) -> None:
+    ours, other = bill[0].buyer.gstin, led("New Supplier", "Sundry Creditors")
+    first = api.read(
+        masters(ours, SUPPLIER, led("Freight", "Direct Expenses", guid="p1")), tally(months("Freight", 1, 3, "x"))
+    )
+    c = create(api, "Year end", first, form_after(api, first))
+    now = [led("Freight 2025-26", "Direct Expenses", guid="p1"), led("Freight", "Direct Expenses", guid="p2")]
+    bills = months("Freight 2025-26", 1, 3, "x") + months("Freight 2025-26", 3, 4, "n", "New Supplier")
+    s = api.read(masters(ours, SUPPLIER, other, *now), tally(bills), company_id=c["id"])
+    rules = store(api, c, s)["ledger_mapping"]["purchase_ledger_by_party"]
+    assert rules == {"Our Supplier": "Freight", "New Supplier": "Freight"}
+
+
+def test_a_godown_gone_from_tally_does_not_come_back(api: Api, bill: tuple[Any, Path]) -> None:
+    ours = bill[0].buyer.gstin
+    old = tally([with_stock(v, "Shop") for v in months("Purchase", 4, 6, "x")])
+    first = api.read(masters(ours, SUPPLIER, godown("Main Location"), godown("Shop")), old)
+    c = create(api, "Godown", first, form_after(api, first))
+    c = api.send(
+        "PATCH",
+        f"/companies/{c['id']}",
+        {"version": c["version"], "ledger_mapping": {**c["ledger_mapping"], "godown": "Showroom"}},
+    )
+    book = masters(ours, SUPPLIER, godown("Main Location", guid="g1"), godown("Showroom", guid="g2"))
+    s = api.read(book, company_id=c["id"])
+    assert not any("Shop”" in n for n in s["notes"])
+    c = store(api, c, s)
+    assert c["ledger_mapping"]["godown"] == "Showroom" and not c["ledger_mapping"]["godown_by_party"]
+
+
+@pytest.mark.parametrize("way", ["form", "list", "follow"])
+def test_a_held_bill_is_let_go_when_the_cause_is(api: Api, bill: tuple[Any, Path], way: str) -> None:
+    spec, pdf = bill
+    theirs = spec.seller.gstin
+    party = led("Our Supplier", "Sundry Creditors", partygstin=theirs)
+    first = api.read(
+        masters(spec.buyer.gstin, party, led("Courier", "Indirect Expenses")), supplied(theirs, "Courier", "c", APRIL)
+    )
+    c = create(api, spec.buyer.name, first, form_after(api, first))
+    d = api.upload(c["id"], pdf)
+    c = store(api, c, api.read(masters(spec.buyer.gstin, party), company_id=c["id"]))
+
+    def held() -> bool:
+        return any(i["code"] == "gone_from_tally" for i in api.get(f"/documents/{d['id']}")["extraction"]["issues"])
+
+    assert held()
+    added = [{"kind": "Ledger", "name": "Courier", "under": "Indirect Expenses", "gstin": None}]
+    if way == "form":
+        api.send("PATCH", f"/companies/{c['id']}", {"version": c["version"], "added_masters": added})
+    elif way == "list":
+        api.send("POST", f"/companies/{c['id']}/masters", {"masters": added})
+    else:
+        # transactions since then show another ledger; Follow Tally takes it
+        s = api.read(supplied(theirs, "Repairs", "r", WEEKS), company_id=c["id"])
+        c = store(api, c, s, purchase_ledger_by_party={"Our Supplier": "Courier"})
+        assert held()
+        body = {"version": c["version"], "key": "purchase_ledger_by_party", "name": "Our Supplier"}
+        api.send("POST", f"/companies/{c['id']}/memory/follow", body)
+    assert not held()
+
+
+def test_accounting_masters_alone_keep_what_is_known_of_items(api: Api, bill: tuple[Any, Path]) -> None:
+    ours = bill[0].buyer.gstin
+    first = api.read(masters(ours, SUPPLIER, PIPE, {"metadata": {"type": "Unit", "name": "Nos"}}))
+    c = create(api, "Items", first, form_after(api, first))
+    store(api, c, api.read(masters(ours, SUPPLIER), company_id=c["id"]))
+    with api.state.sessionmaker() as db:
+        kept = db.get(Company, c["id"]).tally_masters
+    assert kept["item_units"] == {"Pipe": "Nos"} and kept["counts"]["stock_items"] == 1

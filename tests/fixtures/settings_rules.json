@@ -1,0 +1,341 @@
+{
+  "about": "Rules kept twice, in company_memory.py and lib/tally.ts. Both test suites read this file.",
+  "renamed": {
+    "Ledger": {
+      "Rent": "Office Rent",
+      "A": "A Ltd",
+      "X": "Y",
+      "Y": "X"
+    },
+    "Godown": {
+      "Shop": "Showroom"
+    },
+    "Stock item": {
+      "P": "Pipe"
+    },
+    "Unit": {
+      "Nos": "Numbers"
+    },
+    "Voucher type": {
+      "Purchase": "GST Purchase"
+    }
+  },
+  "before": {
+    "sales_ledger": "X",
+    "round_off_ledger": "Y",
+    "purchase_ledger": "Rent",
+    "sales_ledger_interstate": null,
+    "godown": "Shop",
+    "use_inventory": true,
+    "narration_template": "Rent",
+    "overrides": {
+      "sales:18": "X"
+    },
+    "purchase_ledger_by_sac": {
+      "9967": "Rent"
+    },
+    "purchase_ledger_by_party": {
+      "A": "Rent",
+      "B": "*"
+    },
+    "party_ledger_by_gstin": {
+      "G1": "A"
+    },
+    "party_ledger_by_name": {
+      "Rent": "A"
+    },
+    "tds_nature_by_ledger": {
+      "Rent": "Rent"
+    },
+    "tds_parties": {
+      "A": {
+        "deductee": "Rent",
+        "has_pan": true
+      }
+    },
+    "foreign_currency_ledgers": {
+      "A": "USD"
+    },
+    "godown_by_party": {
+      "A": "Shop"
+    },
+    "stock_item_by_description": {
+      "P": "P"
+    },
+    "voucher_type_names": {
+      "purchase": "Purchase"
+    },
+    "unit_aliases": {
+      "Nos": "Nos"
+    },
+    "tds_natures": {
+      "Rent": {
+        "ledger": "Rent",
+        "rate": "10"
+      }
+    },
+    "batch_items": [
+      "P",
+      "Q"
+    ]
+  },
+  "after_renames": {
+    "sales_ledger": "Y",
+    "round_off_ledger": "X",
+    "purchase_ledger": "Office Rent",
+    "sales_ledger_interstate": null,
+    "godown": "Showroom",
+    "use_inventory": true,
+    "narration_template": "Rent",
+    "overrides": {
+      "sales:18": "Y"
+    },
+    "purchase_ledger_by_sac": {
+      "9967": "Office Rent"
+    },
+    "purchase_ledger_by_party": {
+      "A Ltd": "Office Rent",
+      "B": "*"
+    },
+    "party_ledger_by_gstin": {
+      "G1": "A Ltd"
+    },
+    "party_ledger_by_name": {
+      "Rent": "A Ltd"
+    },
+    "tds_nature_by_ledger": {
+      "Office Rent": "Rent"
+    },
+    "tds_parties": {
+      "A Ltd": {
+        "deductee": "Rent",
+        "has_pan": true
+      }
+    },
+    "foreign_currency_ledgers": {
+      "A Ltd": "USD"
+    },
+    "godown_by_party": {
+      "A Ltd": "Showroom"
+    },
+    "stock_item_by_description": {
+      "P": "Pipe"
+    },
+    "voucher_type_names": {
+      "purchase": "GST Purchase"
+    },
+    "unit_aliases": {
+      "Nos": "Numbers"
+    },
+    "tds_natures": {
+      "Rent": {
+        "ledger": "Office Rent",
+        "rate": "10"
+      }
+    },
+    "batch_items": [
+      "Pipe",
+      "Q"
+    ]
+  },
+  "suggested": {
+    "sales_ledger": "New Sales",
+    "purchase_ledger_by_party": {
+      "A": "*"
+    },
+    "overrides": {
+      "sales:5": "Sales 5"
+    },
+    "tds_natures": {
+      "Fees": {
+        "ledger": "F"
+      }
+    },
+    "godown": "Main Location"
+  },
+  "after_suggestion": {
+    "sales_ledger": "New Sales",
+    "round_off_ledger": "Y",
+    "purchase_ledger": "Rent",
+    "sales_ledger_interstate": null,
+    "godown": "Main Location",
+    "use_inventory": true,
+    "narration_template": "Rent",
+    "overrides": {
+      "sales:18": "X",
+      "sales:5": "Sales 5"
+    },
+    "purchase_ledger_by_sac": {
+      "9967": "Rent"
+    },
+    "purchase_ledger_by_party": {
+      "A": "*",
+      "B": "*"
+    },
+    "party_ledger_by_gstin": {
+      "G1": "A"
+    },
+    "party_ledger_by_name": {
+      "Rent": "A"
+    },
+    "tds_nature_by_ledger": {
+      "Rent": "Rent"
+    },
+    "tds_parties": {
+      "A": {
+        "deductee": "Rent",
+        "has_pan": true
+      }
+    },
+    "foreign_currency_ledgers": {
+      "A": "USD"
+    },
+    "godown_by_party": {
+      "A": "Shop"
+    },
+    "stock_item_by_description": {
+      "P": "P"
+    },
+    "voucher_type_names": {
+      "purchase": "Purchase"
+    },
+    "unit_aliases": {
+      "Nos": "Nos"
+    },
+    "tds_natures": {
+      "Rent": {
+        "ledger": "Rent",
+        "rate": "10"
+      },
+      "Fees": {
+        "ledger": "F"
+      }
+    },
+    "batch_items": [
+      "P",
+      "Q"
+    ]
+  },
+  "reading": {
+    "current": {
+      "purchase_ledger": "Purchase",
+      "use_inventory": false,
+      "overrides": {
+        "sales": "Sales {A}",
+        "sales:5": "Five"
+      }
+    },
+    "ledger_mapping": {
+      "purchase_ledger": "Purchase B",
+      "bill_by_bill": false,
+      "overrides": {
+        "sales": "Sales {B}"
+      }
+    },
+    "questions": [
+      {
+        "id": "ledger:purchase",
+        "text": "?",
+        "help": null,
+        "default": 0,
+        "options": [
+          {
+            "label": "B",
+            "detail": null,
+            "apply": {
+              "purchase_ledger": "Purchase B"
+            }
+          },
+          {
+            "label": "A",
+            "detail": null,
+            "apply": {
+              "purchase_ledger": "Purchase"
+            }
+          }
+        ]
+      },
+      {
+        "id": "ledger:sales",
+        "text": "?",
+        "help": null,
+        "default": 0,
+        "options": [
+          {
+            "label": "B",
+            "detail": null,
+            "apply": {
+              "overrides": {
+                "sales": "Sales {B}"
+              }
+            }
+          },
+          {
+            "label": "A",
+            "detail": null,
+            "apply": {
+              "overrides": {
+                "sales": "Sales {A}"
+              }
+            }
+          }
+        ]
+      },
+      {
+        "id": "tds",
+        "text": "?",
+        "help": null,
+        "default": null,
+        "options": [
+          {
+            "label": "x",
+            "detail": null,
+            "apply": {
+              "deduct_tds": true
+            }
+          },
+          {
+            "label": "y",
+            "detail": null,
+            "apply": {
+              "deduct_tds": false
+            }
+          }
+        ]
+      },
+      {
+        "id": "stock",
+        "text": "?",
+        "help": null,
+        "default": 0,
+        "options": [
+          {
+            "label": "x",
+            "detail": null,
+            "apply": {
+              "use_inventory": true
+            }
+          }
+        ]
+      }
+    ]
+  },
+  "after_reading": {
+    "purchase_ledger": "Purchase",
+    "use_inventory": true,
+    "bill_by_bill": false,
+    "overrides": {
+      "sales": "Sales {A}",
+      "sales:5": "Five"
+    }
+  },
+  "after_first_reading": {
+    "purchase_ledger": "Purchase B",
+    "use_inventory": true,
+    "bill_by_bill": false,
+    "overrides": {
+      "sales": "Sales {B}",
+      "sales:5": "Five"
+    }
+  }
+}

@@ -37,8 +37,10 @@ from tally_templates.transactions import (
     Habit,
     Learned,
     LedgerBook,
+    Renames,
     rename_bill,
     renames,
+    replaced,
     still_counted,
     with_earlier,
 )
@@ -49,6 +51,7 @@ from .db import Company, TallyBill, utcnow
 IN_TALLY = "already_in_tally"
 _KEY_LEN = 80
 _INSERT_ROWS = 2000
+_MAX_GONE = 2000
 _LEARNED_COUNTS = ("vouchers", "bills", "suppliers_learned", "bills_before")
 
 
@@ -64,7 +67,8 @@ class Before:
     bills: Sequence[BookedBill] = ()  # the company's past bills (``stored_bills``)
     # transactions read a moment ago in the same form and not saved yet: they stay, beside those read now
     pending: dict[str, Any] | None = None
-    added: Iterable[str] = ()  # ledgers added by hand since the masters were read
+    added: Iterable[str] = ()  # ledgers added by hand since the masters were read …
+    added_godowns: Iterable[str] = ()  # … and godowns
 
 
 def read_company_files(
@@ -90,7 +94,9 @@ def read_company_files(
                 "with the transactions.",
             )
         ids = kept.get("ids") or {}
-    renamed = renames((before.saved or {}).get("ids") or {}, ids)
+    ids = {**(kept.get("ids") or {}), **{k: v for k, v in ids.items() if v}}  # a file of some kinds only
+    saved = before.saved or {}
+    renamed = renames(saved.get("ids") or {}, ids)
 
     pending = before.pending or {}
     waiting = [BookedBill.model_validate(b) for b in pending.get("bills") or []]
@@ -105,22 +111,49 @@ def read_company_files(
     learned: Learned | None = None
     notes: list[str] = []
     if data.has_masters:
-        book = ledger_book(data.masters)
-        parties = [led.name for led in data.masters.ledgers if led.tds_applicable]
+        has_ledgers = bool(data.masters.ledgers) or not (kept.get("book") and names_kept.get("Ledger"))
+        if has_ledgers:
+            book = ledger_book(data.masters)
+            parties = [led.name for led in data.masters.ledgers if led.tds_applicable]
+        else:  # Inventory Masters on their own: the ledgers read before stand
+            book = LedgerBook.model_validate({**kept["book"], "ledgers": names_kept["Ledger"]})
+            parties = list(kept.get("tds_parties") or [])
+        read_names = master_names(data.masters)
+        names_now = {k: v or names_kept.get(k) or [] for k, v in read_names.items()}
+        book.godowns = names_now["Godown"]
         learned = learn_from(data, book, parties, earlier) if data.voucher_count else _recalled(earlier, book)
         sug = suggest(data.masters, learned)
         keep: dict[str, Any] = {
             "imported_at": now,
-            "counts": {k: v for k, v in sug.counts.items() if k not in _LEARNED_COUNTS},
-            "names": master_names(data.masters),
+            "counts": _counts(sug.counts, kept, read_names),
+            "names": names_now,
             "gst_rates": gst_rates(data.masters),
             "item_units": item_units(data.masters),
-            "book": book.model_dump(mode="json", exclude={"ledgers"}),  # every ledger name is under "names"
+            "book": book.model_dump(mode="json", exclude={"ledgers", "godowns"}),  # these are under "names"
             "tds_parties": parties,
             "ids": ids,
         }
+        if not read_names["Stock item"] and names_kept.get("Stock item"):  # Accounting Masters on their own
+            keep["item_units"] = kept.get("item_units") or {}
+            keep["gst_rates"] = _with_item_rates(keep["gst_rates"], kept.get("gst_rates") or {})
+        keep["gone"] = _gone(saved, keep["names"], renamed)
+        new_owner = replaced(saved.get("ids") or {}, ids)
+        keep["replaced"] = _still_replaced(saved.get("replaced") or {}, renamed, new_owner)
+        for old_now, name in (new_owner.get("Ledger") or {}).items():
+            notes.append(
+                f"“{name}” is called “{old_now}” in Tally now, and there is a new “{name}”. Bills go on to the new "
+                f"“{name}”. If they belong in “{old_now}”, change it in the ledger settings."
+            )
     else:
-        book = LedgerBook.model_validate({**kept["book"], "ledgers": [*names_kept["Ledger"], *before.added]})
+        book = LedgerBook.model_validate(
+            {
+                **kept["book"],
+                "ledgers": [*names_kept["Ledger"], *before.added],
+                "godowns": [*(names_kept.get("Godown") or []), *before.added_godowns]
+                if names_kept.get("Godown")
+                else [],
+            }
+        )
         parties = [*(kept.get("tds_parties") or []), *before.tds_parties]
         learned = learn_from(data, book, parties, earlier)
         sug = suggest_later(book, learned, names_kept.get("Godown") or [], tds_set=bool(parties))
@@ -157,8 +190,56 @@ def read_company_files(
     return sug, keep, learned
 
 
+_COUNTS_OF = {
+    "Ledger": ("ledgers", "parties_linked"),
+    "Stock item": ("stock_items", "stock_item_rates"),
+    "Unit": ("units",),
+    "Godown": ("godowns",),
+    "Voucher type": ("voucher_types",),
+}
+
+
+def _counts(read: Mapping[str, int], kept: Mapping[str, Any], names: Mapping[str, list[str]]) -> dict[str, int]:
+    """How many of each kind Tally has. A kind the file does not hold keeps its count, as it keeps its names."""
+    out = {k: v for k, v in read.items() if k not in _LEARNED_COUNTS}
+    was, had = kept.get("counts") or {}, kept.get("names") or {}
+    for kind, keys in _COUNTS_OF.items():
+        if not names.get(kind) and had.get(kind):
+            out |= {k: was[k] for k in keys if k in was}
+    return out
+
+
+def _with_item_rates(read: Mapping[str, dict[str, str]], kept: Mapping[str, Any]) -> dict[str, dict[str, str]]:
+    """The GST rates of the ledgers just read, with the item rates read before. An HSN they disagree on is left out."""
+    new, old = read.get("hsn") or {}, kept.get("hsn") or {}
+    hsn = {h: r for h, r in {**old, **new}.items() if old.get(h, r) == new.get(h, r)}
+    return {"items": dict(kept.get("items") or {}), "hsn": dict(sorted(hsn.items()))}
+
+
+def _gone(saved: Mapping[str, Any], names: Mapping[str, list[str]], renamed: Renames) -> dict[str, list[str]]:
+    """Names Tally had at an earlier reading and does not have now (deleted there, or renamed before ids were kept)."""
+    out: dict[str, list[str]] = {}
+    for kind, now in names.items():
+        if not now:
+            continue
+        has = {name_key(n) for n in now}
+        old = [*((saved.get("gone") or {}).get(kind) or []), *((saved.get("names") or {}).get(kind) or [])]
+        lost = [n for n in dict.fromkeys(old) if name_key(n) not in has and n not in renamed.get(kind, {})]
+        if lost:
+            out[kind] = lost[-_MAX_GONE:]
+    return out
+
+
+def _still_replaced(old: Renames, renamed: Renames, new: Renames) -> Renames:
+    out: Renames = {}
+    for kind in {*old, *new}:
+        now = renamed.get(kind, {})
+        out[kind] = {now.get(a, a): now.get(b, b) for a, b in old.get(kind, {}).items()} | new.get(kind, {})
+    return out
+
+
 # used while the company form is open, and gone once it is saved
-_ONLY_WHILE_READING = ("bills", "reads", "renamed", "suggested")
+_ONLY_WHILE_READING = ("bills", "reads", "renamed", "suggested", "open")
 
 
 def reads_of(kept: Mapping[str, Any]) -> list[dict[str, Any]]:
@@ -212,6 +293,7 @@ class Attached:
     reads: list[dict[str, Any]]  # the kinds and periods those bills are the record for
     renamed: dict[str, dict[str, str]]  # names changed in Tally since the last reading
     suggested: dict[str, Any]  # the settings the files suggested
+    open: list[str]  # the settings under a question they left open
 
 
 def attach(current: dict[str, Any] | None, imported: dict[str, Any]) -> Attached:
@@ -229,7 +311,14 @@ def attach(current: dict[str, Any] | None, imported: dict[str, Any]) -> Attached
         if p["date_from"] and p not in periods:
             periods.append(p)
     data["periods"] = periods[-MAX_PERIODS:]
-    return Attached(data, imported.get("bills"), reads, imported.get("renamed") or {}, imported.get("suggested") or {})
+    return Attached(
+        masters=data,
+        bills=imported.get("bills"),
+        reads=reads,
+        renamed=imported.get("renamed") or {},
+        suggested=imported.get("suggested") or {},
+        open=imported.get("open") or [],
+    )
 
 
 def store_bills(db: DbSession, company_id: str, bills: list[dict[str, Any]], reads: list[dict[str, Any]]) -> None:

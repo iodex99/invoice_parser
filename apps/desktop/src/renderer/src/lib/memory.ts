@@ -65,7 +65,7 @@ export function toLookAt(list: readonly MemorySupplier[]): MemorySupplier[] {
 }
 
 // ---------------------------------------------------------------- review
-/** "12 bills in the last year, ₹900 to ₹1,180, usually to Freight Inward (11 of 12)." */
+/** "12 bills in Tally from 03-04-2026 to 19-08-2026, ₹900 to ₹1,180, to Freight Inward (11 of 12) …" */
 export function historyLine(h: PartyHistory, side: 'purchase' | 'sales' | null): string {
   const size =
     h.low && h.high ? (h.low === h.high ? `, ₹${formatIndian(h.low)}` : `, ₹${formatIndian(h.low)} to ₹${formatIndian(h.high)}`) : '';
@@ -76,7 +76,8 @@ export function historyLine(h: PartyHistory, side: 'purchase' | 'sales' | null):
     : h.ledgers.length === 1
       ? `, to ${top.ledger === '*' ? 'the purchase ledger' : top.ledger}`
       : `, to ${h.ledgers.map((x) => `${x.ledger === '*' ? 'the purchase ledger' : x.ledger} (${x.bills} of ${total})`).join(', ')}`;
-  return `${n(h.bills, 'bill')} in Tally over the last year${size}${where}.`;
+  const when = h.date_from === h.date_to ? `on ${h.date_from}` : `from ${h.date_from} to ${h.date_to}`;
+  return `${n(h.bills, 'bill')} in Tally ${when}${size}${where}.`;
 }
 
 /** Names to offer for an item Tally does not have under the printed name: those that look alike, then what this party

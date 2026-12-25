@@ -115,8 +115,10 @@ The **Dashboard** shows a getting-started checklist. Work through it top to bott
 
    **What the app then does with a bill:**
    * a bill that is **in Tally already** is marked *Needs review* and says which voucher it matches;
-   * a total more than five times the party's largest bill of the last year (when Tally has five or more) is marked
-     *Needs review*: often a digit or decimal point was misread. If the total is right, approve it;
+   * a total more than five times the party's largest bill in Tally (when there are five or more within a year of this
+     bill) is marked *Needs review*: often a digit or decimal point was misread. If the total is right, approve it;
+   * a bill that would use a ledger, voucher type or godown that is no longer in Tally is marked *Needs review*, until
+     another one is chosen;
    * in review, the party's past bills are summed up under the entry: how many, their usual size and the ledgers they
      went to. *Change* offers those ledgers first, and an item Tally does not know offers the party's earlier items;
    * an invoice line whose GST rate differs from the stock item's in Tally is marked *Needs review*;
@@ -132,11 +134,17 @@ The **Dashboard** shows a getting-started checklist. Work through it top to bott
    Transactions of the same period replace those read before. Several periods can be read one after the other before
    saving; all of them count.
    * **Names changed in Tally are followed.** A ledger, party, item, godown or voucher type renamed there gets its new
-     name in the settings, in what was learned, and in bills not exported yet. A ledger deleted in Tally is no longer
-     suggested. This works from the second reading of the masters with this version on; the first one notes which
-     name is which.
-   * **A change in how the firm works is noticed.** When the last five bills or more all go a new way that was rare
-     before, the new way is taken and the app says since when.
+     name in the settings, in what was learned, and in bills not exported yet. This works from the second reading of the
+     masters with this version on; the first one notes which name is which. When a new ledger was made under the old
+     name, as at a year end (*Purchase* became *Purchase 2025-26*, and there is a new *Purchase*), bills go to the new
+     one, and the app says so.
+   * **Names deleted in Tally are pointed out** when a setting still uses them. Bills not approved yet that would use
+     them are held; for bills approved before, the export lists the missing names.
+   * **A supplier's new ledger is followed** when its bills of at least five different days, over a month or longer, all
+     went there. For settings that touch every bill (stock items, the sales and purchase ledgers, voucher types, bill by
+     bill) a recent change is only told: a batch of service bills must not switch a company's goods bills. Change the
+     setting yourself if it is the new way. TDS stays on while any bill in Tally shows it deducted.
+   * **Every setting a reading changes is listed** under *Worth a look*, with what it was before.
    * **Choices made on purpose are kept:** ledger settings changed by hand, export answers kept as the usual way, and a
      supplier's ledger chosen in review. Where the files show otherwise, *Worth a look* says so and leaves the choice
      to you.

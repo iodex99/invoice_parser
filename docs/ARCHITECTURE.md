@@ -98,20 +98,32 @@ pdfium (page pictures and file checks) is not thread safe. Every use in a proces
   A file read again replaces the bills of its period (kinds and dates), and bills over a year older than the newest
   stop counting. Masters read again on their own count the stored bills
   too (`transactions.with_earlier`, `tally_files.stored_bills`);
-* a change of ways is followed: when the latest five or more bills all go one way that at most 20% of those before
-  did, only they count (`transactions._settle`), and the reading says so;
+* a change of ways is noticed when the bills of the latest five or more days, over 30 days or longer, all go one way that
+  at most 20% of those before did (`transactions._change`). For one supplier's ledger or godown only those bills then
+  count. For the whole company it is only told, never applied: the latest bills may be of another kind. TDS on one bill
+  shows that it is deducted on the bill; bills without it may be under the limit (`company_memory.tds_way`);
+* a suggestion can add and overwrite, not remove, so a return to the usual way is written out (`say_usual_ways`), and
+  every setting a reading changes is told with its old value (`tell_changes`). Under an open question the form keeps
+  the company's answer, so nothing is told there (`as_applied`, the form's `applyReading`);
 * master names are followed by Tally's own ids (`guid`, kept in `tally_masters.ids`). The same id under a new name is a
   rename: the form renames its settings (`lib/tally.ts renameNames`), and on save the server renames the past bills,
   `companies.decided` and the ledger chosen on bills not exported yet (`company_memory.rename_kept`). Names Tally no
-  longer has are not counted (`transactions.in_tally_now`);
+  longer has are not counted (`transactions.in_tally_now`) and are kept in `tally_masters.gone`: a bill that would use
+  one gets the warning `gone_from_tally`, looked at again when files, settings or hand-added names change. A master
+  whose old name a new one took over (a year end) is not followed, and suggestions name the new one
+  (`transactions.replaced`, `keep_replaced`);
+* the rules kept on both sides (`rename_mapping`/`renameNames`, `combined`/`mergeMapping`,
+  `as_applied`/`applyReading`) are tested against one file,
+  `tests/fixtures/settings_rules.json`;
 * what a person chose on purpose (a setting changed by hand in the company form, an export's answers kept as the
-  company's usual way, a supplier's ledger or a party chosen in review) is noted in `companies.decided`. Reading files
+  company's usual way, a supplier's ledger or a party chosen in review) is noted in `companies.decided`; so is an answer
+  that differs from what the files proposed, even when it is what every company starts with. Reading files
   again does not change those settings; the reading says where the files differ (`company_memory.keep_decisions`), and
   the export still asks every time;
 * `GET /companies/{id}/memory` shows each setting beside the bills that support it, and
   `POST /companies/{id}/memory/follow` ends a choice and takes Tally's way;
-* in review, `booking.history` sums up the party's past year. A total over five times the largest of at least five
-  bills raises the warning `unusual_total`; the value read is never changed;
+* in review, `booking.history` sums up the party's bills within a year of the invoice's date. A total over five times
+  the largest of at least five bills raises the warning `unusual_total`; the value read is never changed;
 * the ledger of a purchase line is chosen in this order: the reviewer's choice for this bill, the supplier's rule, the
   SAC, the purchase ledger;
 * a bill is the same as one in Tally by party and number, or, where Tally has no number, by party, date and total. It is

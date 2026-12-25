@@ -17,6 +17,7 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session as DbSession
 from sqlalchemy.orm.exc import StaleDataError
 from tally_templates.masters import MAX_FILES, TallyMastersError
+from tally_templates.transactions import renames
 from tally_templates.vouchers import LedgerMapping
 
 from . import audit
@@ -33,15 +34,22 @@ from .access import (
     visible,
 )
 from .backup import BackupError, BackupInfo, create_backup, list_backups
-from .company_masters import AddedMasterIn, MasterError, added_out, clean_added, name_key, prune_added
+from .company_masters import AddedMasterIn, MasterError, added_out, clean_added, known_names, name_key, prune_added
 from .company_memory import (
+    as_applied,
+    combined,
     follow_tally,
+    gone_in_use,
+    gone_names,
     keep_decisions,
+    keep_replaced,
     memory_view,
     note_hand_changes,
+    open_settings,
     rename_decided,
     rename_kept,
     rename_mapping,
+    say_usual_ways,
     suggested_settings,
     tell_changes,
 )
@@ -562,7 +570,9 @@ def create_company(body: CompanyIn, p: CanManageCompanies, db: DbDep, app: State
         files = attach(None, _take_tally_import(db, body.tally_import_id, p.user.id))
         c.tally_masters = files.masters
     if body.ledger_mapping:
-        note_hand_changes(c, {}, c.ledger_mapping, files.suggested if files else None)
+        read = files.suggested if files else {}
+        asked = {k for k in (files.open if files else []) if k in body.ledger_mapping and k not in read}
+        note_hand_changes(c, {}, c.ledger_mapping, read, answered=asked)
     if body.added_masters:
         c.added_masters = _added(body.added_masters, None, c.tally_masters, p.user)
     db.add(c)
@@ -638,15 +648,20 @@ def update_company(
     renamed = files.renamed if files else {}
     if renamed:
         details["renamed_in_tally"] = rename_kept(db, c, renamed)
-    if "ledger_mapping" in changed:
+    if "ledger_mapping" in changed or (files is not None and "ledger_mapping" in proposed):
         before = rename_mapping(c.ledger_mapping or {}, renamed)
-        note_hand_changes(c, before, proposed["ledger_mapping"], files.suggested if files else None)
+        # the form keeps the answers given before once files were read for the company; until then it proposes its own
+        standing = files.open if files is not None and c.tally_masters else []
+        note_hand_changes(c, before, proposed["ledger_mapping"], files.suggested if files else None, standing=standing)
     for k in changed:
         setattr(c, k, proposed[k])
     if files is not None and files.bills is not None:
         store_bills(db, c.id, files.bills, files.reads)
         details["tally_bills"] = len(files.bills)
-        details["documents_already_in_tally"] = recheck_open_documents(db, c)
+    if files is not None or ({"ledger_mapping", "added_masters"} & set(changed) and _something_gone(c)):
+        found = recheck_open_documents(db, c)
+        if files is not None and files.bills is not None:
+            details["documents_already_in_tally"] = found
     if changed:
         audit.record(db, "company.updated", user=p.user, entity="company", entity_id=c.id, details=details)
     # who works on it is not part of the company's details: changing it does not change the company's version
@@ -688,6 +703,8 @@ def add_company_masters(company_id: str, body: AddMastersIn, p: CanManageCompani
             entity_id=c.id,
             details={"added": change["added"]},
         )
+        if _something_gone(c):
+            recheck_open_documents(db, c)
     try:
         db.commit()
     except StaleDataError as e:
@@ -749,6 +766,19 @@ def _take_tally_import(db: DbSession, import_id: str, user_id: str) -> dict[str,
     return data
 
 
+def _something_gone(c: Company) -> bool:
+    """Open bills may be held for a name Tally no longer has: a change to the settings or names may settle them."""
+    return bool((c.tally_masters or {}).get("gone"))
+
+
+def _gone_note(settings: list[str]) -> str:
+    more = f"; and {len(settings) - 5} more" if len(settings) > 5 else ""
+    return (
+        f"No longer in Tally, but still used here: {'; '.join(settings[:5])}{more}. Choose others in the ledger "
+        "settings. Bills not approved yet that would use them are held for review."
+    )
+
+
 @router.post("/tally-masters", status_code=201)
 def read_tally_masters(
     p: CanManageCompanies,
@@ -778,6 +808,7 @@ def read_tally_masters(
         # how the company's bills were booked counts from everything read before, not only from these files
         known.bills = stored_bills(db, c.id)
         known.added = [e["name"] for e in c.added_masters or [] if e.get("kind") == "Ledger"]
+        known.added_godowns = [e["name"] for e in c.added_masters or [] if e.get("kind") == "Godown"]
     form = db.get(TallyMasterImport, previous) if previous else None
     if form is not None and form.created_by == p.user.id and not _expired(form):
         known.masters = form.data
@@ -788,10 +819,20 @@ def read_tally_masters(
     except TallyMastersError as e:
         raise api_error(422, e.code, str(e)) from e
     renamed = keep.get("renamed") or {}
+    current: dict[str, Any] | None = None
     if c is not None:
         current = rename_mapping(c.ledger_mapping or {}, renamed)
-        keep_decisions(sug, current, rename_decided(c.decided, renamed) or {}, keep["names"])
-    tell_changes(sug, learned)
+        # only a file of masters says what Tally no longer has; ledgers added by hand since are in Tally too
+        names_now = known_names(keep, c.added_masters) if any(s.label != "Transactions" for s in sug.sources) else None
+        say_usual_ways(sug, current, learned)
+        keep_replaced(sug, current, keep.get("replaced") or {})
+        keep_decisions(sug, current, rename_decided(c.decided, renamed) or {}, names_now)
+        after = Company(tally_masters=keep, added_masters=c.added_masters)
+        settings = as_applied(current, sug, keep_answers=bool(c.tally_masters))
+        if lost := gone_in_use(settings, gone_names(after)):
+            sug.notes.insert(0, _gone_note(lost))
+    answers_stand = c is not None and bool(c.tally_masters)
+    tell_changes(sug, current, learned, keep_answers=answers_stand, replaced=keep.get("replaced"))
     if renamed:
         count = sum(len(v) for v in renamed.values())
         some = [f"“{a}” is now “{b}”" for v in renamed.values() for a, b in v.items()]
@@ -800,7 +841,12 @@ def read_tally_masters(
             f"Renamed in Tally, and followed here: {'; '.join(some[:3])}"
             + (f"; and {count - 3} more." if count > 3 else "."),
         )
-    keep["suggested"] = suggested_settings(sug)
+    # files read one after the other in the same form: what the earlier ones suggested was not typed by a person either
+    earlier = (form.data.get("suggested") or {}) if known.masters is not known.saved and form is not None else {}
+    if earlier and form is not None:
+        earlier = rename_mapping(earlier, renames(form.data.get("ids") or {}, keep.get("ids") or {}))
+    keep["suggested"] = combined(earlier, suggested_settings(sug))
+    keep["open"] = sorted(open_settings(sug))
     for old in db.execute(select(TallyMasterImport)).scalars():
         if _expired(old):
             db.delete(old)
@@ -862,6 +908,8 @@ def company_follow_tally(company_id: str, body: FollowTallyIn, p: CanManageCompa
         entity_id=c.id,
         details={"settings": [body.key], "from": "tally"},
     )
+    if _something_gone(c):
+        recheck_open_documents(db, c)
     try:
         db.commit()
     except StaleDataError as e:

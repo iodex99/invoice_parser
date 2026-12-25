@@ -10,8 +10,9 @@ only where the vouchers agree (``AGREE`` of them); anything else is left for the
 
 What is counted is kept with each bill (its ``Habit``), so a company's ways come from every bill read so far: a file of
 one month adds to the year read before instead of replacing it (``with_earlier``, ``summarize``). A firm also changes
-its ways: when the latest ``CHANGED`` bills or more all go a way that was rare before, that is the way now
-(``_settle``), and the change is reported (``Change``) for the person to see.
+its ways: when a supplier's bills of the latest ``CHANGED`` days or more, over a month or longer, all go to a ledger that
+was rare before, that is its ledger now (``_change``). A company-wide way is never switched on such evidence; the change
+is only reported (``Change``) for the person to see.
 
 Not learned from: cancelled, optional, memorandum and reversing vouchers, orders, notes of goods moved, stock and
 payroll vouchers. Narrations, bank details and addresses are not read at all.
@@ -19,6 +20,7 @@ payroll vouchers. Narrations, bank details and addresses are not read at all.
 
 from __future__ import annotations
 
+import itertools
 import re
 from collections import Counter, defaultdict
 from collections.abc import Iterable, Mapping
@@ -34,7 +36,8 @@ MAX_VOUCHERS = 300_000
 MAX_NAME = 256
 MAX_STOCK = 50  # stock items remembered of one bill
 AGREE = Decimal("0.8")  # the share of vouchers that must agree before something counts as the firm's way
-CHANGED = 5  # this many bills in a row, the latest ones, done another way than before: the firm changed its way
+CHANGED = 5  # bills of this many different days, the latest ones, all done another way than before …
+CHANGED_DAYS = 30  # … over at least this many days: the way changed (a batch entered together does not count)
 REMEMBER_DAYS = 366  # bills read before count while booked within this many days of the newest bill read
 
 # what a ledger is for, as far as booking a bill goes; a ledger in none of these is an expense, asset, bank …
@@ -59,6 +62,7 @@ class LedgerBook(BaseModel):
     uses: dict[str, list[str]] = Field(default_factory=dict)  # use -> ledger names (``USES``)
     ledgers: list[str] = Field(default_factory=list)  # every ledger name
     voucher_types: dict[str, str] = Field(default_factory=dict)  # voucher type -> the type it is under
+    godowns: list[str] = Field(default_factory=list)  # every godown name, when known (to leave out those gone)
 
 
 class Habit(BaseModel):
@@ -83,7 +87,10 @@ class Habit(BaseModel):
 
 
 class Change(BaseModel):
-    """A way of booking that changed: the latest bills all go ``now``, those before them mostly went ``was``."""
+    """A way of booking that changed: the latest bills all go ``now``, those before them mostly went ``was``.
+
+    For one supplier the new way is counted (``followed``). For the whole company it is only told: the latest bills
+    may be of another kind, and a setting that touches every bill is a person's to change."""
 
     key: str  # the ledger setting it is about, or "sales:local" … for a sales or purchase ledger
     name: str | None = None  # the supplier or kind of voucher, in a setting kept by name
@@ -91,6 +98,7 @@ class Change(BaseModel):
     now: Any = None
     since: str  # YYYY-MM-DD: the first bill of the new way
     bills: int  # how many bills in a row
+    followed: bool = False
 
 
 class BookedBill(BaseModel):
@@ -342,24 +350,33 @@ _STOCK = "*"  # a supplier's vote for the purchase ledger itself (as in ``Ledger
 _YES, _NO = "yes", "no"
 
 
-def _settle(votes: list[Vote]) -> tuple[Counter[str], Change | None]:
-    """The votes counted. Where the latest ``CHANGED`` or more all went one way that was rare before them (and the
-    count of all would not say so yet), only those count, and the change is told."""
-    votes = [v for v in votes if v[1]]
-    counts = Counter(n for _, names in votes for n in names)
-    if len(votes) <= CHANGED or len(votes[-1][1]) != 1:
-        return counts, None
-    now = votes[-1][1][0]
-    if not now or dominant(counts) == now:
-        return counts, None
-    run = 0
-    while run < len(votes) and votes[-1 - run][1] == (now,):
-        run += 1
-    before = votes[: len(votes) - run]
-    if run < CHANGED or Decimal(sum(now in names for _, names in before)) / len(before) > 1 - AGREE:
-        return counts, None
-    was = Counter(n for _, names in before for n in names).most_common(1)[0][0]
-    return Counter({now: run}), Change(key="", was=was, now=now, since=votes[-run][0], bills=run)
+def _counts(votes: list[Vote]) -> Counter[str]:
+    return Counter(n for _, names in votes for n in names if n)
+
+
+def _change(votes: list[Vote]) -> Change | None:
+    """A way the latest bills went that was rare before them, while the count of all does not say so yet.
+
+    A batch entered together, or a busy week, is not a change: it takes ``CHANGED`` different days spread over
+    ``CHANGED_DAYS`` or more, with no bill the old way among them. Bills of one day have no order."""
+    by_day: dict[str, list[tuple[str, ...]]] = {}
+    for day, names in votes:
+        if names:
+            by_day.setdefault(day, []).append(names)
+    days = sorted(by_day, reverse=True)
+    if len(days) <= CHANGED or len(by_day[days[0]][0]) != 1:
+        return None
+    now = by_day[days[0]][0][0]
+    if not now or dominant(_counts(votes)) == now:
+        return None
+    run = list(itertools.takewhile(lambda d: all(v == (now,) for v in by_day[d]), days))
+    before = [v for d in days[len(run) :] for v in by_day[d]]
+    if len(run) < CHANGED or (date.fromisoformat(run[0]) - date.fromisoformat(run[-1])).days < CHANGED_DAYS:
+        return None
+    if not before or Decimal(sum(now in v for v in before)) / len(before) > 1 - AGREE:
+        return None
+    was = Counter(n for v in before for n in v).most_common(1)[0][0]
+    return Change(key="", was=was, now=now, since=run[-1], bills=sum(len(by_day[d]) for d in run))
 
 
 def learn(facts: Iterable[VoucherFact], book: LedgerBook, *, tds_parties: Iterable[str] = ()) -> Learned:
@@ -543,29 +560,35 @@ def summarize(bills: Iterable[BookedBill]) -> Learned:
         if h.tds_on_bill is not None:
             t.tds.append((day, (_YES if h.tds_on_bill else _NO,)))
 
-    def settle(votes: list[Vote], key: str, name: str | None = None, *, flag: bool = False) -> Counter[str]:
-        counts, change = _settle(votes)
-        if change is not None:
-            was, now = (change.was == _YES, change.now == _YES) if flag else (change.was, change.now)
-            out.changes.append(change.model_copy(update={"key": key, "name": name, "was": was, "now": now}))
-        return counts
+    def settle(
+        votes: list[Vote], key: str, name: str | None = None, *, flag: bool = False, follow: bool = False
+    ) -> Counter[str]:
+        change = _change(votes)
+        if change is None:
+            return _counts(votes)
+        was, now = (change.was == _YES, change.now == _YES) if flag else (change.was, change.now)
+        out.changes.append(
+            change.model_copy(update={"key": key, "name": name, "was": was, "now": now, "followed": follow})
+        )
+        return Counter({change.now: change.bills}) if follow else _counts(votes)
 
     items = settle(t.items, "use_inventory", flag=True)
     out.with_items, out.without_items = items[_YES], items[_NO]
     wise = settle(t.bill_wise, "bill_by_bill", flag=True)
     out.bill_wise, out.not_bill_wise = wise[_YES], wise[_NO]
-    tds = settle(t.tds, "deduct_tds", flag=True)
+    # bills under the limit have no TDS and say nothing about the way: only counted, never a change
+    tds = _counts(t.tds)
     out.tds_on_bill, out.tds_not_on_bill = tds[_YES], tds[_NO]
     out.godowns = dict(settle(t.godowns, "godown"))
     out.ledgers = {k: dict(settle(v, k)) for k, v in sorted(t.nature.items())}
-    out.ledgers_by_rate = {k: dict(_settle(v)[0]) for k, v in sorted(t.by_rate.items())}
+    out.ledgers_by_rate = {k: dict(_counts(v)) for k, v in sorted(t.by_rate.items())}
     out.voucher_types = {k: dict(settle(v, "voucher_type_names", k)) for k, v in t.types.items()}
 
     for party, votes in t.by_journal.items():  # only for suppliers whose bills are never entered as purchases
         if party not in t.supplier:
             t.supplier[party] = votes
     for party, votes in sorted(t.supplier.items()):
-        counts = settle(votes, "purchase_ledger_by_party", party)
+        counts = settle(votes, "purchase_ledger_by_party", party, follow=True)
         out.by_supplier[party] = dict(counts)
         most = dominant(counts)
         if most and most != _STOCK:
@@ -573,10 +596,12 @@ def summarize(bills: Iterable[BookedBill]) -> Learned:
         elif most is None or len(counts) > 1:
             out.suppliers_mixed.append(party)
     out.supplier_godowns = {
-        p: top for p, v in sorted(t.godown_of.items()) if (top := dominant(settle(v, "godown_by_party", p)))
+        p: top
+        for p, v in sorted(t.godown_of.items())
+        if (top := dominant(settle(v, "godown_by_party", p, follow=True)))
     }
     out.party_gstins = {g: v[0][1][0] for g, v in sorted(t.gstins.items()) if len({n for _, n in v}) == 1}
-    out.tds_natures = {e: top for e, v in sorted(t.natures.items()) if (top := dominant(_settle(v)[0]))}
+    out.tds_natures = {e: top for e, v in sorted(t.natures.items()) if (top := dominant(_counts(v)))}
     return out
 
 
@@ -589,9 +614,28 @@ def renames(before: Mapping[str, Mapping[str, str]], now: Mapping[str, Mapping[s
     out: Renames = {}
     for kind, ids in now.items():
         old = before.get(kind) or {}
-        changed = {old[g]: name for g, name in ids.items() if g in old and old[g] != name}
+        taken = _taken_over(old, ids)
+        changed = {old[g]: name for g, name in ids.items() if g in old and old[g] != name and old[g] not in taken}
         if changed:
             out[kind] = changed
+    return out
+
+
+def _taken_over(old: Mapping[str, str], ids: Mapping[str, str]) -> set[str]:
+    return {name for g, name in ids.items() if g not in old}
+
+
+def replaced(before: Mapping[str, Mapping[str, str]], now: Mapping[str, Mapping[str, str]]) -> Renames:
+    """Masters renamed while a new one took their name, as at a year end ("Purchase" became "Purchase 2025-26" and a
+    new "Purchase" was made): kind -> the old master's name now -> the name that goes on with the new one. These are
+    not renames to follow: bills to come belong to the name, not to last year's ledger."""
+    out: Renames = {}
+    for kind, ids in now.items():
+        old = before.get(kind) or {}
+        taken = _taken_over(old, ids)
+        found = {name: old[g] for g, name in ids.items() if g in old and old[g] != name and old[g] in taken}
+        if found:
+            out[kind] = found
     return out
 
 
@@ -620,10 +664,11 @@ def rename_bill(b: BookedBill, names: Renames) -> BookedBill:
 
 
 def in_tally_now(bills: Iterable[BookedBill], book: LedgerBook) -> list[BookedBill]:
-    """The bills without what they say about ledgers and voucher types Tally no longer has (deleted, or renamed
-    before their ids were kept): a name that is gone must not come back as the company's way."""
+    """The bills without what they say about ledgers, voucher types and godowns Tally no longer has (deleted, or
+    renamed before their ids were kept): a name that is gone must not come back as the company's way."""
     known = {n.casefold() for n in book.ledgers}
     types = {n.casefold() for n in book.voucher_types} | set(CATEGORIES)
+    places = {n.casefold() for n in book.godowns}
     if not known:
         return list(bills)
     out: list[BookedBill] = []
@@ -642,6 +687,7 @@ def in_tally_now(bills: Iterable[BookedBill], book: LedgerBook) -> list[BookedBi
             "trade": [n for n in h.trade if n.casefold() in known],
             "expense": h.expense if party and (not h.expense or h.expense.casefold() in known) else None,
             "tds": [[e, nature] for e, nature in h.tds if e.casefold() in known],
+            "godowns": [g for g in h.godowns if not places or g.casefold() in places],
         }
         if any(getattr(h, k) != v for k, v in kept.items()):
             b = b.model_copy(update={"habit": h.model_copy(update=kept)})

@@ -7,7 +7,7 @@ from __future__ import annotations
 import codecs
 import io
 import json
-from datetime import date
+from datetime import date, timedelta
 from decimal import Decimal
 from pathlib import Path
 from typing import Any
@@ -31,10 +31,12 @@ from tally_templates.masters import (
 from tally_templates.masters_book import plan_masters, verify_masters_workbook, write_masters_workbook, year_start
 from tally_templates.transactions import (
     BookedBill,
+    Habit,
     Learned,
     amount_of,
     rename_bill,
     renames,
+    replaced,
     summarize,
     with_earlier,
 )
@@ -524,36 +526,72 @@ def test_bill_by_bill_from_transactions_read_on_a_later_day() -> None:
 
 
 # ------------------------------------------------------------------------------------------ ways that change
-def test_a_new_way_of_booking_is_noticed_before_the_year_is_out() -> None:
+def weekly(i: int) -> str:
+    """The i-th Friday from 1 May 2026."""
+    return (date(2026, 5, 1) + timedelta(days=7 * i)).strftime("%Y%m%d")
+
+
+def test_a_new_way_for_the_whole_company_is_told_and_changes_nothing() -> None:
     old = [goods(f"G-{i}", date=f"202604{i + 10}") for i in range(20)]
-    new = [plain(f"P-{i}", date=f"202605{i + 10}", partygstin=GOODS) for i in range(5)]
+    new = [plain(f"P-{i}", date=weekly(i), partygstin=GOODS) for i in range(6)]
     s, learned = read(masters(), new, old)  # the order of the files does not matter, only the days
-    assert s.ledger_mapping["use_inventory"] is False  # 20 of 25 bills had stock items, the last 5 do not
+    assert s.ledger_mapping["use_inventory"] is not False
     change = next(c for c in learned.changes if c.key == "use_inventory")
-    assert (change.was, change.now, change.since, change.bills) == (True, False, "2026-05-10", 5)
+    assert (change.was, change.now, change.since, change.bills) == (True, False, "2026-05-01", 6)
+    assert change.followed is False and (learned.with_items, learned.without_items) == (20, 6)
+
+
+def test_a_batch_or_a_busy_week_is_not_a_new_way() -> None:
+    old = [goods(f"G-{i}", date=f"202604{i + 10}") for i in range(20)]
+    one_day = [plain(f"P-{i}", date="20260531") for i in range(30)]
+    one_week = [plain(f"P-{i}", date=f"202605{i + 10}") for i in range(7)]
+    for batch in (one_day, one_week):
+        for files in ((old, batch), (batch, old)):
+            _, learned = read(masters(), *files)
+            assert learned.changes == [] and learned.with_items == 20
+    # a bill the old way on the last day counts against a change, wherever the file has it
+    weeks = [plain(f"P-{i}", date=weekly(i)) for i in range(6)]
+    last = goods("G-last", date=weekly(5))
+    for files in ([*old, *weeks, last], [*old, last, *weeks]):
+        assert read(masters(), files)[1].changes == []
 
 
 def test_a_few_odd_bills_are_not_a_new_way() -> None:
     old = [goods(f"G-{i}", date=f"202604{i + 10}") for i in range(20)]
-    few = [plain(f"P-{i}", date=f"202605{i + 10}") for i in range(4)]
+    few = [plain(f"P-{i}", date=weekly(i)) for i in range(4)]
     s, learned = read(masters(), old, few)
     assert s.ledger_mapping["use_inventory"] is True and learned.changes == []
     # both ways all along, ending in a run of one: not a change either, and left to the person
     mixed = [(goods if i % 2 else plain)(f"M-{i}", date=f"202604{i + 10}") for i in range(12)]
-    s, learned = read(masters(), mixed, [plain(f"P-{i}", date=f"202605{i + 10}") for i in range(5)])
+    s, learned = read(masters(), mixed, [plain(f"P-{i}", date=weekly(i)) for i in range(6)])
     assert learned.changes == [] and "stock" in {q.id for q in s.questions}
 
 
+def fees(n: int, day: Any = weekly) -> list[dict[str, Any]]:
+    lines = [("Professional Fees", "-1000.00"), *GST]
+    return [voucher("GST Purchase", "Swift Transport", lines, date=day(i)) for i in range(n)]
+
+
 def test_a_suppliers_new_ledger_is_noticed() -> None:
-    fees = [
-        voucher("GST Purchase", "Swift Transport", [("Professional Fees", "-1000.00"), *GST], date=f"202606{i + 10}")
-        for i in range(5)
-    ]
-    s, learned = read(masters(), [freight(f"F-{i}") for i in range(8)], fees)
+    old = [freight(f"F-{i}", date=f"202604{i + 10}") for i in range(8)]
+    s, learned = read(masters(), old, fees(5, lambda i: f"202606{i + 10}"))
+    assert learned.changes == [] and "purchase_ledger_by_party" not in s.ledger_mapping  # five days running: not yet
+    s, learned = read(masters(), old, fees(6))
     assert s.ledger_mapping["purchase_ledger_by_party"] == {"Swift Transport": "Professional Fees"}
-    assert [(c.name, c.was, c.now) for c in learned.changes if c.key == "purchase_ledger_by_party"] == [
-        ("Swift Transport", "Freight Inward", "Professional Fees")
+    assert [(c.name, c.was, c.now, c.followed) for c in learned.changes if c.key == "purchase_ledger_by_party"] == [
+        ("Swift Transport", "Freight Inward", "Professional Fees", True)
     ]
+
+
+def test_bills_under_the_tds_limit_do_not_switch_tds_off() -> None:
+    def bill(i: int, on: bool) -> BookedBill:
+        day = f"{weekly(i)[:4]}-{weekly(i)[4:6]}-{weekly(i)[6:]}"
+        habit = Habit(type="Purchase", party_ledger=True, expense="Professional Fees", tds_on_bill=on)
+        return BookedBill(category="purchase", party="Adviser", date=day, booked_on=day, amount="1.00", habit=habit)
+
+    learned = summarize([*(bill(i, True) for i in range(20)), *(bill(i, False) for i in range(20, 30))])
+    assert (learned.tds_on_bill, learned.tds_not_on_bill) == (20, 10)
+    assert not any(c.key == "deduct_tds" for c in learned.changes)
 
 
 # ------------------------------------------------------------------------------------------ names that change
@@ -610,3 +648,10 @@ def test_the_items_a_supplier_sells_are_remembered() -> None:
     _, learned = read(masters(), [goods("G-1")])
     habit = learned.bills[0].habit
     assert habit is not None and habit.stock == ["Steel Pipe 2in"]
+
+
+def test_a_year_end_ledger_is_not_followed_when_a_new_one_took_its_name() -> None:
+    before = {"Ledger": {"g1": "Purchase", "g2": "Rent", "g3": "A", "g4": "B"}}
+    now = {"Ledger": {"g1": "Purchase 2025-26", "g2": "Office Rent", "g3": "B", "g4": "A", "g9": "Purchase"}}
+    assert renames(before, now) == {"Ledger": {"Rent": "Office Rent", "A": "B", "B": "A"}}
+    assert replaced(before, now) == {"Ledger": {"Purchase 2025-26": "Purchase"}}

@@ -76,6 +76,16 @@ export function CompanyMemory({
           ))}
         </Notice>
       ) : null}
+      {m.gone.length ? (
+        <Notice kind="warning">
+          <div>No longer in Tally, but still used here. Choose others in the ledger settings. Bills not approved yet that would use them are held for review.</div>
+          <ul className="compact-list">
+            {m.gone.map((x) => (
+              <li key={x}>{x}</li>
+            ))}
+          </ul>
+        </Notice>
+      ) : null}
       {differs && editable && unsaved ? <p className="small muted">Save or cancel your changes above to use Follow Tally.</p> : null}
       <ErrorBox message={error} />
 

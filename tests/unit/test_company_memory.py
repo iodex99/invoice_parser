@@ -2,8 +2,10 @@
 
 from __future__ import annotations
 
+import json
 from datetime import date
 from decimal import Decimal
+from pathlib import Path
 from typing import Any
 
 import pytest
@@ -14,19 +16,26 @@ from local_api.company_memory import (
     BY_NAME,
     LEDGER_FIELDS,
     ONE_VALUE,
+    as_applied,
     chosen_on,
+    combined,
     coverage,
     decide,
     keep_decisions,
+    keep_replaced,
     note_hand_changes,
     party_history,
     rename_decided,
     rename_mapping,
+    say_usual_ways,
+    tds_way,
+    tell_changes,
     undecide,
     unusual_total,
 )
 from local_api.db import Company, TallyBill
 from tally_templates.masters import Choice, Question, Suggestion
+from tally_templates.transactions import Change, Learned
 from tally_templates.vouchers import LedgerMapping
 
 
@@ -71,7 +80,67 @@ def test_a_ledger_chosen_by_hand_stands_and_new_rates_do_not_go_around_it() -> N
         sug, usual(sales_ledger="Sales B"), {"sales_ledger": "2026-12-01"}, {"Ledger": ["Sales A", "Sales B"]}
     )
     assert sug.ledger_mapping == {"overrides": {"purchase:18": "Purchase 18"}}
-    assert len(sug.notes) == 1 and "“Sales B”" in sug.notes[0] and "“Sales A”" in sug.notes[0]
+    assert "“Sales B”" in sug.notes[0] and "“Sales A”" in sug.notes[0]
+    assert not any("Follow Tally" in n for n in sug.notes)  # there is no such button for a sales ledger
+    # also when the files have ledgers for some rates and nothing for the rest
+    sug = Suggestion(ledger_mapping={"overrides": {"sales:5": "Sales 5", "sales:18": "Sales 18"}})
+    keep_decisions(sug, usual(sales_ledger="Sales B"), {"sales_ledger": "2026-12-01"}, {"Ledger": ["Sales B"]})
+    assert sug.ledger_mapping == {} and len(sug.notes) == 1 and "every GST rate" in sug.notes[0]
+
+
+def test_what_a_reading_changes_is_told_as_it_will_be() -> None:
+    def change(key: str, name: str | None, was: Any, now: Any, followed: bool) -> Change:
+        return Change(key=key, name=name, was=was, now=now, since="2026-05-01", bills=6, followed=followed)
+
+    current = usual(sales_ledger="Sales A", purchase_ledger_by_party={"P": "Rent", "Q": "Rent"}, use_inventory=True)
+    learned = Learned(
+        by_supplier={"P": {"*": 6}},
+        changes=[
+            change("use_inventory", None, True, False, False),
+            change("purchase_ledger_by_party", "P", "Rent", "*", True),
+        ],
+    )
+    sug = Suggestion(ledger_mapping={"sales_ledger": "Sales B"})
+    say_usual_ways(sug, current, learned)
+    assert sug.ledger_mapping["purchase_ledger_by_party"] == {"P": "*"}  # a suggestion cannot take a rule out
+    tell_changes(sug, current, learned)
+    after = combined(current, sug.ledger_mapping)
+    assert after["purchase_ledger_by_party"] == {"P": "*", "Q": "Rent"} and after["use_inventory"] is True
+    stock, supplier, sales = sug.notes
+    assert "The setting is not changed" in stock and "The new way is used" in supplier
+    assert sales == "Changed by these files: sales ledger: “Sales B”. Before: sales ledger: “Sales A”."
+    # a choice made here stands, and nothing says otherwise
+    sug = Suggestion()
+    say_usual_ways(sug, current, learned)
+    keep_decisions(sug, current, {"purchase_ledger_by_party": {"P": "2026-12-01"}})
+    tell_changes(sug, current, learned)
+    assert sug.ledger_mapping == {} and not any("The new way is used" in n for n in sug.notes)
+
+
+def test_bills_to_come_go_to_the_new_years_ledger() -> None:
+    names = {"Ledger": {"Purchase 2025-26": "Purchase"}}
+    said = {"purchase_ledger": "Purchase 2025-26", "sales_ledger": "Sales"}
+    sug = Suggestion(ledger_mapping=dict(said))
+    keep_replaced(sug, usual(purchase_ledger="Purchase"), names)
+    assert sug.ledger_mapping == {"purchase_ledger": "Purchase", "sales_ledger": "Sales"}
+    sug = Suggestion(ledger_mapping=dict(said))
+    keep_replaced(sug, usual(purchase_ledger="Purchase 2025-26"), names)  # put there since, by a person
+    assert sug.ledger_mapping == said
+
+
+def test_both_copies_of_the_rules_agree() -> None:
+    """The company form has its own copy (lib/tally.ts); its tests read the same file."""
+    rules = json.loads((Path(__file__).parents[1] / "fixtures" / "settings_rules.json").read_text(encoding="utf-8"))
+    assert rename_mapping(rules["before"], rules["renamed"]) == rules["after_renames"]
+    assert combined(rules["before"], rules["suggested"]) == rules["after_suggestion"]
+    current, reading = rules["reading"]["current"], Suggestion.model_validate(rules["reading"])
+    assert as_applied(current, reading, keep_answers=True) == rules["after_reading"]
+    assert as_applied(current, reading, keep_answers=False) == rules["after_first_reading"]
+
+
+def test_one_bill_with_tds_shows_it_is_on_the_bill() -> None:
+    assert tds_way(Learned(tds_on_bill=1, tds_not_on_bill=60)) is True
+    assert tds_way(Learned(tds_not_on_bill=3)) is False and tds_way(Learned(tds_not_on_bill=2)) is None
 
 
 def test_a_choice_that_names_something_gone_gives_way() -> None:
