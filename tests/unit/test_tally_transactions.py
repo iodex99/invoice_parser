@@ -575,7 +575,12 @@ def fees(n: int, day: Any = weekly) -> list[dict[str, Any]]:
 def test_a_suppliers_new_ledger_is_noticed() -> None:
     old = [freight(f"F-{i}", date=f"202604{i + 10}") for i in range(8)]
     s, learned = read(masters(), old, fees(5, lambda i: f"202606{i + 10}"))
-    assert learned.changes == [] and "purchase_ledger_by_party" not in s.ledger_mapping  # five days running: not yet
+    # five days running: told, not followed yet
+    assert [(c.name, c.now, c.bills, c.followed, c.early) for c in learned.changes] == [
+        ("Swift Transport", "Professional Fees", 5, False, True)
+    ]
+    assert "purchase_ledger_by_party" not in s.ledger_mapping
+    assert read(masters(), old, fees(2))[1].changes == []  # two bills say nothing
     s, learned = read(masters(), old, fees(6))
     assert s.ledger_mapping["purchase_ledger_by_party"] == {"Swift Transport": "Professional Fees"}
     assert [(c.name, c.was, c.now, c.followed) for c in learned.changes if c.key == "purchase_ledger_by_party"] == [

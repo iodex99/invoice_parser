@@ -100,7 +100,7 @@ pdfium (page pictures and file checks) is not thread safe. Every use in a proces
   too (`transactions.with_earlier`, `tally_files.stored_bills`);
 * a change of ways is noticed when the bills of the latest five or more days, over 30 days or longer, all go one way that
   at most 20% of those before did (`transactions._change`). For one supplier's ledger or godown only those bills then
-  count. For the whole company it is only told, never applied: the latest bills may be of another kind. TDS on one bill
+  count; from three bills on (`EARLY`) such a change is told, and not followed yet. For the whole company it is only told, never applied: the latest bills may be of another kind. TDS on one bill
   shows that it is deducted on the bill; bills without it may be under the limit (`company_memory.tds_way`);
 * a suggestion can add and overwrite, not remove, so a return to the usual way is written out (`say_usual_ways`), and
   every setting a reading changes is told with its old value (`tell_changes`). Under an open question the form keeps

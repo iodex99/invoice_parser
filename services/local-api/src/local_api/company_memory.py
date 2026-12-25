@@ -410,6 +410,7 @@ def tell_changes(
     onward = (replaced or {}).get("Ledger", {})
     told: set[tuple[str, str | None]] = set()
     notes: list[str] = []
+    early: list[str] = []
     for ch in learned.changes if learned else []:
         field = ch.key
         if ":" in field:
@@ -420,6 +421,8 @@ def tell_changes(
             now = _get(now or {}, ch.name)
             if field == "purchase_ledger_by_party" and now is None:
                 now = "*"
+            elif field == "godown_by_party" and now is None:
+                now = after.get("godown")
         if ch.now == "" or (now == ch.now and not ch.followed):
             continue  # several ledgers on one bill, or the setting is that way already
         if isinstance(ch.now, str) and ch.now in onward and onward[ch.now] == now:
@@ -428,6 +431,11 @@ def tell_changes(
         if now == ch.now:
             if current is None or _get(current.get(field) or {}, ch.name or "") != ch.now:
                 notes.append(f"{change_text(ch)} The new way is used.")
+        elif ch.early:
+            early.append(
+                f"{change_text(ch)} That is too little to go by, so the setting is not changed. If this is the way for "
+                "good, change it in the ledger settings."
+            )
         else:
             notes.append(f"{change_text(ch)} The setting is not changed. If this is the way for good, change it.")
     if current is not None:
@@ -445,9 +453,10 @@ def tell_changes(
             for name, was, now in pairs:
                 if was != now and (key, name_key(name) if name is not None else None) not in told:
                     notes.append(f"Changed by these files: {said(key, name, now)}. Before: {said(key, name, was)}.")
+    notes += early  # what did change comes first
     if len(notes) > _TOLD_AT_MOST:
         more = len(notes) - _TOLD_AT_MOST
-        notes = [*notes[:_TOLD_AT_MOST], f"{more} more changes: see What the app knows after saving."]
+        notes = [*notes[:_TOLD_AT_MOST], f"{more} more: see What the app knows after saving."]
     sug.notes[:0] = notes
 
 

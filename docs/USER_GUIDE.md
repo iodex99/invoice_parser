@@ -141,7 +141,8 @@ The **Dashboard** shows a getting-started checklist. Work through it top to bott
    * **Names deleted in Tally are pointed out** when a setting still uses them. Bills not approved yet that would use
      them are held; for bills approved before, the export lists the missing names.
    * **A supplier's new ledger is followed** when its bills of at least five different days, over a month or longer, all
-     went there. For settings that touch every bill (stock items, the sales and purchase ledgers, voucher types, bill by
+     went there. When its last three bills or more go elsewhere but that is too little to go by, the app says so and
+     leaves the setting to you. For settings that touch every bill (stock items, the sales and purchase ledgers, voucher types, bill by
      bill) a recent change is only told: a batch of service bills must not switch a company's goods bills. Change the
      setting yourself if it is the new way. TDS stays on while any bill in Tally shows it deducted.
    * **Every setting a reading changes is listed** under *Worth a look*, with what it was before.

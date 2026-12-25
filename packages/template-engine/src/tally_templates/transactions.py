@@ -11,7 +11,7 @@ only where the vouchers agree (``AGREE`` of them); anything else is left for the
 What is counted is kept with each bill (its ``Habit``), so a company's ways come from every bill read so far: a file of
 one month adds to the year read before instead of replacing it (``with_earlier``, ``summarize``). A firm also changes
 its ways: when a supplier's bills of the latest ``CHANGED`` days or more, over a month or longer, all go to a ledger that
-was rare before, that is its ledger now (``_change``). A company-wide way is never switched on such evidence; the change
+was rare before, that is its ledger now (``_change``); from ``EARLY`` bills on it is told. A company-wide way is never switched on such evidence; the change
 is only reported (``Change``) for the person to see.
 
 Not learned from: cancelled, optional, memorandum and reversing vouchers, orders, notes of goods moved, stock and
@@ -38,6 +38,7 @@ MAX_STOCK = 50  # stock items remembered of one bill
 AGREE = Decimal("0.8")  # the share of vouchers that must agree before something counts as the firm's way
 CHANGED = 5  # bills of this many different days, the latest ones, all done another way than before …
 CHANGED_DAYS = 30  # … over at least this many days: the way changed (a batch entered together does not count)
+EARLY = 3  # a supplier's latest bills, this many, all another way than before: told, not followed yet
 REMEMBER_DAYS = 366  # bills read before count while booked within this many days of the newest bill read
 
 # what a ledger is for, as far as booking a bill goes; a ledger in none of these is an expense, asset, bank …
@@ -99,6 +100,7 @@ class Change(BaseModel):
     since: str  # YYYY-MM-DD: the first bill of the new way
     bills: int  # how many bills in a row
     followed: bool = False
+    early: bool = False  # a supplier's: too few bills, or too close together, to follow yet
 
 
 class BookedBill(BaseModel):
@@ -354,29 +356,32 @@ def _counts(votes: list[Vote]) -> Counter[str]:
     return Counter(n for _, names in votes for n in names if n)
 
 
-def _change(votes: list[Vote]) -> Change | None:
+def _change(votes: list[Vote], *, early: bool = False) -> Change | None:
     """A way the latest bills went that was rare before them, while the count of all does not say so yet.
 
     A batch entered together, or a busy week, is not a change: it takes ``CHANGED`` different days spread over
-    ``CHANGED_DAYS`` or more, with no bill the old way among them. Bills of one day have no order."""
+    ``CHANGED_DAYS`` or more, with no bill the old way among them. Bills of one day have no order.
+    ``early``: say also when ``EARLY`` bills or more went the new way, though that is not enough yet."""
     by_day: dict[str, list[tuple[str, ...]]] = {}
     for day, names in votes:
         if names:
             by_day.setdefault(day, []).append(names)
     days = sorted(by_day, reverse=True)
-    if len(days) <= CHANGED or len(by_day[days[0]][0]) != 1:
+    if len(days) < 2 or len(by_day[days[0]][0]) != 1:
         return None
     now = by_day[days[0]][0][0]
     if not now or dominant(_counts(votes)) == now:
         return None
     run = list(itertools.takewhile(lambda d: all(v == (now,) for v in by_day[d]), days))
     before = [v for d in days[len(run) :] for v in by_day[d]]
-    if len(run) < CHANGED or (date.fromisoformat(run[0]) - date.fromisoformat(run[-1])).days < CHANGED_DAYS:
+    bills = sum(len(by_day[d]) for d in run)
+    settled = len(run) >= CHANGED and ((date.fromisoformat(run[0]) - date.fromisoformat(run[-1])).days >= CHANGED_DAYS)
+    if not settled and not (early and bills >= EARLY):
         return None
     if not before or Decimal(sum(now in v for v in before)) / len(before) > 1 - AGREE:
         return None
     was = Counter(n for v in before for n in v).most_common(1)[0][0]
-    return Change(key="", was=was, now=now, since=run[-1], bills=sum(len(by_day[d]) for d in run))
+    return Change(key="", was=was, now=now, since=run[-1], bills=bills, early=not settled)
 
 
 def learn(facts: Iterable[VoucherFact], book: LedgerBook, *, tds_parties: Iterable[str] = ()) -> Learned:
@@ -563,14 +568,15 @@ def summarize(bills: Iterable[BookedBill]) -> Learned:
     def settle(
         votes: list[Vote], key: str, name: str | None = None, *, flag: bool = False, follow: bool = False
     ) -> Counter[str]:
-        change = _change(votes)
+        change = _change(votes, early=follow)
         if change is None:
             return _counts(votes)
         was, now = (change.was == _YES, change.now == _YES) if flag else (change.was, change.now)
+        followed = follow and not change.early
         out.changes.append(
-            change.model_copy(update={"key": key, "name": name, "was": was, "now": now, "followed": follow})
+            change.model_copy(update={"key": key, "name": name, "was": was, "now": now, "followed": followed})
         )
-        return Counter({change.now: change.bills}) if follow else _counts(votes)
+        return Counter({change.now: change.bills}) if followed else _counts(votes)
 
     items = settle(t.items, "use_inventory", flag=True)
     out.with_items, out.without_items = items[_YES], items[_NO]

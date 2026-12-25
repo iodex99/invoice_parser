@@ -962,3 +962,24 @@ def test_accounting_masters_alone_keep_what_is_known_of_items(api: Api, bill: tu
     with api.state.sessionmaker() as db:
         kept = db.get(Company, c["id"]).tally_masters
     assert kept["item_units"] == {"Pipe": "Nos"} and kept["counts"]["stock_items"] == 1
+
+
+def test_a_supplier_that_went_another_way_for_a_few_days_is_told(api: Api, bill: tuple[Any, Path]) -> None:
+    first = api.read(masters(bill[0].buyer.gstin, SUPPLIER), tally(months("Repairs", 4, 10, "a")))
+    c = create(api, "Few days", first, form_after(api, first))
+    s = api.read(tally(months("Purchase", 6, 6, "b")), company_id=c["id"])
+    told = [n for n in s["notes"] if "the last 6 bills: Our Supplier: bills to the purchase ledger" in n]
+    assert len(told) == 1 and "the setting is not changed" in told[0]
+    c = store(api, c, s)
+    assert c["ledger_mapping"]["purchase_ledger_by_party"] == {"Our Supplier": "Repairs"} and chosen(api, c) is None
+    seen = api.get(f"/companies/{c['id']}/memory")["suppliers"]
+    assert "Changed since 01-06-2026" in next(x["changed"] for x in seen if x["party"] == "Our Supplier")
+    # once it is changed here, it is not told again
+    c = store(
+        api,
+        c,
+        api.read(tally(months("Purchase", 6, 6, "b")), company_id=c["id"]),
+        purchase_ledger_by_party={"Our Supplier": "*"},
+    )
+    s = api.read(tally(months("Purchase", 6, 6, "b")), company_id=c["id"])
+    assert not any("the last 6 bills" in n for n in s["notes"])
