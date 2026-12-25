@@ -16,12 +16,12 @@ from tally_templates.vouchers import PURCHASE_LEDGER, LedgerMapping, name_key, p
 from . import audit
 from .booking import booking_view, remember
 from .company_masters import known_names
+from .company_memory import decide, undecide
 from .db import Company
 from .deps import CanReview, CanView, DbDep, api_error
 from .processing import effective_classification, load_invoice
 from .routes_auth import Strict
 from .routes_docs import EDITABLE, _check_lock, _check_version, _company, _doc
-from .tally_files import decide
 
 router = APIRouter(prefix="/api")
 MAX_NAME = 256
@@ -90,6 +90,7 @@ def set_booking(doc_id: str, body: BookingIn, p: CanReview, db: DbDep) -> dict[s
             decide(c, "party_ledger_by_gstin", gstin)
         elif printed:
             mapping.party_ledger_by_name = remember(mapping.party_ledger_by_name, printed, name)
+            decide(c, "party_ledger_by_name", printed)
         else:
             raise api_error(422, "missing_party", "The invoice has no party name. Fill it in first.")
         changed.append("party_ledger")
@@ -102,7 +103,10 @@ def set_booking(doc_id: str, body: BookingIn, p: CanReview, db: DbDep) -> dict[s
             if not key:
                 raise api_error(422, "missing_party", "The invoice has no party name. Fill it in first.")
             mapping.purchase_ledger_by_party = remember(mapping.purchase_ledger_by_party, key, ledger or None)
-            decide(c, "purchase_ledger_by_party", key)
+            if ledger:
+                decide(c, "purchase_ledger_by_party", key)
+            else:  # the earlier choice is undone: the next reading may say where the supplier's bills go again
+                undecide(c, "purchase_ledger_by_party", key)
             d.book_ledger = None
             changed.append("supplier_ledger")
         else:

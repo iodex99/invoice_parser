@@ -8,6 +8,7 @@ import { errorMessage, get, patch } from '../api';
 import { useLoad } from '../hooks';
 import { bookingSide, expenseLine, newNames, shownProblems } from '../lib/booking';
 import { formatIndian } from '../lib/format';
+import { historyLine, itemOffers } from '../lib/memory';
 import { Button, ErrorBox, Notice } from './ui';
 
 /** Pick a name Tally has: the likely ones as buttons, any other from a list as it is typed. */
@@ -16,10 +17,13 @@ function NamePicker({
   similar,
   names,
   busy,
+  say = (s) => `It is “${s}”`,
   onPick,
 }: {
   label: string;
   similar: string[];
+  /** What the button of a likely name says. */
+  say?: (name: string) => string;
   names: string[];
   busy: boolean;
   onPick: (name: string) => void;
@@ -30,7 +34,7 @@ function NamePicker({
     <div className="bk-pick">
       {similar.map((s) => (
         <Button key={s} small disabled={busy} onClick={() => onPick(s)}>
-          It is “{s}”
+          {say(s)}
         </Button>
       ))}
       <input
@@ -199,6 +203,19 @@ export function BookingPanel({
         </div>
       ) : null}
 
+      {b.history ? (
+        <details className="small bk-past">
+          <summary>{historyLine(b.history, bookingSide(b))}</summary>
+          <ul className="compact-list">
+            {b.history.last.map((x, i) => (
+              <li key={i}>
+                {x.date}
+                {x.number ? `, no. ${x.number}` : ''}, ₹{formatIndian(x.amount)}
+              </li>
+            ))}
+          </ul>
+        </details>
+      ) : null}
       {expense ? (
         <div className="bk-line small">
           <span>{expense}</span>
@@ -213,7 +230,8 @@ export function BookingPanel({
         <div className="bk-ask">
           <NamePicker
             label="Ledger for this bill"
-            similar={[]}
+            similar={(b.history?.ledgers ?? []).map((x) => x.ledger).filter((x) => x !== '*').slice(0, 3)}
+            say={(s) => s}
             names={known('Ledger')}
             busy={busy}
             onPick={(name) => void change({ ledger: name, for_supplier: everyBill })}
@@ -254,7 +272,7 @@ export function BookingPanel({
               <div className="small mono">{i.description}</div>
               <NamePicker
                 label={`Stock item for ${i.description}`}
-                similar={i.similar}
+                similar={itemOffers(i.similar, b.history)}
                 names={known('Stock item')}
                 busy={busy}
                 onPick={(name) => void change({ stock_items: { [i.description]: name } })}

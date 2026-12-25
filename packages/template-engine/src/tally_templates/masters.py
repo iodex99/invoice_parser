@@ -50,6 +50,7 @@ MAX_MESSAGE_CHARS = 64 * 1024 * 1024
 MAX_FILES = 10
 MAX_MASTERS = 200_000
 MAX_NAME = 256
+MAX_ID = 100
 
 # Tally's reserved groups that decide what a ledger is used for. A renamed reserved group keeps its reservedname.
 SALES, PURCHASE, TAXES = "Sales Accounts", "Purchase Accounts", "Duties & Taxes"
@@ -166,6 +167,8 @@ class TallyMasters(BaseModel):
     units: list[UnitInfo] = Field(default_factory=list)
     voucher_types: list[VoucherTypeInfo] = Field(default_factory=list)
     godowns: list[str] = Field(default_factory=list)
+    # kind (as in ``master_names``) -> Tally's own id of a master -> its name: the id stays when the name changes
+    ids: dict[str, dict[str, str]] = Field(default_factory=dict)
     groups: int = 0
     skipped: int = 0  # entries without a usable name
     repeated: int = 0  # masters already read from an earlier file
@@ -444,6 +447,10 @@ def _take(
     taken.add(key)
     if kind not in _USED:
         return "other"
+    guid = m.get("guid")
+    if kind in _WITH_ID and isinstance(guid, str) and 0 < len(guid) <= MAX_ID:
+        ids = out.ids.setdefault(_WITH_ID[kind], {})
+        ids[guid] = name if guid not in ids else ""  # an id on two masters says nothing (dropped in ``read_tally``)
     if kind == "Group":
         meta = m.get("metadata") or {}
         groups[name] = (_text(m.get("parent")), _text(meta.get("reservedname")) if isinstance(meta, dict) else None)
@@ -532,6 +539,14 @@ _STATUTORY = {
 }
 _PAYROLL = {"Employee", "Employee Group", "Pay Head", "Attendance Type"}
 _TRANSACTIONS = {"Voucher", "Attendance Voucher"}
+# the kinds whose names go into an export, as ``master_names`` keys them
+_WITH_ID = {
+    "Ledger": "Ledger",
+    "Stock Item": "Stock item",
+    "Godown": "Godown",
+    "Voucher Type": "Voucher type",
+    "Unit": "Unit",
+}
 # the kinds read for invoices and exports; everything else in a file is counted but not used
 _USED = {
     "Group",
@@ -637,6 +652,7 @@ def read_tally(*files: bytes | BinaryIO, names: list[str] | None = None) -> Tall
         src.label, src.kinds = _label(kinds), dict(sorted(kinds.items()))
         out.sources.append(src)
     out.groups = len(groups)
+    out.ids = {kind: {g: n for g, n in ids.items() if n} for kind, ids in out.ids.items()}
     data.has_masters = any(s.label != "Transactions" for s in out.sources)
 
     def under(group: str | None) -> str | None:
@@ -924,6 +940,7 @@ def suggest(m: TallyMasters, learned: Learned | None = None) -> Suggestion:
         local: list[str] = []
         inter: list[str] = []
         exempt: list[str] = []
+        general: list[str] = []  # used on bills without GST so far, though nothing says it is only for those
         export: list[str] = []
         used = {n: seen.ledgers.get(f"{key}:{n}", {}) for n in _NATURES}
         buckets = {"local": local, "interstate": inter, "exempt": exempt, "export": export}
@@ -934,6 +951,8 @@ def suggest(m: TallyMasters, learned: Learned | None = None) -> Suggestion:
             if booked:  # what the company does with it beats what its name suggests
                 for n in booked:
                     buckets[n].append(led.name)
+                if booked == ["exempt"] and not _EXEMPT.search(led.name) and led.rate != 0:
+                    general.append(led.name)
                 continue
             if key == "sales" and _EXPORT.search(led.name):
                 export.append(led.name)
@@ -945,6 +964,9 @@ def suggest(m: TallyMasters, learned: Learned | None = None) -> Suggestion:
                 inter.append(led.name)
             else:
                 local.append(led.name)
+
+        if not local and not inter:
+            local = general
 
         def by_rate(nature: str, side: str = key) -> dict[str, dict[str, int]]:
             head = f"{side}:{nature}:"
@@ -1378,7 +1400,7 @@ def learn_from(
     out.by_type = dict(sorted(data.voucher_kinds.items(), key=lambda kv: (-kv[1], kv[0])))
     if data.period:
         out.date_from, out.date_to = data.period
-    return with_earlier(out, earlier, data.period)
+    return with_earlier(out, earlier, data.period, book)
 
 
 # ------------------------------------------------------------------------------------------ checking an export

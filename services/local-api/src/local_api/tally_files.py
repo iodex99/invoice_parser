@@ -7,11 +7,12 @@ per bill (party, number, date, total) so that a bill coming in again is noticed.
 
 from __future__ import annotations
 
+from collections import Counter
 from collections.abc import Iterable, Mapping, Sequence
-from datetime import date, datetime
+from dataclasses import dataclass
+from datetime import date
 from decimal import Decimal, InvalidOperation
 from typing import Any, BinaryIO, Literal
-from zoneinfo import ZoneInfo
 
 from invoice_engine.classify import Classification
 from invoice_engine.duplicates import invoice_no_key
@@ -20,6 +21,7 @@ from sqlalchemy import delete, insert, select
 from sqlalchemy.orm import Session as DbSession
 from tally_templates.masters import (
     Suggestion,
+    TallyData,
     TallyMastersError,
     gst_rates,
     item_units,
@@ -30,7 +32,16 @@ from tally_templates.masters import (
     suggest,
     suggest_later,
 )
-from tally_templates.transactions import BookedBill, Learned, LedgerBook, still_counted, with_earlier
+from tally_templates.transactions import (
+    BookedBill,
+    Habit,
+    Learned,
+    LedgerBook,
+    rename_bill,
+    renames,
+    still_counted,
+    with_earlier,
+)
 from tally_templates.vouchers import LedgerMapping, name_key, party_ledger, rupees
 
 from .db import Company, TallyBill, utcnow
@@ -41,48 +52,33 @@ _INSERT_ROWS = 2000
 _LEARNED_COUNTS = ("vouchers", "bills", "suppliers_learned", "bills_before")
 
 
-def read_company_files(
-    files: list[BinaryIO],
-    names: list[str],
-    earlier: dict[str, Any] | None,
-    tds_parties: Iterable[str],
-    stored: Sequence[BookedBill] = (),
-    pending: dict[str, Any] | None = None,
-) -> tuple[Suggestion, dict[str, Any]]:
-    """Read the files chosen together. Returns the suggestion for the company form and what to keep when it is saved.
+@dataclass
+class Before:
+    """What is known before the files are read."""
 
-    ``earlier``: what is kept from masters read before (for this company, or a moment ago in the same form), so that
-    transactions can be added on their own. ``stored``: the company's bills read from files before (``stored_bills``),
-    and ``pending``: transactions read a moment ago in the same form and not yet saved. How those bills were booked
-    counts with the new files, so the company's ways come from everything read so far, not only from the latest file."""
+    # kept from masters read before: for this company, or a moment ago in the same form
+    masters: dict[str, Any] | None = None
+    # what the company itself has saved (names are compared with it to see what was renamed in Tally)
+    saved: dict[str, Any] | None = None
+    tds_parties: Iterable[str] = ()
+    bills: Sequence[BookedBill] = ()  # the company's past bills (``stored_bills``)
+    # transactions read a moment ago in the same form and not saved yet: they stay, beside those read now
+    pending: dict[str, Any] | None = None
+    added: Iterable[str] = ()  # ledgers added by hand since the masters were read
+
+
+def read_company_files(
+    files: list[BinaryIO], names: list[str], before: Before
+) -> tuple[Suggestion, dict[str, Any], Learned | None]:
+    """Read the files chosen together. Returns the suggestion for the company form, what to keep when it is saved, and
+    how the company books as far as its bills show: those read now and every one read before."""
     data = read_tally(*files, names=names)
     now = utcnow().isoformat()
-    before = list(stored)
-    if not data.voucher_count and pending and pending.get("bills"):
-        # no new transactions: those read a moment ago stand (and replace stored bills of their period on saving)
-        mine = [BookedBill.model_validate(b) for b in pending["bills"]]
-        facts = pending.get("transactions") or {}
-        period = (facts.get("date_from"), facts.get("date_to"))
-        before = [*still_counted(before, {b.category for b in mine}, period), *mine]
-    learned: Learned | None = None
+    kept = before.masters or {}
+    names_kept = kept.get("names") or {}
     if data.has_masters:
-        book = ledger_book(data.masters)
-        parties = [led.name for led in data.masters.ledgers if led.tds_applicable]
-        if data.voucher_count:
-            learned = learn_from(data, book, parties, before)
-        sug = suggest(data.masters, learned or _recalled(before))
-        keep: dict[str, Any] = {
-            "imported_at": now,
-            "counts": {k: v for k, v in sug.counts.items() if k not in _LEARNED_COUNTS},
-            "names": master_names(data.masters),
-            "gst_rates": gst_rates(data.masters),
-            "item_units": item_units(data.masters),
-            "book": book.model_dump(mode="json", exclude={"ledgers"}),  # every ledger name is under "names"
-            "tds_parties": parties,
-        }
+        ids = data.masters.ids
     else:
-        kept = earlier or {}
-        names_kept = kept.get("names") or {}
         if not names_kept.get("Ledger"):
             raise TallyMastersError(
                 "masters_first", "These are transactions. Choose the masters file too: select both files together."
@@ -93,92 +89,98 @@ def read_company_files(
                 "This company's masters were read by an earlier version of the app. Choose the masters file together "
                 "with the transactions.",
             )
-        book = LedgerBook.model_validate({**kept["book"], "ledgers": names_kept["Ledger"]})
-        parties = [*(kept.get("tds_parties") or []), *tds_parties]
-        learned = learn_from(data, book, parties, before)
+        ids = kept.get("ids") or {}
+    renamed = renames((before.saved or {}).get("ids") or {}, ids)
+
+    pending = before.pending or {}
+    waiting = [BookedBill.model_validate(b) for b in pending.get("bills") or []]
+    if data.has_masters and waiting:  # those transactions were read beside older masters
+        waiting = [rename_bill(b, renames(kept.get("ids") or {}, ids)) for b in waiting]
+    reads = reads_of(pending)
+    earlier = [rename_bill(b, renamed) for b in before.bills]
+    for r in reads:
+        earlier = still_counted(earlier, set(r["kinds"]), (r["date_from"], r["date_to"]))
+    earlier += waiting
+
+    learned: Learned | None = None
+    notes: list[str] = []
+    if data.has_masters:
+        book = ledger_book(data.masters)
+        parties = [led.name for led in data.masters.ledgers if led.tds_applicable]
+        learned = learn_from(data, book, parties, earlier) if data.voucher_count else _recalled(earlier, book)
+        sug = suggest(data.masters, learned)
+        keep: dict[str, Any] = {
+            "imported_at": now,
+            "counts": {k: v for k, v in sug.counts.items() if k not in _LEARNED_COUNTS},
+            "names": master_names(data.masters),
+            "gst_rates": gst_rates(data.masters),
+            "item_units": item_units(data.masters),
+            "book": book.model_dump(mode="json", exclude={"ledgers"}),  # every ledger name is under "names"
+            "tds_parties": parties,
+            "ids": ids,
+        }
+    else:
+        book = LedgerBook.model_validate({**kept["book"], "ledgers": [*names_kept["Ledger"], *before.added]})
+        parties = [*(kept.get("tds_parties") or []), *before.tds_parties]
+        learned = learn_from(data, book, parties, earlier)
         sug = suggest_later(book, learned, names_kept.get("Godown") or [], tds_set=bool(parties))
         sug.sources = data.masters.sources
-        keep = {k: v for k, v in kept.items() if k != "bills"}
-    if learned is not None:
-        keep["transactions"] = _facts(learned, now)
-        keep["bills"] = [b.model_dump(mode="json", exclude_defaults=True) for b in learned.bills]
-    return sug, keep
+        keep = {k: v for k, v in kept.items() if k not in _ONLY_WHILE_READING}
+        if new := _unknown_ledgers(data, book):
+            read_on = indian_date(str(kept.get("imported_at") or "")[:10])
+            some = ", ".join(f"“{n}”" for n in new[:3]) + (f" and {len(new) - 3} more" if len(new) > 3 else "")
+            notes.append(
+                f"These transactions use {len(new)} ledger{'' if len(new) == 1 else 's'} that Tally's masters did not "
+                f"have when they were read on {read_on}: {some}. Read the masters again too, so that bills with "
+                f"{'it' if len(new) == 1 else 'them'} count."
+            )
+    sug.notes = [*notes, *sug.notes]
+    if renamed:
+        keep["renamed"] = renamed
+    if data.voucher_count and learned is not None:
+        kinds = {b.category for b in learned.bills}
+        left = still_counted(waiting, kinds, data.period)
+        read: dict[str, Any] = {"kinds": sorted(kinds), "date_from": learned.date_from, "date_to": learned.date_to}
+        keep["bills"] = [b.model_dump(mode="json", exclude_defaults=True) for b in (*left, *learned.bills)]
+        keep["reads"] = [*reads, read]
+        facts = _facts(learned, now)
+        if left:  # two periods read one after the other in the same form
+            facts["vouchers"] += (pending.get("transactions") or {}).get("vouchers", 0)
+            facts["bills"] = len(left) + len(learned.bills)
+            facts["bills_before"] = max(0, learned.earlier - len(left))
+            days = [d for r in keep["reads"] for d in (r["date_from"], r["date_to"]) if d]
+            facts["date_from"], facts["date_to"] = min(days), max(days)
+        keep["transactions"] = facts
+    elif waiting:
+        keep |= {"transactions": pending["transactions"], "reads": reads}
+        keep["bills"] = [b.model_dump(mode="json", exclude_defaults=True) for b in waiting]
+    return sug, keep, learned
 
 
-# ------------------------------------------------------------------------------------------ choices made on purpose
-IST = ZoneInfo("Asia/Kolkata")
-# settings a person can choose on purpose: one value each …
-DECIDED_ONE = ("use_inventory", "godown", "bill_by_bill", "deduct_tds")
-# … and settings kept by name (a voucher kind, a supplier, a GSTIN)
-DECIDED_BY_NAME = ("voucher_type_names", "purchase_ledger_by_party", "party_ledger_by_gstin")
-_KINDS = {"sales": "Sales", "purchase": "Purchases", "credit_note": "Credit notes", "debit_note": "Debit notes"}
+# used while the company form is open, and gone once it is saved
+_ONLY_WHILE_READING = ("bills", "reads", "renamed", "suggested")
 
 
-def decide(c: Company, key: str, name: str | None = None) -> None:
-    """Note that a person chose ``key`` (for ``name``, in a setting kept by name) on purpose today."""
-    today = datetime.now(IST).date().isoformat()
-    d = dict(c.decided or {})
-    d[key] = {**(d.get(key) or {}), name: today} if name is not None else today
-    c.decided = d
+def reads_of(kept: Mapping[str, Any]) -> list[dict[str, Any]]:
+    """The transactions files read in this form: the kinds of bill and the period each is the record for."""
+    if kept.get("reads"):
+        return list(kept["reads"])
+    facts = kept.get("transactions") or {}
+    if kept.get("bills") is None or not facts:
+        return []
+    kinds = sorted({b["category"] for b in kept["bills"]})
+    return [{"kinds": kinds, "date_from": facts.get("date_from"), "date_to": facts.get("date_to")}]
 
 
-def _said(key: str, name: str | None, v: Any) -> str:
-    """A setting's value in plain words."""
-    if key == "use_inventory":
-        return "goods bills with stock items" if v else "goods bills as amounts only"
-    if key == "godown":
-        return f"stock in “{v}”"
-    if key == "bill_by_bill":
-        return "bills raised bill by bill" if v else "bills on account, not bill by bill"
-    if key == "deduct_tds":
-        return "TDS deducted on the bill" if v else "TDS not deducted on the bill"
-    if key == "voucher_type_names":
-        return f"{_KINDS.get(name or '', name)} as “{v}” vouchers" if v else f"{_KINDS.get(name or '', name)} as usual"
-    if key == "purchase_ledger_by_party":
-        if not v:
-            return f"{name}: the ledger chosen on each bill"
-        return f"{name}: bills to {'the purchase ledger' if v == '*' else f'“{v}”'}"
-    return f"GSTIN {name} as the party “{v}”" if v else f"GSTIN {name} matched by name"
+def _unknown_ledgers(data: TallyData, book: LedgerBook) -> list[str]:
+    known = {name_key(n) for n in book.ledgers}
+    used = Counter(n for v in data.vouchers for n, _ in v.entries if name_key(n) not in known)
+    return [n for n, _ in used.most_common()]
 
 
-def keep_decisions(sug: Suggestion, current: Mapping[str, Any], decided: Mapping[str, Any]) -> None:
-    """Leave out of ``sug`` what would change a setting a person chose on purpose, and say where the files differ.
-
-    The files show how bills were booked until now; a person's choice is about the bills to come. The person keeps the
-    last word: the export asks every time, and the ledger settings can be changed."""
-    m = sug.ledger_mapping
-    for key in DECIDED_ONE:
-        if key in decided and key in m and m[key] != current.get(key):
-            sug.notes.append(_kept(_said(key, None, current.get(key)), _said(key, None, m.pop(key))))
-    for key in DECIDED_BY_NAME:
-        chosen, read = decided.get(key), m.get(key)
-        if not isinstance(chosen, dict) or not isinstance(read, dict):
-            continue
-        mine = current.get(key) or {}
-        for name in chosen:
-            k = next((x for x in read if name_key(x) == name_key(name)), None)
-            if k is None:
-                continue
-            was = next((v for x, v in mine.items() if name_key(x) == name_key(name)), None)
-            if read[k] != was:
-                sug.notes.append(_kept(_said(key, name, was), _said(key, name, read.pop(k))))
-        if not read:
-            del m[key]
-    # a question whose every answer is a choice already made is not asked again
-    made = {k for k in DECIDED_ONE if k in decided}
-    sug.questions = [q for q in sug.questions if not (keys := {k for o in q.options for k in o.apply}) or keys - made]
-
-
-def _kept(mine: str, theirs: str) -> str:
-    return (
-        f"Kept as chosen: {mine}. The Tally files show {theirs}; if that is the way now, change it in the ledger "
-        "settings or when exporting."
-    )
-
-
-def _recalled(bills: Sequence[BookedBill]) -> Learned | None:
+def _recalled(bills: Sequence[BookedBill], book: LedgerBook) -> Learned | None:
     """How the company booked, from bills read before alone (masters read again without transactions)."""
-    out = with_earlier(Learned(), bills)
+    out = with_earlier(Learned(), bills, book=book)
     return out if out.earlier else None
 
 
@@ -198,33 +200,51 @@ def _facts(learned: Learned, now: str) -> dict[str, Any]:
     }
 
 
-def attach(
-    current: dict[str, Any] | None, imported: dict[str, Any]
-) -> tuple[dict[str, Any], list[dict[str, Any]] | None]:
-    """What a company keeps once the files just read are saved with it, and the bills to store (None: none were read).
-
-    Reading the masters again does not forget the transactions read before."""
-    data = dict(imported)
-    bills = data.pop("bills", None)
-    if "transactions" not in data and current and current.get("transactions"):
-        data["transactions"] = current["transactions"]
-    return data, bills
+MAX_PERIODS = 60
 
 
-def store_bills(db: DbSession, company_id: str, bills: list[dict[str, Any]], facts: dict[str, Any]) -> None:
-    """Keep the bills of one transactions file. For the period it covers the file is the record: earlier rows of the
-    same kind go, so a bill deleted or corrected in Tally is not remembered wrongly."""
-    kinds = {b["category"] for b in bills}
-    lo, hi = facts.get("date_from"), facts.get("date_to")
-    if kinds and lo and hi:
-        db.execute(
-            delete(TallyBill).where(
-                TallyBill.company_id == company_id,
-                TallyBill.category.in_(kinds),
-                TallyBill.booked_on >= lo,
-                TallyBill.booked_on <= hi,
+@dataclass
+class Attached:
+    """What the files just read bring to a company when it is saved."""
+
+    masters: dict[str, Any]  # what the company keeps (``Company.tally_masters``)
+    bills: list[dict[str, Any]] | None  # the bills to store (None: no transactions were read)
+    reads: list[dict[str, Any]]  # the kinds and periods those bills are the record for
+    renamed: dict[str, dict[str, str]]  # names changed in Tally since the last reading
+    suggested: dict[str, Any]  # the settings the files suggested
+
+
+def attach(current: dict[str, Any] | None, imported: dict[str, Any]) -> Attached:
+    """Reading the masters again does not forget the transactions read before, nor the periods they covered."""
+    data = {k: v for k, v in imported.items() if k not in _ONLY_WHILE_READING}
+    reads = reads_of(imported)
+    was = current or {}
+    if imported.get("bills") is None and was.get("transactions"):
+        data["transactions"] = was["transactions"]
+    periods = list(was.get("periods") or [])
+    if not periods and (tx := was.get("transactions")) and tx.get("date_from"):
+        periods = [{"date_from": tx["date_from"], "date_to": tx["date_to"]}]  # kept by a version before 0.7
+    for r in reads:
+        p = {"date_from": r["date_from"], "date_to": r["date_to"]}
+        if p["date_from"] and p not in periods:
+            periods.append(p)
+    data["periods"] = periods[-MAX_PERIODS:]
+    return Attached(data, imported.get("bills"), reads, imported.get("renamed") or {}, imported.get("suggested") or {})
+
+
+def store_bills(db: DbSession, company_id: str, bills: list[dict[str, Any]], reads: list[dict[str, Any]]) -> None:
+    """Keep the bills of the transactions read. For the kinds and period it covers a file is the record: earlier rows
+    go, so a bill deleted or corrected in Tally is not remembered wrongly."""
+    for r in reads:
+        if r["kinds"] and r["date_from"] and r["date_to"]:
+            db.execute(
+                delete(TallyBill).where(
+                    TallyBill.company_id == company_id,
+                    TallyBill.category.in_(r["kinds"]),
+                    TallyBill.booked_on >= r["date_from"],
+                    TallyBill.booked_on <= r["date_to"],
+                )
             )
-        )
     rows = [
         {
             "company_id": company_id,
@@ -253,15 +273,26 @@ def stored_bills(db: DbSession, company_id: str) -> list[BookedBill]:
         ).where(TallyBill.company_id == company_id, TallyBill.habit.is_not(None))
     ).all()
     out: list[BookedBill] = []
+    ways: dict[str, Habit | None] = {}  # most bills are booked like many others: each way is read once
     for category, party, gstin, day, booked_on, habit in rows:
-        try:
+        way = str(habit)
+        if way not in ways:
+            try:
+                ways[way] = Habit.model_validate(habit)
+            except ValueError:  # a row written by hand or by a future version: not counted
+                ways[way] = None
+        if ways[way] is not None:
             out.append(
-                BookedBill(
-                    category=category, party=party, gstin=gstin, date=day, booked_on=booked_on, amount="0", habit=habit
+                BookedBill.model_construct(
+                    category=category,
+                    party=party,
+                    gstin=gstin,
+                    date=day,
+                    booked_on=booked_on,
+                    amount="0",
+                    habit=ways[way],
                 )
             )
-        except ValueError:  # a row written by hand or by a future version: not counted
-            continue
     return out
 
 

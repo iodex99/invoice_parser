@@ -145,6 +145,8 @@ class TallyBill(Base):
     __table_args__ = (
         Index("ix_tally_bills_number", "company_id", "number_key"),
         Index("ix_tally_bills_date", "company_id", "date"),
+        # a party's past bills, looked up for every bill in review
+        Index("ix_tally_bills_party", "company_id", "category", "party", "gstin"),
     )
 
 

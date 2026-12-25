@@ -9,7 +9,9 @@ Two steps. ``condense`` keeps the few facts needed from each voucher while the f
 only where the vouchers agree (``AGREE`` of them); anything else is left for the person to decide.
 
 What is counted is kept with each bill (its ``Habit``), so a company's ways come from every bill read so far: a file of
-one month adds to the year read before instead of replacing it (``learn(..., earlier=...)``, ``summarize``).
+one month adds to the year read before instead of replacing it (``with_earlier``, ``summarize``). A firm also changes
+its ways: when the latest ``CHANGED`` bills or more all go a way that was rare before, that is the way now
+(``_settle``), and the change is reported (``Change``) for the person to see.
 
 Not learned from: cancelled, optional, memorandum and reversing vouchers, orders, notes of goods moved, stock and
 payroll vouchers. Narrations, bank details and addresses are not read at all.
@@ -30,7 +32,9 @@ from pydantic import BaseModel, Field
 
 MAX_VOUCHERS = 300_000
 MAX_NAME = 256
+MAX_STOCK = 50  # stock items remembered of one bill
 AGREE = Decimal("0.8")  # the share of vouchers that must agree before something counts as the firm's way
+CHANGED = 5  # this many bills in a row, the latest ones, done another way than before: the firm changed its way
 REMEMBER_DAYS = 366  # bills read before count while booked within this many days of the newest bill read
 
 # what a ledger is for, as far as booking a bill goes; a ledger in none of these is an expense, asset, bank …
@@ -59,7 +63,7 @@ class LedgerBook(BaseModel):
 
 class Habit(BaseModel):
     """How one bill was booked in Tally. Kept with the bill, so that the firm's ways are counted from every bill read
-    so far and not only from the latest file. Names of ledgers and godowns only; no amounts, narrations or items."""
+    so far and not only from the latest file. Names as Tally has them only; no amounts, quantities or narrations."""
 
     type: str  # the voucher type
     party_ledger: bool = False  # the party is a debtor or creditor ledger
@@ -69,12 +73,24 @@ class Habit(BaseModel):
     trade: list[str] = Field(default_factory=list)  # its sales or purchase ledgers
     rate: str | None = None  # the bill's GST rate, when it has one trade ledger
     items: bool = False  # entered with stock items
+    stock: list[str] = Field(default_factory=list)  # which ones (at most MAX_STOCK)
     godowns: list[str] = Field(default_factory=list)
     expense: str | None = None  # a purchase not to a purchase ledger: the one ledger it went to ("" when several)
     journal: str | None = None  # a supplier's bill entered by journal: the ledger debited
     tds: list[list[str]] = Field(default_factory=list)  # [expense ledger, nature of payment]
     tds_on_bill: bool | None = None  # for parties with TDS on in Tally: whether it was deducted on the bill
     bill_wise: bool | None = None  # the party's amount was set against a bill (bill by bill), or not
+
+
+class Change(BaseModel):
+    """A way of booking that changed: the latest bills all go ``now``, those before them mostly went ``was``."""
+
+    key: str  # the ledger setting it is about, or "sales:local" … for a sales or purchase ledger
+    name: str | None = None  # the supplier or kind of voucher, in a setting kept by name
+    was: Any = None
+    now: Any = None
+    since: str  # YYYY-MM-DD: the first bill of the new way
+    bills: int  # how many bills in a row
 
 
 class BookedBill(BaseModel):
@@ -104,6 +120,7 @@ class VoucherFact:
     has_items: bool
     godowns: tuple[str, ...]
     new_refs: tuple[str, ...]  # bill names newly raised on the party
+    stock: tuple[str, ...]  # stock items on its lines
     billed: frozenset[str]  # ledgers (casefolded) whose amount was set against bills
     tds: tuple[tuple[str, str], ...]  # (expense ledger, nature of payment)
 
@@ -135,6 +152,9 @@ class Learned(BaseModel):
     party_gstins: dict[str, str] = Field(default_factory=dict)  # GSTIN -> party ledger
     bill_wise: int = 0  # sales and purchase bills set against a bill of the party …
     not_bill_wise: int = 0  # … and those entered on account
+    # every ledger each supplier's bills went to ("*": the purchase ledger, "": several on one bill)
+    by_supplier: dict[str, dict[str, int]] = Field(default_factory=dict)
+    changes: list[Change] = Field(default_factory=list)
     bills: list[BookedBill] = Field(default_factory=list)
 
 
@@ -202,6 +222,7 @@ def condense(m: Mapping[str, Any]) -> VoucherFact | None:
     godowns: dict[str, None] = {}
     refs: dict[str, None] = {}
     billed: set[str] = set()
+    items: dict[str, None] = {}
     tds: dict[tuple[str, str], None] = {}
     has_items = False
     party = _text(m.get("partyledgername"))
@@ -217,6 +238,7 @@ def condense(m: Mapping[str, Any]) -> VoucherFact | None:
             if not _text(line.get("stockitemname")):
                 continue
             has_items = True
+            items[str(_text(line.get("stockitemname")))] = None
             for b in _list(line.get("batchallocations")):
                 g = _text(b.get("godownname"))
                 if g:
@@ -256,6 +278,7 @@ def condense(m: Mapping[str, Any]) -> VoucherFact | None:
         has_items=has_items,
         godowns=tuple(godowns),
         new_refs=tuple(refs),
+        stock=tuple(items),
         billed=frozenset(billed),
         tds=tuple(tds),
     )
@@ -294,20 +317,49 @@ def category_of(type_name: str, book: LedgerBook) -> str | None:
     return None
 
 
+Vote = tuple[str, tuple[str, ...]]  # when the bill was booked, and the name(s) it went to
+
+
 @dataclass
 class _Tally:
-    nature: dict[str, Counter[str]] = field(default_factory=lambda: defaultdict(Counter))
-    by_rate: dict[str, Counter[str]] = field(default_factory=lambda: defaultdict(Counter))
-    types: dict[str, Counter[str]] = field(default_factory=lambda: defaultdict(Counter))
-    supplier: dict[str, Counter[str]] = field(default_factory=lambda: defaultdict(Counter))
-    by_journal: dict[str, Counter[str]] = field(default_factory=lambda: defaultdict(Counter))
-    gstins: dict[str, set[str]] = field(default_factory=lambda: defaultdict(set))
-    natures: dict[str, Counter[str]] = field(default_factory=lambda: defaultdict(Counter))
-    godowns: Counter[str] = field(default_factory=Counter)
-    godown_of: dict[str, Counter[str]] = field(default_factory=lambda: defaultdict(Counter))
+    """The votes, in the order the bills were booked."""
+
+    nature: dict[str, list[Vote]] = field(default_factory=lambda: defaultdict(list))
+    by_rate: dict[str, list[Vote]] = field(default_factory=lambda: defaultdict(list))
+    types: dict[str, list[Vote]] = field(default_factory=lambda: defaultdict(list))
+    supplier: dict[str, list[Vote]] = field(default_factory=lambda: defaultdict(list))
+    by_journal: dict[str, list[Vote]] = field(default_factory=lambda: defaultdict(list))
+    gstins: dict[str, list[Vote]] = field(default_factory=lambda: defaultdict(list))
+    natures: dict[str, list[Vote]] = field(default_factory=lambda: defaultdict(list))
+    godown_of: dict[str, list[Vote]] = field(default_factory=lambda: defaultdict(list))
+    godowns: list[Vote] = field(default_factory=list)
+    items: list[Vote] = field(default_factory=list)
+    bill_wise: list[Vote] = field(default_factory=list)
+    tds: list[Vote] = field(default_factory=list)
 
 
-_STOCK = "\x00stock purchase"  # a supplier's vote for the purchase ledger itself
+_STOCK = "*"  # a supplier's vote for the purchase ledger itself (as in ``LedgerMapping.purchase_ledger_by_party``)
+_YES, _NO = "yes", "no"
+
+
+def _settle(votes: list[Vote]) -> tuple[Counter[str], Change | None]:
+    """The votes counted. Where the latest ``CHANGED`` or more all went one way that was rare before them (and the
+    count of all would not say so yet), only those count, and the change is told."""
+    votes = [v for v in votes if v[1]]
+    counts = Counter(n for _, names in votes for n in names)
+    if len(votes) <= CHANGED or len(votes[-1][1]) != 1:
+        return counts, None
+    now = votes[-1][1][0]
+    if not now or dominant(counts) == now:
+        return counts, None
+    run = 0
+    while run < len(votes) and votes[-1 - run][1] == (now,):
+        run += 1
+    before = votes[: len(votes) - run]
+    if run < CHANGED or Decimal(sum(now in names for _, names in before)) / len(before) > 1 - AGREE:
+        return counts, None
+    was = Counter(n for _, names in before for n in names).most_common(1)[0][0]
+    return Counter({now: run}), Change(key="", was=was, now=now, since=votes[-run][0], bills=run)
 
 
 def learn(facts: Iterable[VoucherFact], book: LedgerBook, *, tds_parties: Iterable[str] = ()) -> Learned:
@@ -349,13 +401,20 @@ def recent(bills: Iterable[BookedBill], newest: str) -> list[BookedBill]:
     return [b for b in bills if b.habit is not None and b.booked_on >= since]
 
 
-def with_earlier(learned: Learned, earlier: Iterable[BookedBill], period: tuple[str, str] | None = None) -> Learned:
+def with_earlier(
+    learned: Learned,
+    earlier: Iterable[BookedBill],
+    period: tuple[str, str] | None = None,
+    book: LedgerBook | None = None,
+) -> Learned:
     """What ``learned`` (one file's bills, or none) teaches together with the company's bills read from other files
     before. Earlier bills the file replaces (``still_counted``) and those over a year older than the newest bill read
-    (``recent``) are left out."""
+    (``recent``) are left out, and with ``book`` also names Tally no longer has (``in_tally_now``)."""
     kept = still_counted(earlier, {b.category for b in learned.bills}, period)
     newest = max((b.booked_on for b in (*kept, *learned.bills)), default="")
     before = recent(kept, newest)
+    if book is not None:
+        before = in_tally_now(before, book)
     if not before:
         return learned
     out = summarize([*before, *learned.bills])
@@ -416,6 +475,7 @@ def _bill(
         if rate is not None and len(set(trade)) == 1:
             h.rate = _fmt(rate)
         h.items = v.has_items
+        h.stock = list(v.stock[:MAX_STOCK])
         h.godowns = list(v.godowns)
     elif cat == "purchase" and is_party:
         others = {known.get(n.casefold(), n) for n, _ in base}
@@ -454,57 +514,136 @@ def summarize(bills: Iterable[BookedBill]) -> Learned:
     counts are filled: ``bills`` stays empty."""
     out = Learned()
     t = _Tally()
-    bill_wise: Counter[str] = Counter()
-    for b in bills:
-        h = b.habit
-        if h is None:
-            continue
+    for b in sorted((b for b in bills if b.habit is not None), key=lambda b: b.booked_on):
+        h, day = b.habit, b.booked_on
+        assert h is not None
         out.learned_from += 1
         if h.journal is not None:
-            t.by_journal[b.party][h.journal] += 1
+            t.by_journal[b.party].append((day, (h.journal,)))
             continue
-        t.types[b.category][h.type] += 1
+        if h.type:
+            t.types[b.category].append((day, (h.type,)))
         if b.gstin and h.party_ledger:
-            t.gstins[b.gstin].add(b.party)
+            t.gstins[b.gstin].append((day, (b.party,)))
         for expense, nature in h.tds:
-            t.natures[expense][nature] += 1
+            t.natures[expense].append((day, (nature,)))
         if h.bill_wise is not None:
-            bill_wise["yes" if h.bill_wise else "no"] += 1
+            t.bill_wise.append((day, (_YES if h.bill_wise else _NO,)))
         if h.trade and h.nature:
-            for name in h.trade:
-                t.nature[f"{b.category}:{h.nature}"][name] += 1
-                if h.rate is not None:
-                    t.by_rate[f"{b.category}:{h.nature}:{h.rate}"][name] += 1
-            if h.items:
-                out.with_items += 1
-            else:
-                out.without_items += 1
-            t.godowns.update(set(h.godowns))
+            t.nature[f"{b.category}:{h.nature}"].append((day, tuple(h.trade)))
+            if h.rate is not None:
+                t.by_rate[f"{b.category}:{h.nature}:{h.rate}"].append((day, tuple(h.trade)))
+            t.items.append((day, (_YES if h.items else _NO,)))
+            t.godowns.append((day, tuple(dict.fromkeys(h.godowns))))
             if b.category == "purchase" and h.party_ledger:
-                t.godown_of[b.party].update(set(h.godowns))
-                t.supplier[b.party][_STOCK] += 1
-        elif h.expense is not None:
-            t.supplier[b.party][h.expense] += 1
-        if h.tds_on_bill is True:
-            out.tds_on_bill += 1
-        elif h.tds_on_bill is False:
-            out.tds_not_on_bill += 1
+                t.godown_of[b.party].append((day, tuple(dict.fromkeys(h.godowns))))
+                t.supplier[b.party].append((day, (_STOCK,)))
+        elif h.expense is not None and h.party_ledger:
+            t.supplier[b.party].append((day, (h.expense,)))
+        if h.tds_on_bill is not None:
+            t.tds.append((day, (_YES if h.tds_on_bill else _NO,)))
+
+    def settle(votes: list[Vote], key: str, name: str | None = None, *, flag: bool = False) -> Counter[str]:
+        counts, change = _settle(votes)
+        if change is not None:
+            was, now = (change.was == _YES, change.now == _YES) if flag else (change.was, change.now)
+            out.changes.append(change.model_copy(update={"key": key, "name": name, "was": was, "now": now}))
+        return counts
+
+    items = settle(t.items, "use_inventory", flag=True)
+    out.with_items, out.without_items = items[_YES], items[_NO]
+    wise = settle(t.bill_wise, "bill_by_bill", flag=True)
+    out.bill_wise, out.not_bill_wise = wise[_YES], wise[_NO]
+    tds = settle(t.tds, "deduct_tds", flag=True)
+    out.tds_on_bill, out.tds_not_on_bill = tds[_YES], tds[_NO]
+    out.godowns = dict(settle(t.godowns, "godown"))
+    out.ledgers = {k: dict(settle(v, k)) for k, v in sorted(t.nature.items())}
+    out.ledgers_by_rate = {k: dict(_settle(v)[0]) for k, v in sorted(t.by_rate.items())}
+    out.voucher_types = {k: dict(settle(v, "voucher_type_names", k)) for k, v in t.types.items()}
 
     for party, votes in t.by_journal.items():  # only for suppliers whose bills are never entered as purchases
         if party not in t.supplier:
             t.supplier[party] = votes
     for party, votes in sorted(t.supplier.items()):
-        most = dominant(votes)
+        counts = settle(votes, "purchase_ledger_by_party", party)
+        out.by_supplier[party] = dict(counts)
+        most = dominant(counts)
         if most and most != _STOCK:
             out.supplier_ledgers[party] = most
-        elif most is None or len(votes) > 1:
+        elif most is None or len(counts) > 1:
             out.suppliers_mixed.append(party)
-    out.ledgers = {k: dict(c) for k, c in sorted(t.nature.items())}
-    out.ledgers_by_rate = {k: dict(c) for k, c in sorted(t.by_rate.items())}
-    out.voucher_types = {k: dict(c) for k, c in t.types.items()}
-    out.godowns = dict(t.godowns)
-    out.supplier_godowns = {p: top for p, c in sorted(t.godown_of.items()) if (top := dominant(c))}
-    out.party_gstins = {g: next(iter(names)) for g, names in sorted(t.gstins.items()) if len(names) == 1}
-    out.tds_natures = {e: top for e, c in sorted(t.natures.items()) if (top := dominant(c))}
-    out.bill_wise, out.not_bill_wise = bill_wise["yes"], bill_wise["no"]
+    out.supplier_godowns = {
+        p: top for p, v in sorted(t.godown_of.items()) if (top := dominant(settle(v, "godown_by_party", p)))
+    }
+    out.party_gstins = {g: v[0][1][0] for g, v in sorted(t.gstins.items()) if len({n for _, n in v}) == 1}
+    out.tds_natures = {e: top for e, v in sorted(t.natures.items()) if (top := dominant(_settle(v)[0]))}
+    return out
+
+
+# ------------------------------------------------------------------------------------------ names that change in Tally
+Renames = dict[str, dict[str, str]]  # kind of master -> the name read before -> its name now
+
+
+def renames(before: Mapping[str, Mapping[str, str]], now: Mapping[str, Mapping[str, str]]) -> Renames:
+    """Masters renamed in Tally between two readings. Tally keeps a master's id (``guid``) when its name changes."""
+    out: Renames = {}
+    for kind, ids in now.items():
+        old = before.get(kind) or {}
+        changed = {old[g]: name for g, name in ids.items() if g in old and old[g] != name}
+        if changed:
+            out[kind] = changed
+    return out
+
+
+def rename_habit(h: Habit, names: Renames) -> Habit:
+    """How a bill was booked, with the names its masters have now."""
+    led, god = names.get("Ledger", {}), names.get("Godown", {})
+    item, vt = names.get("Stock item", {}), names.get("Voucher type", {})
+    return h.model_copy(
+        update={
+            "type": vt.get(h.type, h.type),
+            "trade": [led.get(n, n) for n in h.trade],
+            "godowns": [god.get(n, n) for n in h.godowns],
+            "stock": [item.get(n, n) for n in h.stock],
+            "expense": led.get(h.expense, h.expense) if h.expense else h.expense,
+            "journal": led.get(h.journal, h.journal) if h.journal else h.journal,
+            "tds": [[led.get(e, e), nature] for e, nature in h.tds],
+        }
+    )
+
+
+def rename_bill(b: BookedBill, names: Renames) -> BookedBill:
+    """The bill with the names its masters have now."""
+    led = names.get("Ledger", {})
+    h = None if b.habit is None else rename_habit(b.habit, names)
+    return b.model_copy(update={"party": led.get(b.party, b.party), "habit": h})
+
+
+def in_tally_now(bills: Iterable[BookedBill], book: LedgerBook) -> list[BookedBill]:
+    """The bills without what they say about ledgers and voucher types Tally no longer has (deleted, or renamed
+    before their ids were kept): a name that is gone must not come back as the company's way."""
+    known = {n.casefold() for n in book.ledgers}
+    types = {n.casefold() for n in book.voucher_types} | set(CATEGORIES)
+    if not known:
+        return list(bills)
+    out: list[BookedBill] = []
+    for b in bills:
+        h = b.habit
+        if h is None:
+            continue
+        party = b.party.casefold() in known
+        if h.journal is not None:
+            if party and h.journal.casefold() in known:
+                out.append(b)
+            continue
+        kept = {
+            "type": h.type if h.type.casefold() in types else "",
+            "party_ledger": h.party_ledger and party,
+            "trade": [n for n in h.trade if n.casefold() in known],
+            "expense": h.expense if party and (not h.expense or h.expense.casefold() in known) else None,
+            "tds": [[e, nature] for e, nature in h.tds if e.casefold() in known],
+        }
+        if any(getattr(h, k) != v for k, v in kept.items()):
+            b = b.model_copy(update={"habit": h.model_copy(update=kept)})
+        out.append(b)
     return out

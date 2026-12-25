@@ -60,6 +60,8 @@ describe('route allowlist', () => {
     ['GET', '/api/audit/people'],
     ['GET', `/api/companies/${ID}/masters`],
     ['POST', `/api/companies/${ID}/masters`],
+    ['GET', `/api/companies/${ID}/memory`],
+    ['POST', `/api/companies/${ID}/memory/follow`],
     ['GET', `/api/companies/${ID}/rules`],
     ['POST', `/api/rules/${ID}/deactivate`],
   ])('allows %s %s', (m, p) => expect(isAllowedRoute(m, p)).toBe(true));

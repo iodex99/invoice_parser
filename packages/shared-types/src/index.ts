@@ -334,6 +334,59 @@ export interface TallyMastersSuggestion {
   names?: Partial<Record<MasterKind, string[]>>;
   questions: TallyQuestion[];
   transactions: TallyTransactions | null;
+  /** Names changed in Tally since the company's last reading, by kind: the name read before → its name now. */
+  renamed?: Partial<Record<MasterKind, Record<string, string>>>;
+}
+
+/** GET /api/companies/{id}/memory: how the company books, the bills it is known from, and what a person chose. */
+export interface CompanyMemory {
+  version: number;
+  coverage: {
+    masters_at: string | null;
+    transactions_at: string | null;
+    /** ISO dates of the first and last voucher read. */
+    date_from: string | null;
+    date_to: string | null;
+    /** Months ("2026-08") between them that no file covered. */
+    missing_months: string[];
+    /** Newer files are worth reading. */
+    due: boolean;
+  };
+  /** Bills kept, those counted for the habits, and those kept by an older version without how they were booked. */
+  bills: { kept: number; counted: number; without_ways: number };
+  habits: MemoryHabit[];
+  suppliers: MemorySupplier[];
+  suppliers_total: number;
+}
+
+export interface MemoryHabit {
+  key: string;
+  name: string | null;
+  /** The setting, in plain words. */
+  setting: string;
+  /** What most bills in Tally show; null when they do not agree. */
+  tally: string | null;
+  bills: number;
+  of: number;
+  agrees: boolean | null;
+  /** ISO date a person chose it here; reading files again then leaves it. */
+  chosen_on: string | null;
+  /** How and when the way of booking changed. */
+  changed: string | null;
+  can_follow: boolean;
+}
+
+export interface MemorySupplier {
+  party: string;
+  /** The rule in the settings: a ledger, "*" for the purchase ledger, or null for none. */
+  ledger: string | null;
+  bills: number;
+  /** Where its bills in Tally went ("*": the purchase ledger, "": several ledgers on one bill). */
+  seen: { ledger: string; bills: number }[];
+  last: string | null;
+  chosen_on: string | null;
+  changed: string | null;
+  can_follow: boolean;
 }
 
 export interface CompanyInput {
@@ -644,10 +697,23 @@ export interface Booking {
   ledger_from: 'bill' | 'supplier' | 'sac' | null;
   bill_ledger: string | null;
   supplier_ledger: string | null;
+  /** The party's past bills in the client's Tally, over the last year; null when there are none. */
+  history?: PartyHistory | null;
   /** A bill in the client's Tally that looks like this one by number, or by party, date and total. */
   in_tally: { party: string; number: string | null; date: string; amount: string; match: 'same' | 'other_total' | 'no_number' } | null;
   /** The document's version after a change. */
   version?: number;
+}
+
+export interface PartyHistory {
+  bills: number;
+  last: { number: string | null; date: string; amount: string }[];
+  /** Where they went, most used first ("*": the purchase ledger). */
+  ledgers: { ledger: string; bills: number }[];
+  /** Stock items on them, most used first. */
+  items: string[];
+  low: string | null;
+  high: string | null;
 }
 
 /** PATCH /api/documents/{id}/booking: only what is sent changes. */

@@ -1,6 +1,6 @@
 import type { TallyQuestion } from '@invoice-parser/shared-types';
 import { describe, expect, it } from 'vitest';
-import { answer, applyReading, askable, chosenOption, habits, mastersLine, mergeMapping, transactionsLine, unanswered } from './tally';
+import { answer, applyReading, askable, chosenOption, habits, mastersLine, mergeMapping, renameNames, renamesLeft, transactionsLine, unanswered } from './tally';
 
 describe('mergeMapping', () => {
   it('replaces ledger names the file decided and keeps the rest', () => {
@@ -89,6 +89,55 @@ describe('questions the files leave open', () => {
     const second = answer(braces, 1, first);
     expect(second).toEqual({ overrides: {}, sales_ledger: 'Sales Retail' });
     expect(chosenOption(braces, second)).toBe(1);
+  });
+});
+
+describe('names changed in Tally', () => {
+  const renamed = { Ledger: { Rent: 'Office Rent', A: 'A Ltd', X: 'Y', Y: 'X' }, Godown: { Shop: 'Showroom' }, 'Stock item': { P: 'Pipe' } };
+  it('go into every setting that uses them', () => {
+    expect(
+      renameNames(
+        {
+          purchase_ledger: 'Rent',
+          sales_ledger: 'X',
+          round_off_ledger: 'Y',
+          sales_ledger_interstate: null,
+          godown: 'Shop',
+          use_inventory: true,
+          narration_template: 'Rent',
+          purchase_ledger_by_party: { A: 'Rent', B: '*' },
+          godown_by_party: { A: 'Shop' },
+          tds_natures: { Rent: { ledger: 'Rent', rate: '10' } },
+          tds_parties: { A: {} },
+          batch_items: ['P', 'Q'],
+        },
+        renamed,
+      ),
+    ).toEqual({
+      purchase_ledger: 'Office Rent',
+      sales_ledger: 'Y',
+      round_off_ledger: 'X',
+      sales_ledger_interstate: null,
+      godown: 'Showroom',
+      use_inventory: true,
+      narration_template: 'Rent',
+      purchase_ledger_by_party: { 'A Ltd': 'Office Rent', B: '*' },
+      godown_by_party: { 'A Ltd': 'Showroom' },
+      tds_natures: { Rent: { ledger: 'Office Rent', rate: '10' } },
+      tds_parties: { 'A Ltd': {} },
+      batch_items: ['Pipe', 'Q'],
+    });
+  });
+  it('go in once, however many files are read', () => {
+    expect(renamesLeft({}, renamed)).toEqual(renamed);
+    expect(renamesLeft(renamed, renamed)).toEqual({});
+    expect(renamesLeft({ Ledger: { A: 'B' } }, { Ledger: { A: 'C', D: 'E' } })).toEqual({ Ledger: { B: 'C', D: 'E' } });
+    expect(renamesLeft({ Ledger: { A: 'B' } }, {})).toEqual({ Ledger: { B: 'A' } });
+  });
+  it('change nothing when there are none', () => {
+    const m = { sales_ledger: 'constructor' };
+    expect(renameNames(m, undefined)).toBe(m);
+    expect(renameNames(m, { Ledger: { A: 'B' } })).toEqual(m);
   });
 });
 

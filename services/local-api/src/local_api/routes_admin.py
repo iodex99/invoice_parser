@@ -34,6 +34,17 @@ from .access import (
 )
 from .backup import BackupError, BackupInfo, create_backup, list_backups
 from .company_masters import AddedMasterIn, MasterError, added_out, clean_added, name_key, prune_added
+from .company_memory import (
+    follow_tally,
+    keep_decisions,
+    memory_view,
+    note_hand_changes,
+    rename_decided,
+    rename_kept,
+    rename_mapping,
+    suggested_settings,
+    tell_changes,
+)
 from .db import (
     AuditLog,
     Batch,
@@ -63,7 +74,7 @@ from .processing import recheck_open_documents
 from .retention import DeletionError, delete_company
 from .routes_auth import USERNAME_PATTERN, Strict, _check_password, user_out
 from .security import Perm, Role, hash_password
-from .tally_files import attach, keep_decisions, read_company_files, store_bills, stored_bills
+from .tally_files import Attached, Before, attach, read_company_files, store_bills, stored_bills
 from .user_import import MAX_BYTES as MAX_IMPORT_BYTES
 from .user_import import MAX_ROWS as MAX_IMPORT_ROWS
 from .user_import import (
@@ -546,9 +557,12 @@ def create_company(body: CompanyIn, p: CanManageCompanies, db: DbDep, app: State
         ledger_mapping=_mapping(body.ledger_mapping or {}),
         settings=(body.settings or CompanySettings()).model_dump(mode="json"),
     )
-    bills: list[dict[str, Any]] | None = None
+    files: Attached | None = None
     if body.tally_import_id:
-        c.tally_masters, bills = attach(None, _take_tally_import(db, body.tally_import_id, p.user.id))
+        files = attach(None, _take_tally_import(db, body.tally_import_id, p.user.id))
+        c.tally_masters = files.masters
+    if body.ledger_mapping:
+        note_hand_changes(c, {}, c.ledger_mapping, files.suggested if files else None)
     if body.added_masters:
         c.added_masters = _added(body.added_masters, None, c.tally_masters, p.user)
     db.add(c)
@@ -556,9 +570,9 @@ def create_company(body: CompanyIn, p: CanManageCompanies, db: DbDep, app: State
     details: dict[str, Any] = {"name": c.name}
     if c.tally_masters:
         details["tally_masters"] = c.tally_masters["counts"]
-    if bills is not None and c.tally_masters:
-        store_bills(db, c.id, bills, c.tally_masters["transactions"])
-        details["tally_bills"] = len(bills)
+    if files is not None and files.bills is not None:
+        store_bills(db, c.id, files.bills, files.reads)
+        details["tally_bills"] = len(files.bills)
     if c.added_masters:
         details["added_masters"] = len(c.added_masters)
     audit.record(db, "company.created", user=p.user, entity="company", entity_id=c.id, details=details)
@@ -604,11 +618,10 @@ def update_company(
         proposed["settings"] = body.settings.model_dump(mode="json")
     if body.archived is not None:
         proposed["archived"] = body.archived
-    bills: list[dict[str, Any]] | None = None
+    files: Attached | None = None
     if body.tally_import_id:
-        proposed["tally_masters"], bills = attach(
-            c.tally_masters, _take_tally_import(db, body.tally_import_id, p.user.id)
-        )
+        files = attach(c.tally_masters, _take_tally_import(db, body.tally_import_id, p.user.id))
+        proposed["tally_masters"] = files.masters
     masters = proposed.get("tally_masters", c.tally_masters)
     if body.added_masters is not None:
         proposed["added_masters"] = _added(body.added_masters, c, masters, p.user)
@@ -622,11 +635,17 @@ def update_company(
     details: dict[str, Any] = {"fields": changed}
     if "added_masters" in changed:
         details["added_masters"] = _added_change(c.added_masters, proposed["added_masters"])
+    renamed = files.renamed if files else {}
+    if renamed:
+        details["renamed_in_tally"] = rename_kept(db, c, renamed)
+    if "ledger_mapping" in changed:
+        before = rename_mapping(c.ledger_mapping or {}, renamed)
+        note_hand_changes(c, before, proposed["ledger_mapping"], files.suggested if files else None)
     for k in changed:
         setattr(c, k, proposed[k])
-    if bills is not None:
-        store_bills(db, c.id, bills, proposed["tally_masters"]["transactions"])
-        details["tally_bills"] = len(bills)
+    if files is not None and files.bills is not None:
+        store_bills(db, c.id, files.bills, files.reads)
+        details["tally_bills"] = len(files.bills)
         details["documents_already_in_tally"] = recheck_open_documents(db, c)
     if changed:
         audit.record(db, "company.updated", user=p.user, entity="company", entity_id=c.id, details=details)
@@ -750,31 +769,38 @@ def read_tally_masters(
         raise api_error(422, "empty", "Choose the files exported from Tally.")
     if len(uploads) > MAX_FILES:
         raise api_error(422, "too_many_files", f"Choose at most {MAX_FILES} files at a time.")
-    earlier: dict[str, Any] | None = None
-    tds_parties: list[str] = []
+    known = Before()
     c: Company | None = None
     if company_id:
         c = _get_company(db, company_id, p.user)
-        earlier = c.tally_masters
-        tds_parties = list((c.ledger_mapping or {}).get("tds_parties") or {})
-    before = db.get(TallyMasterImport, previous) if previous else None
-    if before is not None and (before.created_by != p.user.id or _expired(before)):
-        before = None
-    if before is not None:
-        earlier = before.data
+        known.masters = known.saved = c.tally_masters
+        known.tds_parties = list((c.ledger_mapping or {}).get("tds_parties") or {})
+        # how the company's bills were booked counts from everything read before, not only from these files
+        known.bills = stored_bills(db, c.id)
+        known.added = [e["name"] for e in c.added_masters or [] if e.get("kind") == "Ledger"]
+    form = db.get(TallyMasterImport, previous) if previous else None
+    if form is not None and form.created_by == p.user.id and not _expired(form):
+        known.masters = form.data
+        known.pending = form.data if form.data.get("bills") is not None else None
     names = [Path(u.filename or "").name[:128] for u in uploads]
-    # how the company's bills were booked counts from everything read before, not only from these files
-    stored = stored_bills(db, c.id) if c is not None else []
-    pending = before.data if before is not None and before.data.get("bills") else None
     try:
-        sug, keep = read_company_files([u.file for u in uploads], names, earlier, tds_parties, stored, pending)
+        sug, keep, learned = read_company_files([u.file for u in uploads], names, known)
     except TallyMastersError as e:
         raise api_error(422, e.code, str(e)) from e
+    renamed = keep.get("renamed") or {}
     if c is not None:
-        keep_decisions(sug, c.ledger_mapping or {}, c.decided or {})
-    if "bills" not in keep and before is not None and before.data.get("bills") is not None:
-        # masters chosen again after the transactions, in the same form: the transactions still count
-        keep |= {"transactions": before.data["transactions"], "bills": before.data["bills"]}
+        current = rename_mapping(c.ledger_mapping or {}, renamed)
+        keep_decisions(sug, current, rename_decided(c.decided, renamed) or {}, keep["names"])
+    tell_changes(sug, learned)
+    if renamed:
+        count = sum(len(v) for v in renamed.values())
+        some = [f"“{a}” is now “{b}”" for v in renamed.values() for a, b in v.items()]
+        sug.notes.insert(
+            0,
+            f"Renamed in Tally, and followed here: {'; '.join(some[:3])}"
+            + (f"; and {count - 3} more." if count > 3 else "."),
+        )
+    keep["suggested"] = suggested_settings(sug)
     for old in db.execute(select(TallyMasterImport)).scalars():
         if _expired(old):
             db.delete(old)
@@ -789,7 +815,59 @@ def read_tally_masters(
         **sug.model_dump(mode="json"),
         "names": keep["names"],
         "transactions": keep.get("transactions"),
+        "renamed": renamed,
     }
+
+
+class FollowTallyIn(Strict):
+    """One setting to take back from Tally: its key, and the supplier or kind of voucher in a setting kept by name."""
+
+    version: int
+    key: Literal[
+        "use_inventory", "godown", "bill_by_bill", "deduct_tds", "voucher_type_names", "purchase_ledger_by_party"
+    ]
+    name: str | None = Field(default=None, min_length=1, max_length=256)
+
+
+@router.get("/companies/{company_id}/memory")
+def company_memory(company_id: str, p: CanView, db: DbDep) -> dict[str, Any]:
+    """What the app knows about how this company books, with the bills it comes from and what a person chose."""
+    c = _get_company(db, company_id, p.user)
+    return {**memory_view(db, c, stored_bills(db, c.id)), "version": c.version}
+
+
+@router.post("/companies/{company_id}/memory/follow")
+def company_follow_tally(company_id: str, body: FollowTallyIn, p: CanManageCompanies, db: DbDep) -> dict[str, Any]:
+    """Set one setting to the way the client's bills in Tally show, in place of what was chosen here."""
+    c = _get_company(db, company_id, p.user)
+    if c.version != body.version:
+        raise api_error(
+            status.HTTP_409_CONFLICT,
+            "stale",
+            "Someone else changed this company. Reload it.",
+            current_version=c.version,
+        )
+    by_name = body.key in ("voucher_type_names", "purchase_ledger_by_party")
+    if by_name != (body.name is not None):
+        raise api_error(422, "invalid_name", "Say which supplier or voucher kind it is for, and only there.")
+    bills = stored_bills(db, c.id)
+    if not follow_tally(c, bills, body.key, body.name):
+        raise api_error(status.HTTP_409_CONFLICT, "tally_does_not_say", "The bills in Tally do not settle this.")
+    # which setting, never the names: they are client data
+    audit.record(
+        db,
+        "company.booking_changed",
+        user=p.user,
+        entity="company",
+        entity_id=c.id,
+        details={"settings": [body.key], "from": "tally"},
+    )
+    try:
+        db.commit()
+    except StaleDataError as e:
+        db.rollback()
+        raise api_error(status.HTTP_409_CONFLICT, "stale", "Someone else changed this company. Reload it.") from e
+    return {**memory_view(db, c, bills), "version": c.version, "ledger_mapping": c.ledger_mapping}
 
 
 # ------------------------------------------------------------------------------------------ audit

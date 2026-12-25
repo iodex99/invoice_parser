@@ -4059,6 +4059,36 @@ tr.sev-warning > td:first-child {
   flex-wrap: wrap;
   margin: 8px 0 4px;
 }
+.bk-past {
+  margin: 8px 0;
+}
+.bk-past summary {
+  cursor: pointer;
+}
+/* Company: what the app knows */
+.cm {
+  margin-top: 16px;
+}
+.cm > .row {
+  margin: 20px 0 8px;
+}
+.cm h3 {
+  margin: 0;
+}
+.cm-setting::first-letter {
+  text-transform: uppercase;
+}
+.cm-setting {
+  display: inline-block;
+}
+.cm .table td.cm-act {
+  width: 1%;
+  text-align: right;
+  white-space: nowrap;
+}
+.cm-find {
+  width: 260px;
+}
 .bk-ask {
   margin: 8px 0;
   padding: 9px 11px;

@@ -12,6 +12,7 @@ import { ApiError, del, errorMessage, get, patch, post, unwrap } from '../api';
 import { LedgerMappingEditor, parseLedgerJson } from '../components/LedgerMappingEditor';
 import { PickList } from '../components/PickList';
 import { Stepper } from '../components/Stepper';
+import { CompanyMemory } from '../components/CompanyMemory';
 import { TallyFiles } from '../components/TallyFiles';
 import { TallyMastersPanel } from '../components/TallyMastersPanel';
 import {
@@ -68,7 +69,7 @@ import {
   type RuleSortColumn,
 } from '../lib/ruleList';
 import { addMaster, knownLedgers, linkGstin, unlinkGstin, type FileNames } from '../lib/masters';
-import { applyReading, unanswered } from '../lib/tally';
+import { applyReading, renameNames, renamesLeft, unanswered, type Renamed } from '../lib/tally';
 import { ariaSort } from '../lib/userList';
 import { useSession } from '../state/session';
 
@@ -152,10 +153,12 @@ function CompanyEditor({
   company,
   onSaved,
   onCancel,
+  onUnsaved,
 }: {
   company: Company | null;
   onSaved: (c: Company) => void;
   onCancel: () => void;
+  onUnsaved: (unsaved: boolean) => void;
 }): ReactNode {
   const { can, readOnly, setLeaveGuard } = useSession();
   const isAdmin = can('manage_users');
@@ -189,6 +192,12 @@ function CompanyEditor({
     setLeaveGuard(dirty ? () => 'Leave without saving? The changes to this company will be lost.' : null);
     return () => setLeaveGuard(null);
   }, [dirty, setLeaveGuard]);
+  useEffect(() => {
+    onUnsaved(dirty);
+    return () => onUnsaved(false);
+  }, [dirty, onUnsaved]);
+  // names changed in Tally are taken into the settings once, however many files are read in this form
+  const [renamesDone, setRenamesDone] = useState<Renamed>({});
   const set = <K extends keyof Draft>(k: K, v: Draft[K]): void => setD((x) => ({ ...x, [k]: v }));
   // every company opens on its name and GSTIN; an existing one has every step already seen
   const [step, setStep] = useState<StepKey>('details');
@@ -272,13 +281,15 @@ function CompanyEditor({
       const r = unwrap(await window.ip.chooseTallyMasters(company?.id, tally?.import_id));
       if (r.cancelled) return;
       const s = r.suggestion;
+      const current = renameNames(ledger.value, renamesLeft(renamesDone, s.renamed ?? {}));
+      setRenamesDone(s.renamed ?? {});
       setAdded((x) => [...x, ...s.gstins.filter((g) => !gstins.includes(g))]);
       setD((x) => ({
         ...x,
         gstins: mergeLines(x.gstins, s.gstins),
         pans: mergeLines(x.pans, s.pans),
         state_code: x.state_code || s.state_code || '',
-        ledger: JSON.stringify(applyReading(ledger.value, s, (id) => answered.has(id) || !!company?.tally_masters), null, 2),
+        ledger: JSON.stringify(applyReading(current, s, (id) => answered.has(id) || !!company?.tally_masters), null, 2),
       }));
       // transactions read after the masters, in this form: what was read about the masters still stands
       setTally((before) =>
@@ -286,7 +297,7 @@ function CompanyEditor({
           ? {
               ...s,
               counts: { ...before.counts, ...s.counts },
-              notes: [...before.notes, ...s.notes],
+              notes: [...new Set([...before.notes, ...s.notes])],
               questions: [
                 ...s.questions,
                 ...before.questions.filter((q) => !s.questions.some((x) => x.id === q.id) && !settled(q.id, s)),
@@ -306,7 +317,8 @@ function CompanyEditor({
     if (!company) return;
     try {
       const fresh = await get<Company>(`/api/companies/${company.id}`);
-      setD(toDraft(fresh));
+      const kept = renameNames(fresh.ledger_mapping, tally ? renamesDone : {}); // a file read here is still to be saved
+      setD(toDraft({ ...fresh, ledger_mapping: kept }));
       setVersion(fresh.version);
       setStale(false);
       setError(null);
@@ -1011,6 +1023,7 @@ export function CompaniesScreen(): ReactNode {
   const [busy, setBusy] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [deleting, setDeleting] = useState<Company | null>(null);
+  const [unsaved, setUnsaved] = useState(false);
   const [filter, setFilter] = useState<CompanyFilter>(DEFAULT_COMPANY_FILTER);
   const shown = useMemo(() => filterCompanies(list.data ?? [], filter), [list.data, filter]);
   const sortBy = (by: CompanySortColumn): void => setFilter((f) => ({ ...f, sort: toggleCompanySort(f.sort, by) }));
@@ -1046,12 +1059,25 @@ export function CompaniesScreen(): ReactNode {
             key={editing === 'new' ? 'new' : `${editing.id}:${editing.version}`}
             company={editing === 'new' ? null : editing}
             onCancel={close}
+            onUnsaved={setUnsaved}
             onSaved={(c) => {
               notify(`Saved ${c.name}.`, 'success');
               void list.reload();
               void reloadCompanies();
               if (editing === 'new') setCompanyId(c.id);
               close();
+            }}
+          />
+        ) : null}
+        {editing && editing !== 'new' && editing.tally_masters ? (
+          <CompanyMemory
+            companyId={editing.id}
+            version={editing.version}
+            editable={canEdit}
+            unsaved={unsaved}
+            onChanged={() => {
+              void one.reload();
+              void list.reload();
             }}
           />
         ) : null}

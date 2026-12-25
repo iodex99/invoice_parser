@@ -4,6 +4,35 @@ All notable changes. Versions follow semantic versioning. Dates are IST.
 
 ## [Unreleased]
 
+## [0.7.0] - 2026-12-25
+
+### Fixed
+- **Names changed in Tally are followed.** In 0.6.0, after a ledger or supplier was renamed in Tally, reading the files
+  again could bring the old name back into the settings from the bills read before, and exports then used a name Tally
+  no longer had. Masters are now followed by Tally's own ids: settings, choices, past bills and bills not exported yet
+  take the new name. Ledgers deleted in Tally are no longer suggested. Companies read by earlier versions have no ids
+  yet: names gone from Tally stop counting at once, and renames are followed from the next reading on.
+- **Two periods read one after the other before saving both count.** Only the last one was kept before.
+- A company's only purchase (or sales) ledger is used for every bill, also when the bills read so far had no GST; it was
+  taken as the ledger for exempt bills only.
+- Undoing a supplier's ledger in review lets the next reading learn that supplier again.
+
+### Added
+- **What the app knows.** Editing a company shows how it books, how many bills in Tally show it, what was chosen here
+  and when, where each supplier's bills go, which months were never read, and when newer files are due. *Follow Tally*
+  gives a choice back (audit `company.booking_changed`).
+- **A change in how the firm works is noticed.** Five or more latest bills in a row going a way that was rare before
+  are taken as the new way at once, with a note saying since when.
+- **The party's past in review.** Under the entry: how many bills Tally has, their usual size and their ledgers, which
+  *Change* offers first. Items Tally does not know offer the party's earlier items.
+- **Totals far out of line are held.** A total over five times the party's largest bill of the last year (from five
+  bills on) is marked *Needs review*. The value read is not changed.
+
+### Changed
+- Ledger settings changed by hand in the company form count as choices made on purpose; reading files again keeps
+  them and says where the files differ.
+- Migration `0012`: an index, so that a party's past is found quickly among many bills.
+
 ## [0.6.0] - 2026-12-21
 
 ### Changed
@@ -14,7 +43,7 @@ All notable changes. Versions follow semantic versioning. Dates are IST.
   change in how the firm works is followed. Reading the masters again on their own keeps what the bills showed.
 - **Choices made on purpose are kept.** Export answers kept as the company's usual way, and a supplier's ledger or a
   party chosen in review, are no longer changed by reading Tally files again; the reading says where the files show
-  otherwise, under *Notes*.
+  otherwise, under *Worth a look*.
 
 ### Added
 - **Bill by bill or on account is learned from the bills** themselves (whether the party's amount was set against a

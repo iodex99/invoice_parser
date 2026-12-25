@@ -262,6 +262,11 @@ def test_choices_made_while_reviewing_are_remembered(api: Api, bill: tuple[Any, 
     view = api.send("PATCH", url, {"version": view["version"], "ledger": ""})  # back to what the app works out
     assert view["supplier_ledger"] is None and view["ledger_from"] is None
 
+    # with the choice undone, the client's Tally files may say again where the supplier's bills go
+    theirs = tally([booked(f"{spec.seller.name} - Pune", None, "Repairs", "R-0", "20261101", "10.00", "r0")])
+    seen = api.read(theirs, company_id=c["id"])
+    assert seen["ledger_mapping"]["purchase_ledger_by_party"] == {f"{spec.seller.name} - Pune": "Repairs"}
+
     assert api.send("PATCH", url, {"version": 1, "ledger": ""}, 409)["detail"]["code"] == "stale"
     bad = api.send("PATCH", url, {"version": view["version"], "stock_items": {"not on the invoice": "X"}}, 422)
     assert bad["detail"]["code"] == "invalid_name"
@@ -512,3 +517,164 @@ def test_the_company_remembers_every_file_read(api: Api) -> None:
     again = api.read(book, company_id=c["id"])
     assert again["ledger_mapping"]["purchase_ledger_by_party"] == {"Our Supplier": "Office Supplies"}
     assert again["ledger_mapping"]["bill_by_bill"] is True
+
+
+def test_names_changed_in_tally_are_followed(api: Api, bill: tuple[Any, Path]) -> None:
+    """Tally keeps a master's id when its name changes: what was learned and chosen goes on under the new name."""
+    spec, pdf = bill
+    ours, theirs = spec.buyer.gstin, spec.seller.gstin
+
+    def book(party: str, ledger: str) -> bytes:
+        return masters(
+            ours,
+            {**led(party, "Sundry Creditors", partygstin=theirs), "guid": "c-1"},
+            {**led(ledger, "Indirect Expenses"), "guid": "c-2"},
+        )
+
+    old = [booked("Our Supplier", theirs, "Stationery", f"O-{i}", "20260405", "118.00", f"g{i}") for i in range(3)]
+    sug = api.read(book("Our Supplier", "Stationery"), tally(old))
+    body = {"name": spec.buyer.name, "gstins": sug["gstins"], "ledger_mapping": sug["ledger_mapping"]}
+    c = api.send("POST", "/companies", {**body, "tally_import_id": sug["import_id"]}, 201)
+    d = api.upload(c["id"], pdf)
+    api.send(
+        "PATCH",
+        f"/documents/{d['id']}/booking",
+        {"version": d["version"], "ledger": "Stationery", "for_supplier": False},
+    )
+
+    again = api.read(book("Our Supplier Pvt Ltd", "Printing"), company_id=c["id"])
+    assert again["renamed"] == {"Ledger": {"Our Supplier": "Our Supplier Pvt Ltd", "Stationery": "Printing"}}
+    assert again["notes"][0].startswith("Renamed in Tally, and followed here:")
+    m = again["ledger_mapping"]
+    assert m["purchase_ledger_by_party"] == {"Our Supplier Pvt Ltd": "Printing"}  # from the bills read before
+    assert m["party_ledger_by_gstin"] == {theirs: "Our Supplier Pvt Ltd"}
+    new = {**c["ledger_mapping"], **m}
+    c = api.get(f"/companies/{c['id']}")
+    api.send(
+        "PATCH",
+        f"/companies/{c['id']}",
+        {"version": c["version"], "ledger_mapping": new, "tally_import_id": again["import_id"]},
+    )
+    with api.state.sessionmaker() as db:
+        rows = db.query(TallyBill).filter(TallyBill.company_id == c["id"]).all()
+        assert {(r.party, r.habit["expense"]) for r in rows} == {("Our Supplier Pvt Ltd", "Printing")}
+    view = api.get(f"/documents/{d['id']}/booking")
+    assert view["bill_ledger"] == "Printing" and view["supplier_ledger"] == "Printing"
+    assert view["party"]["known"] and view["history"]["bills"] == 3
+    trail = json.dumps(api.get("/audit"))
+    assert "renamed_in_tally" in trail and "Our Supplier" not in trail and "Printing" not in trail
+
+
+def test_two_periods_read_one_after_the_other_both_count(api: Api) -> None:
+    ours = "27AABCS1234F1Z"
+    ours += checksum_char(ours)
+    book = masters(ours, led("Our Supplier", "Sundry Creditors"))
+    first = [booked("Our Supplier", None, "Repairs", f"A-{i}", f"202604{i + 10}", "10.00", f"a{i}") for i in range(4)]
+    second = [booked("Our Supplier", None, "Repairs", f"B-{i}", f"202607{i + 10}", "10.00", f"b{i}") for i in range(2)]
+    one = api.read(book, tally(first))
+    two = api.read(tally(second), previous=one["import_id"])
+    tx = two["transactions"]
+    assert (tx["bills"], tx["vouchers"], tx["bills_before"]) == (6, 6, 0)
+    assert (tx["date_from"], tx["date_to"]) == ("2026-04-10", "2026-07-11")
+    three = api.read(book, previous=two["import_id"])  # the masters once more: the transactions stay
+    assert three["transactions"]["bills"] == 6
+    body = {"name": "Two Halves", "gstins": one["gstins"], "ledger_mapping": one["ledger_mapping"]}
+    c = api.send("POST", "/companies", {**body, "tally_import_id": three["import_id"]}, 201)
+    with api.state.sessionmaker() as db:
+        assert db.query(TallyBill).filter(TallyBill.company_id == c["id"]).count() == 6
+    mem = api.get(f"/companies/{c['id']}/memory")
+    assert mem["bills"] == {"kept": 6, "counted": 6, "without_ways": 0}
+    assert mem["coverage"]["missing_months"] == ["2026-05", "2026-06"]
+
+    # ledgers made in Tally since the masters were read are pointed out
+    new = api.read(
+        tally([booked("New Supplier", None, "Repairs", "N-1", "20260801", "5.00", "n1")]), company_id=c["id"]
+    )
+    assert any("“New Supplier”" in n and "Read the masters again" in n for n in new["notes"])
+
+
+def test_what_the_app_knows_can_be_seen_and_given_back_to_tally(api: Api, bill: tuple[Any, Path]) -> None:
+    spec, pdf = bill
+    ours, theirs = spec.buyer.gstin, spec.seller.gstin
+    book = masters(ours, led("Our Supplier", "Sundry Creditors", partygstin=theirs))
+    old = [
+        booked("Our Supplier", theirs, "Office Supplies", f"O-{i}", f"202604{i + 10}", "1.18", f"g{i}")
+        for i in range(6)
+    ]
+    sug = api.read(book, tally(old))
+    body = {"name": spec.buyer.name, "gstins": sug["gstins"], "ledger_mapping": sug["ledger_mapping"]}
+    c = api.send("POST", "/companies", {**body, "tally_import_id": sug["import_id"]}, 201)
+    url = f"/companies/{c['id']}"
+    mem = api.get(f"{url}/memory")
+    assert not any(h["chosen_on"] for h in mem["habits"])  # what the files said is not a choice made here
+    wise = next(h for h in mem["habits"] if h["key"] == "bill_by_bill")
+    assert (wise["bills"], wise["of"], wise["agrees"]) == (6, 6, True)
+    assert mem["suppliers"][0]["seen"] == [{"ledger": "Office Supplies", "bills": 6}]
+
+    # changed by hand in the company form: a choice, that reading the files again leaves alone
+    m = {**c["ledger_mapping"], "bill_by_bill": True, "purchase_ledger_by_party": {"Our Supplier": "Repairs"}}
+    c = api.send("PATCH", url, {"version": c["version"], "ledger_mapping": m})
+    again = api.read(book, tally(old), company_id=c["id"])
+    assert "bill_by_bill" not in again["ledger_mapping"] and "purchase_ledger_by_party" not in again["ledger_mapping"]
+    assert sum(n.startswith("Kept as chosen:") for n in again["notes"]) == 2
+    mem = api.get(f"{url}/memory")
+    supplier = mem["suppliers"][0]
+    assert supplier["ledger"] == "Repairs" and supplier["chosen_on"] and supplier["can_follow"]
+
+    # and given back to Tally, one by one
+    follow = f"{url}/memory/follow"
+    ask = {"version": c["version"], "key": "purchase_ledger_by_party", "name": "Our Supplier"}
+    out = api.send("POST", follow, ask)
+    assert out["ledger_mapping"]["purchase_ledger_by_party"] == {"Our Supplier": "Office Supplies"}
+    assert api.send("POST", follow, ask, 409)["detail"]["code"] == "stale"
+    out = api.send("POST", follow, {"version": out["version"], "key": "bill_by_bill"})
+    assert out["ledger_mapping"]["bill_by_bill"] is False and not any(h["chosen_on"] for h in out["habits"])
+    v = out["version"]
+    assert (
+        api.send("POST", follow, {"version": v, "key": "use_inventory"}, 409)["detail"]["code"] == "tally_does_not_say"
+    )
+    assert api.send("POST", follow, {"version": v, "key": "purchase_ledger_by_party"}, 422)
+    trail = json.dumps(api.get("/audit"))
+    assert "company.booking_changed" in trail and "Our Supplier" not in trail
+
+    # a bill far above the six in Tally (₹1.18 each) is held for a look, with the supplier's past beside it
+    d = api.upload(c["id"], pdf)
+    issue = next(i for i in d["extraction"]["issues"] if i["code"] == "unusual_total")
+    assert issue["severity"] == "warning" and d["status"] in ("needs_review", "blocked")
+    past = api.get(f"/documents/{d['id']}/booking")["history"]
+    assert (
+        past["bills"] == 6 and past["high"] == "1.18" and past["ledgers"] == [{"ledger": "Office Supplies", "bills": 6}]
+    )
+    api.send("POST", f"/documents/{d['id']}/approve", {"version": d["version"]})  # a warning does not stop a person
+
+
+def test_only_people_of_the_company_see_what_the_app_knows(api: Api) -> None:
+    c = api.send("POST", "/companies", {"name": "Private Client", "gstins": []}, 201)
+    assert api.get(f"/companies/{c['id']}/memory")["habits"] == []
+    assert api.c.get(f"/api/companies/{c['id']}/memory").status_code == 401
+    made = api.send(
+        "POST",
+        "/users",
+        {"username": "ravi", "display_name": "Ravi", "role": "user", "password": "Correct-Horse-43"},
+        201,
+    )
+    assert made
+    r = api.c.post("/api/auth/login", json={"username": "ravi", "password": "Correct-Horse-43"})
+    h = {"Authorization": f"Bearer {r.json()['token']}"}
+    assert api.c.get(f"/api/companies/{c['id']}/memory", headers=h).status_code in (403, 404)
+    body = {"version": c["version"], "key": "bill_by_bill"}
+    assert api.c.post(f"/api/companies/{c['id']}/memory/follow", headers=h, json=body).status_code == 403
+
+
+def test_the_only_purchase_ledger_serves_bills_with_gst_too(api: Api, bill: tuple[Any, Path]) -> None:
+    ours = bill[0].buyer.gstin
+    party = led("Small Shop", "Sundry Creditors")
+    vouchers = [booked("Small Shop", None, "Purchase", f"S-{i}", "20260410", "500.00", f"g{i}") for i in range(3)]
+    sug = api.read(masters(ours, party), tally(vouchers))
+    m = sug["ledger_mapping"]
+    assert (m["purchase_ledger"], m["purchase_ledger_interstate"], m["purchase_ledger_exempt"]) == (
+        "Purchase",
+        None,
+        "Purchase",
+    )
+    assert not any("No purchase ledger" in n for n in sug["notes"])

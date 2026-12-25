@@ -135,7 +135,7 @@ const TERMS: [string, string][] = [
   ],
   [
     'Tally files',
-    'Two JSON files exported from the client’s TallyPrime and read in the company form. Masters: its ledgers, parties, stock items and units. Transactions: its vouchers, which show how it books and which bills are in Tally already. A ledger created in Tally later can be added by name in the same step.',
+    'Two JSON files exported from the client’s TallyPrime and read in the company form. Masters: its ledgers, parties, stock items and units. Transactions: its vouchers, which show how it books and which bills are in Tally already. Every file read adds to what is known, and names changed in Tally are followed. A ledger created in Tally later can be added by name in the same step.',
   ],
   [
     'Masters file',

@@ -55,6 +55,22 @@ export const GUIDES: Guide[] = [
       'new ledger party supplier customer created later add manually by hand edit rename correct typo missing master tally file again update refresh gstin',
   },
   {
+    id: 'what-the-app-knows',
+    title: 'See what the app knows about a company',
+    summary: 'How it books, how many bills in Tally show it, and what was chosen here.',
+    perm: 'manage_companies',
+    steps: [
+      'Open Companies, click the pencil (Edit) on a company with Tally files, and scroll to What the app knows.',
+      'Each line shows the setting used and the bills behind it, such as 14 of 16 bills. Suppliers are listed below.',
+      'Where a setting and the bills in Tally differ, Follow Tally takes Tally’s way.',
+      'It also says which months were never read, and when to read newer files.',
+    ],
+    tip: 'Names changed in Tally are followed when you read its masters again.',
+    go: { screen: 'companies', label: 'Open Companies' },
+    keywords:
+      'memory remember learned habits knowledge supplier usual ledger renamed name changed follow tally evidence bills missing months chosen',
+  },
+  {
     id: 'upload',
     title: 'Upload invoices',
     summary: 'Send PDFs, scans and photos to be read.',

@@ -201,7 +201,7 @@ export function TallyFiles({
       ) : null}
 
       {read?.notes.length ? (
-        <details className="lm-fold">
+        <details className="lm-fold" open={!!saved || undefined}>
           <summary>
             <span className="lm-fold-title">Worth a look</span>
             <span className="lm-chip">{read.notes.length}</span>

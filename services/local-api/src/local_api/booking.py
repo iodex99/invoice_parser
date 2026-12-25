@@ -17,6 +17,7 @@ from tally_templates.masters import items_by_key
 from tally_templates.vouchers import BuildResult, LedgerMapping, TallyItem, build_voucher, name_key, party_ledger
 
 from .company_masters import known_names
+from .company_memory import party_bills, party_history
 from .db import Company, Document
 from .processing import effective_classification, load_invoice
 from .tally_files import find_bill, indian_date
@@ -105,6 +106,11 @@ def booking_view(db: DbSession, c: Company, d: Document) -> dict[str, Any]:
     ledger = party_ledger(party, mapping) if party else None
     party_known = known("Ledger", ledger) if ledger else None
     found = find_bill(db, c, inv, cls, mapping)
+    past = (
+        party_bills(db, c, cls.category.value, ledger, party.gstin.effective)
+        if party is not None and cls.category
+        else []
+    )
     return {
         "checked": bool(c.tally_masters),
         "problems": [{"code": i.code, "message": i.message, "severity": i.severity} for i in r.issues],
@@ -139,6 +145,7 @@ def booking_view(db: DbSession, c: Company, d: Document) -> dict[str, Any]:
             (led for k, led in mapping.purchase_ledger_by_party.items() if ledger and name_key(k) == name_key(ledger)),
             None,
         ),
+        "history": party_history(past, names),
         "in_tally": (
             {
                 "party": found[0].party,

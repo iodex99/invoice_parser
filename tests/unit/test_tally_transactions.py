@@ -29,7 +29,15 @@ from tally_templates.masters import (
     suggest_later,
 )
 from tally_templates.masters_book import plan_masters, verify_masters_workbook, write_masters_workbook, year_start
-from tally_templates.transactions import BookedBill, Learned, amount_of, summarize, with_earlier
+from tally_templates.transactions import (
+    BookedBill,
+    Learned,
+    amount_of,
+    rename_bill,
+    renames,
+    summarize,
+    with_earlier,
+)
 from tally_templates.vouchers import PURCHASE_LEDGER, BuildResult, LedgerMapping, build_voucher
 
 
@@ -513,3 +521,92 @@ def test_bill_by_bill_from_transactions_read_on_a_later_day() -> None:
     later = read_tally(export([freight(f"F-{i}") for i in range(3)]))
     s = suggest_later(book, learn_from(later, book), first.masters.godowns, tds_set=False)
     assert s.ledger_mapping["bill_by_bill"] is False
+
+
+# ------------------------------------------------------------------------------------------ ways that change
+def test_a_new_way_of_booking_is_noticed_before_the_year_is_out() -> None:
+    old = [goods(f"G-{i}", date=f"202604{i + 10}") for i in range(20)]
+    new = [plain(f"P-{i}", date=f"202605{i + 10}", partygstin=GOODS) for i in range(5)]
+    s, learned = read(masters(), new, old)  # the order of the files does not matter, only the days
+    assert s.ledger_mapping["use_inventory"] is False  # 20 of 25 bills had stock items, the last 5 do not
+    change = next(c for c in learned.changes if c.key == "use_inventory")
+    assert (change.was, change.now, change.since, change.bills) == (True, False, "2026-05-10", 5)
+
+
+def test_a_few_odd_bills_are_not_a_new_way() -> None:
+    old = [goods(f"G-{i}", date=f"202604{i + 10}") for i in range(20)]
+    few = [plain(f"P-{i}", date=f"202605{i + 10}") for i in range(4)]
+    s, learned = read(masters(), old, few)
+    assert s.ledger_mapping["use_inventory"] is True and learned.changes == []
+    # both ways all along, ending in a run of one: not a change either, and left to the person
+    mixed = [(goods if i % 2 else plain)(f"M-{i}", date=f"202604{i + 10}") for i in range(12)]
+    s, learned = read(masters(), mixed, [plain(f"P-{i}", date=f"202605{i + 10}") for i in range(5)])
+    assert learned.changes == [] and "stock" in {q.id for q in s.questions}
+
+
+def test_a_suppliers_new_ledger_is_noticed() -> None:
+    fees = [
+        voucher("GST Purchase", "Swift Transport", [("Professional Fees", "-1000.00"), *GST], date=f"202606{i + 10}")
+        for i in range(5)
+    ]
+    s, learned = read(masters(), [freight(f"F-{i}") for i in range(8)], fees)
+    assert s.ledger_mapping["purchase_ledger_by_party"] == {"Swift Transport": "Professional Fees"}
+    assert [(c.name, c.was, c.now) for c in learned.changes if c.key == "purchase_ledger_by_party"] == [
+        ("Swift Transport", "Freight Inward", "Professional Fees")
+    ]
+
+
+# ------------------------------------------------------------------------------------------ names that change
+def with_ids(msgs: list[dict[str, Any]], **new_names: str) -> list[dict[str, Any]]:
+    """The masters with Tally's ids, some renamed since: an id stays with its master."""
+    out = []
+    for i, m in enumerate(msgs):
+        meta = m["metadata"]
+        name = new_names.get(meta["name"].replace(" ", "_"), meta["name"])
+        out.append({**m, "guid": f"company-{i:08x}", "metadata": {**meta, "name": name}})
+    return out
+
+
+def test_a_master_renamed_in_tally_is_the_same_master() -> None:
+    _, year = read(with_ids(masters()), [freight(f"F-{i}") for i in range(3)] + [goods("G-1")])
+    now = with_ids(
+        masters(),
+        Swift_Transport="Swift Movers",
+        Freight_Inward="Carriage",
+        Shop="Showroom",
+        GST_Purchase="Purchase GST",
+    )
+    before = read_tally(export(with_ids(masters()))).masters.ids
+    data = read_tally(export(now))
+    changed = renames(before, data.masters.ids)
+    assert changed == {
+        "Ledger": {"Swift Transport": "Swift Movers", "Freight Inward": "Carriage"},
+        "Godown": {"Shop": "Showroom"},
+        "Voucher type": {"GST Purchase": "Purchase GST"},
+    }
+    book = ledger_book(data.masters)
+    learned = with_earlier(Learned(), [rename_bill(b, changed) for b in year.bills], book=book)
+    s = suggest(data.masters, learned)
+    assert s.ledger_mapping["purchase_ledger_by_party"] == {"Swift Movers": "Carriage"}
+    assert s.ledger_mapping["godown"] == "Showroom"
+    assert s.ledger_mapping["voucher_type_names"]["purchase"] == "Purchase GST"
+    assert renames(before, before) == {} and renames({}, before) == {}
+
+
+def test_a_name_that_is_gone_from_tally_is_not_a_habit() -> None:
+    _, year = read(masters(), [freight(f"F-{i}") for i in range(3)])
+    left = [m for m in masters() if m["metadata"]["name"] not in ("Freight Inward", "GST Purchase")]
+    s, learned = read_with(year.bills, left, [goods("G-1", vouchertypename="Purchase", date="20260601")])
+    assert "purchase_ledger_by_party" not in s.ledger_mapping and learned.by_supplier.get("Swift Transport") is None
+    assert s.ledger_mapping["voucher_type_names"]["purchase"] == "Purchase"
+
+
+def test_an_id_on_two_masters_says_nothing() -> None:
+    twice = [{**led(n, "Sundry Creditors"), "guid": "same"} for n in ("One", "Two")]
+    assert read_tally(export([*masters(), *twice])).masters.ids["Ledger"] == {}
+
+
+def test_the_items_a_supplier_sells_are_remembered() -> None:
+    _, learned = read(masters(), [goods("G-1")])
+    habit = learned.bills[0].habit
+    assert habit is not None and habit.stock == ["Steel Pipe 2in"]

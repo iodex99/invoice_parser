@@ -18,10 +18,10 @@ from invoice_engine.models import ExtractedInvoice
 from pydantic import Field, StringConstraints
 from tally_templates.vouchers import LedgerMapping, name_key
 
+from .company_memory import decide
 from .db import Company
 from .deps import api_error
 from .routes_auth import Strict
-from .tally_files import DECIDED_ONE, decide
 
 Kind = Literal["purchase", "sales", "credit_note", "debit_note"]
 KINDS: tuple[Kind, ...] = ("purchase", "sales", "credit_note", "debit_note")
@@ -200,8 +200,8 @@ def remember(c: Company, upd: dict[str, Any]) -> list[str]:
     changed = [k for k in _REMEMBERED if k in upd and current.get(k) != upd[k]]
     if changed:
         c.ledger_mapping = {**current, **{k: upd[k] for k in changed}}
-    for k in DECIDED_ONE:
-        if k in upd:
+    for k in _REMEMBERED:
+        if k in upd and k != "voucher_type_names":
             decide(c, k)
     before = LedgerMapping.model_validate(current).voucher_type_names  # with the standard names where none was set
     for kind, name in (upd.get("voucher_type_names") or {}).items():

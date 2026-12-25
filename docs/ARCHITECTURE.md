@@ -96,11 +96,22 @@ pdfium (page pictures and file checks) is not thread safe. Every use in a proces
 * the habits are counted from every bill read so far, not only the latest file: each bill in `tally_bills` keeps how it
   was booked (`habit`: voucher type, ledgers, rate, stock items, godowns, TDS, bill-wise; names only, no amounts).
   A file read again replaces the bills of its period (kinds and dates), and bills over a year older than the newest
-  stop counting, so a firm that changes its ways is followed. Masters read again on their own count the stored bills
+  stop counting. Masters read again on their own count the stored bills
   too (`transactions.with_earlier`, `tally_files.stored_bills`);
-* what a person chose on purpose (an export's answers kept as the company's usual way, a supplier's ledger or a party
-  chosen in review) is noted in `companies.decided`. Reading files again does not change those settings; the reading
-  says where the files differ (`tally_files.keep_decisions`), and the export still asks every time;
+* a change of ways is followed: when the latest five or more bills all go one way that at most 20% of those before
+  did, only they count (`transactions._settle`), and the reading says so;
+* master names are followed by Tally's own ids (`guid`, kept in `tally_masters.ids`). The same id under a new name is a
+  rename: the form renames its settings (`lib/tally.ts renameNames`), and on save the server renames the past bills,
+  `companies.decided` and the ledger chosen on bills not exported yet (`company_memory.rename_kept`). Names Tally no
+  longer has are not counted (`transactions.in_tally_now`);
+* what a person chose on purpose (a setting changed by hand in the company form, an export's answers kept as the
+  company's usual way, a supplier's ledger or a party chosen in review) is noted in `companies.decided`. Reading files
+  again does not change those settings; the reading says where the files differ (`company_memory.keep_decisions`), and
+  the export still asks every time;
+* `GET /companies/{id}/memory` shows each setting beside the bills that support it, and
+  `POST /companies/{id}/memory/follow` ends a choice and takes Tally's way;
+* in review, `booking.history` sums up the party's past year. A total over five times the largest of at least five
+  bills raises the warning `unusual_total`; the value read is never changed;
 * the ledger of a purchase line is chosen in this order: the reviewer's choice for this bill, the supplier's rule, the
   SAC, the purchase ledger;
 * a bill is the same as one in Tally by party and number, or, where Tally has no number, by party, date and total. It is

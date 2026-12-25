@@ -115,6 +115,10 @@ The **Dashboard** shows a getting-started checklist. Work through it top to bott
 
    **What the app then does with a bill:**
    * a bill that is **in Tally already** is marked *Needs review* and says which voucher it matches;
+   * a total more than five times the party's largest bill of the last year (when Tally has five or more) is marked
+     *Needs review*: often a digit or decimal point was misread. If the total is right, approve it;
+   * in review, the party's past bills are summed up under the entry: how many, their usual size and the ledgers they
+     went to. *Change* offers those ledgers first, and an item Tally does not know offers the party's earlier items;
    * an invoice line whose GST rate differs from the stock item's in Tally is marked *Needs review*;
    * an expense goes to the supplier's usual ledger, or else to the one for its SAC;
    * with TDS deducted on the bill, purchase bills post TDS rounded to the rupee. Under the limit, or with an unclear
@@ -124,10 +128,23 @@ The **Dashboard** shows a getting-started checklist. Work through it top to bott
 
    **Read newer files…** on the same step brings the app up to date: every few months, or after many changes in
    Tally. The app remembers every file read: a newer file adds to what was learned before, so a month of odd bills
-   does not undo a year (bills over a year old stop counting, so a change in how the firm works is followed).
-   Transactions of the same period replace those read before. Your own answers are kept, and so are choices made on
-   purpose (export answers kept as the usual way, a supplier's ledger chosen in review): where the files show
-   otherwise, the app says so under *Notes* and leaves the choice to you.
+   does not undo a year (bills over a year old stop counting).
+   Transactions of the same period replace those read before. Several periods can be read one after the other before
+   saving; all of them count.
+   * **Names changed in Tally are followed.** A ledger, party, item, godown or voucher type renamed there gets its new
+     name in the settings, in what was learned, and in bills not exported yet. A ledger deleted in Tally is no longer
+     suggested. This works from the second reading of the masters with this version on; the first one notes which
+     name is which.
+   * **A change in how the firm works is noticed.** When the last five bills or more all go a new way that was rare
+     before, the new way is taken and the app says since when.
+   * **Choices made on purpose are kept:** ledger settings changed by hand, export answers kept as the usual way, and a
+     supplier's ledger chosen in review. Where the files show otherwise, *Worth a look* says so and leaves the choice
+     to you.
+
+   **What the app knows** (below the form when you edit a company with Tally files) shows how the company books, how
+   many bills in Tally show it (*14 of 16 bills*), what was chosen here and when, and where each supplier's bills go.
+   Where a setting and the bills differ, *Follow Tally* takes Tally's way and ends the choice. It also says which
+   months were never read and when newer files are worth reading.
 
    **A ledger created in Tally later.** For a new ledger or two (a new supplier, a new expense head) there is no need
    to export again. Open the company (pencil) → *Tally files* → *Find a ledger, or add one created in Tally since*: type the name exactly as in Tally, choose what it is (supplier, customer, purchase, expense …) and,

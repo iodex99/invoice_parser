@@ -2,7 +2,7 @@
  * What a company's TallyPrime files (masters and transactions) decide about its ledger settings, the few questions
  * they leave open, and how the company books in plain words. Pure, unit-tested.
  */
-import type { TallyMastersSuggestion, TallyQuestion, TallyTransactions } from '@invoice-parser/shared-types';
+import type { MasterKind, TallyMastersSuggestion, TallyQuestion, TallyTransactions } from '@invoice-parser/shared-types';
 import { formatCount, formatDate } from './format';
 import { countOf, previewName } from './ledger';
 
@@ -39,6 +39,72 @@ export function mergeMapping(current: Obj, add: Obj): Obj {
   for (const [k, v] of Object.entries(add)) {
     const cur = current[k];
     out[k] = MAP_FIELDS.has(k) && isRecord(cur) && isRecord(v) ? { ...cur, ...v } : v;
+  }
+  return out;
+}
+
+// ---------------------------------------------------------------- names changed in Tally
+type Kind = MasterKind | null;
+
+/** Settings kept by name: the kind of master their names and their values are (null: not a name in Tally). */
+const NAMES_IN: Record<string, [Kind, Kind]> = {
+  overrides: [null, 'Ledger'],
+  purchase_ledger_by_sac: [null, 'Ledger'],
+  purchase_ledger_by_party: ['Ledger', 'Ledger'],
+  party_ledger_by_gstin: [null, 'Ledger'],
+  party_ledger_by_name: [null, 'Ledger'],
+  tds_nature_by_ledger: ['Ledger', null],
+  tds_parties: ['Ledger', null],
+  foreign_currency_ledgers: ['Ledger', null],
+  godown_by_party: ['Ledger', 'Godown'],
+  stock_item_by_description: [null, 'Stock item'],
+  voucher_type_names: [null, 'Voucher type'],
+  unit_aliases: [null, 'Unit'],
+};
+
+export type Renamed = NonNullable<TallyMastersSuggestion['renamed']>;
+
+/** What is left to rename in the form when files are read again: each reading tells every change since the company was
+ * saved, and those taken in already must not go in twice (a name may have changed again, or two may have swapped). */
+export function renamesLeft(done: Renamed, now: Renamed): Renamed {
+  const out: Renamed = {};
+  for (const kind of new Set([...Object.keys(done), ...Object.keys(now)]) as Set<MasterKind>) {
+    const was = done[kind] ?? {};
+    const is = now[kind] ?? {};
+    const left = [...new Set([...Object.keys(was), ...Object.keys(is)])]
+      .map((name) => [was[name] ?? name, is[name] ?? name] as const)
+      .filter(([a, b]) => a !== b);
+    if (left.length) out[kind] = Object.fromEntries(left);
+  }
+  return out;
+}
+
+/**
+ * The settings with the names Tally has now. Tally keeps a master's id when its name changes, so the server knows
+ * which name became which; everything chosen for the old name goes on under the new one.
+ */
+export function renameNames(m: Obj, renamed: Renamed | undefined): Obj {
+  if (!renamed || !Object.keys(renamed).length) return m;
+  const now = (kind: Kind, v: unknown): unknown => {
+    const names = kind ? renamed[kind] : undefined;
+    return names && typeof v === 'string' && Object.hasOwn(names, v) ? names[v] : v;
+  };
+  const out: Obj = {};
+  for (const [k, v] of Object.entries(m)) {
+    const kinds = NAMES_IN[k];
+    if (kinds && isRecord(v)) {
+      out[k] = Object.fromEntries(Object.entries(v).map(([n, x]) => [now(kinds[0], n) as string, now(kinds[1], x)]));
+    } else if (k === 'tds_natures' && isRecord(v)) {
+      out[k] = Object.fromEntries(
+        Object.entries(v).map(([n, x]) => [n, isRecord(x) ? { ...x, ledger: now('Ledger', x.ledger) } : x]),
+      );
+    } else if (k === 'batch_items' && Array.isArray(v)) {
+      out[k] = v.map((x) => now('Stock item', x));
+    } else if (k === 'godown') {
+      out[k] = now('Godown', v);
+    } else {
+      out[k] = k === 'narration_template' ? v : now('Ledger', v);
+    }
   }
   return out;
 }
