@@ -75,7 +75,9 @@ jobs:
           python-version: "3.13"
       - run: uv sync --frozen --all-packages
       - name: Known vulnerabilities (PyPI advisory database)
-        run: uv run pip-audit --skip-editable --progress-spinner off
+        # CVE-2026-137940 (Pillow, no fixed version as of 2026-12-25): a crash in ImageMath's integer divide and modulo.
+        # Neither this code nor its dependencies use ImageMath. Remove the exception once a fixed Pillow is out.
+        run: uv run pip-audit --skip-editable --progress-spinner off --ignore-vuln CVE-2026-137940
       - name: No GPL/AGPL runtime dependencies
         run: uv run python scripts/check_licenses.py
 
