@@ -4,6 +4,38 @@ All notable changes. Versions follow semantic versioning. Dates are IST.
 
 ## [Unreleased]
 
+## [0.8.0] - 2026-12-26
+
+The whole desktop app, made simpler. Nothing it could do has been taken away, and the Excel files are the same.
+
+### Changed
+- **A shorter menu:** Home, Upload, Invoices, Export to Tally, Companies. Users, licence and updates, backups, the audit
+  log and privacy are together under *Settings*, and *Help* is below them.
+- **Home says what to do next**, with one button, and shows every invoice on its way: *Being read → To check → Ready to
+  approve → Approved → Exported*.
+- **Upload from anywhere:** drop files on any screen. An upload no longer has to be made or named first.
+- **Invoices** are sorted into *To check*, *Ready to approve*, *Approved* and *Exported*. *Approve all* takes the clear
+  ones together.
+- **Checking an invoice:** what needs a look comes first, and values that are not needed (CGST on an IGST bill) are no
+  longer asked for. *Set aside…* holds duplicate, not an invoice and rejected.
+- **The same GST %, HSN or unit on many lines** is typed once and filled into the others with one click.
+- **Exporting is one step:** answer the questions, choose where to save, and the import steps open. With new masters,
+  both files are saved together.
+- **Lists work alike:** a click opens the row, ⋯ holds everything else, and one *Filters* button holds the filters and
+  the sort order.
+- **Plain words** throughout, in the app, its messages, the guides and the user guide.
+
+### Added
+- **GST rates that do not give the tax charged are pointed out**, when the lines carry a rate and no tax of their own.
+
+### Fixed
+- **The app no longer slows the computer down.** Blurred backgrounds and animations that never stopped kept a computer
+  without a graphics card busy, even when nothing was happening.
+- **Dialogs are no longer cut off** inside the screen they were opened from.
+- **With a lapsed licence**, exporting approved invoices, managing users and taking backups work in the app too, as the
+  guide says. The server always allowed them.
+- **The amount in words** no longer starts with a stray bracket.
+
 ## [0.7.2] - 2026-12-25
 
 ### Added

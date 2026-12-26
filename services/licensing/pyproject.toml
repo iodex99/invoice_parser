@@ -1,6 +1,6 @@
 [project]
 name = "license-agent"
-version = "0.7.2"
+version = "0.8.0"
 description = "The only firm-local component permitted to contact the Off Manual control plane (licensing and update manifests)"
 requires-python = ">=3.12"
 dependencies = ["cryptography>=43", "httpx>=0.28", "pydantic>=2.9"]
