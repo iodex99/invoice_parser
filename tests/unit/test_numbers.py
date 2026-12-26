@@ -1,6 +1,7 @@
 from decimal import Decimal
 
 import pytest
+from invoice_engine.extract import _AMOUNT_WORDS
 from invoice_engine.numbers import (
     amount_to_words_indian,
     find_amounts,
@@ -73,3 +74,16 @@ def test_words_roundtrip(value: str) -> None:
 def test_to_paise_is_integer() -> None:
     assert to_paise(Decimal("1234.56")) == 123456
     assert to_paise(Decimal("0.005")) == 1  # half-up
+
+
+@pytest.mark.parametrize(
+    "line",
+    [
+        "Amount Chargeable (in words): Six Thousand Only",
+        "Amount in words : Six Thousand Only",
+        "Total [in words] - Six Thousand Only",
+    ],
+)
+def test_amount_in_words_starts_at_the_words(line: str) -> None:
+    m = _AMOUNT_WORDS.search(line)
+    assert m and m.group(1) == "Six Thousand Only"

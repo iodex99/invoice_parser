@@ -37,3 +37,14 @@ export function filenameFromDisposition(header: string | null, fallback: string)
   const stem = own === ext ? name.slice(0, -ext.length) : name;
   return `${stem.slice(0, 116)}${ext}`;
 }
+
+/** `name`, or "name (2)", "name (3)" … when that is taken: for a file saved next to one the person named. */
+export async function freeName(name: string, taken: (n: string) => Promise<boolean>): Promise<string> {
+  const ext = extname(name);
+  const stem = ext ? name.slice(0, -ext.length) : name;
+  for (let i = 1; i < 100; i++) {
+    const n = i === 1 ? name : `${stem} (${i})${ext}`;
+    if (!(await taken(n))) return n;
+  }
+  throw new Error('no free file name');
+}

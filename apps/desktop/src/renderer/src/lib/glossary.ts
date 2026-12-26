@@ -37,8 +37,8 @@ export const GLOSS_TOPICS: GlossTopic[] = [
     ordered: true,
     keywords: 'qr camera photo scan paper wifi whatsapp',
   },
-  { id: 'doc', title: 'Document status', chip: 'Document status' },
-  { id: 'field', title: 'Field status', chip: 'Field status' },
+  { id: 'doc', title: 'What the labels on an invoice mean', chip: 'Invoice labels', keywords: 'status document' },
+  { id: 'field', title: 'What the labels on a value mean', chip: 'Value labels', keywords: 'status field' },
   { id: 'src', title: 'Where a value came from', chip: 'Value source', keywords: 'source method evidence' },
   { id: 'terms', title: 'Terms', chip: 'Terms' },
   { id: 'roles', title: 'Roles', chip: 'Roles', keywords: 'permission access user admin' },
@@ -47,19 +47,19 @@ export const GLOSS_TOPICS: GlossTopic[] = [
 ];
 
 const FLOW: [string, string][] = [
-  ['Upload', 'Drop PDFs, scans or phone photos into a batch under Batches & upload. Each file is checked, then read on this server. One PDF can hold many invoices, each over one or more pages: every invoice gets its own line in the queue, and Original, Duplicate and Triplicate copies are counted once. Put only one invoice on a page. Divided wrongly? Use **Split / join…** above the page picture.'],
+  ['Upload', 'Drop PDFs, scans or phone photos anywhere on the window, or use **Upload**. Each file is checked, then read on this server. One PDF can hold many invoices, each over one or more pages: every invoice gets its own line under Invoices, and Original, Duplicate and Triplicate copies are counted once. Put only one invoice on a page. Divided wrongly? Use **Split / join…** above the page picture.'],
   [
     'Read',
     'The app reads the text layer of digital PDFs and uses local OCR for scans and photos. Every value keeps a note of where on the page it came from.',
   ],
   [
-    'Check',
-    'Arithmetic and GST rules are checked. Anything unclear is flagged rather than guessed, and the document goes to review.',
+    'Test the numbers',
+    'Arithmetic and GST rules are checked. Anything unclear is flagged rather than guessed, and the invoice goes under To check.',
   ],
-  ['Review', 'Open the document, compare the highlighted fields with the page, correct what is wrong and approve.'],
+  ['Check', 'Open the invoice, compare the marked values with the page, correct what is wrong and approve.'],
   [
     'Export',
-    'Approved documents are written into a copy of the TallyPrime import template, checked against the template rules, and saved as one Excel file. Anything left out is listed under Details.',
+    'Approved invoices are written into a copy of the TallyPrime import template, checked against its rules, and saved as an Excel file. Click an export to see anything left out.',
   ],
   [
     'Import into Tally',
@@ -70,7 +70,7 @@ const FLOW: [string, string][] = [
 const PHONE: [string, string][] = [
   [
     'Show the QR code',
-    'In **Batches & upload**, choose **Photograph with phone…**, choose how long the code should work and click **Show QR code**. With two-step sign-in on, enter the current code from your authenticator app first.',
+    'Under **Upload**, click **Use a phone…**, choose how long the code should work and click **Show QR code**. With two-step sign-in on, enter the current code from your authenticator app first.',
   ],
   [
     'Photograph each page',
@@ -86,20 +86,20 @@ const PHONE: [string, string][] = [
 const DOC_STATUSES: [DocumentStatus, string][] = [
   ['queued', 'Waiting to be read.'],
   ['processing', 'Being read now.'],
-  ['auto_ready', 'Every key field was read with high confidence and nothing was flagged. Can be approved in bulk; a quick look is still wise.'],
-  ['needs_review', 'Some fields are uncertain or there are warnings. Check them before approving.'],
-  ['blocked', 'There are errors (for example totals that do not add up or an invalid GSTIN). Fix them before it can be approved.'],
+  ['auto_ready', 'Every key value was read clearly and nothing was flagged. These can be approved together; a quick look is still wise.'],
+  ['needs_review', 'Some values are doubtful or there are warnings. Check them before approving.'],
+  ['blocked', 'There are errors (for example totals that do not add up or a wrong GSTIN). It cannot be approved until they are fixed.'],
   ['approved', 'Checked by a person and ready for the next Tally export.'],
-  ['exported', 'Included in a Tally export.'],
-  ['duplicate', 'Marked as a copy of another document; it will not be exported.'],
-  ['excluded', 'Not an accounting voucher (a delivery challan, a quotation, a blank page …); it will not be exported.'],
-  ['rejected', 'Set aside by a reviewer with a reason.'],
+  ['exported', 'In a file for Tally.'],
+  ['duplicate', 'Set aside as a copy of another invoice; it is not exported.'],
+  ['excluded', 'Not an accounting voucher (a delivery challan, a quotation, a blank page …); it is not exported.'],
+  ['rejected', 'Set aside by a person; it is not exported.'],
   [
     'password_required',
-    'The PDF is password-protected. Use Retry on the document and enter its password. The password is kept encrypted on the server so the pages can be shown.',
+    'The PDF is password-protected. Open it, click Enter its password… and type it. The password is kept encrypted on the server so the pages can be shown.',
   ],
   ['unsupported', 'Not a file type the app can read, or it is damaged.'],
-  ['failed', 'Reading failed. Retry it; if it fails again, check the file opens normally.'],
+  ['failed', 'Reading failed. Open it and click Read it again; if that fails too, check that the file opens normally.'],
 ];
 
 const FIELD_STATUSES: [FieldStatus, string][] = [
@@ -108,7 +108,7 @@ const FIELD_STATUSES: [FieldStatus, string][] = [
   ['missing', 'Not found on the invoice. Fill it in if the invoice has it.'],
   ['invalid', 'Found but fails a check (for example a GSTIN check digit or an impossible date).'],
   ['conflict', 'The invoice shows different values in different places (for example the QR code and the printed text).'],
-  ['corrected', 'Changed by a reviewer. The original reading is kept as evidence.'],
+  ['corrected', 'Changed by a person. The original reading is kept as evidence.'],
 ];
 
 const METHODS: [Method, string][] = [
@@ -119,19 +119,19 @@ const METHODS: [Method, string][] = [
     'Taken from the e-invoice QR code, which is signed by the invoice registration portal. The app decodes it; it does not check the signature with the government.',
   ],
   ['derived', 'Calculated from other fields (for example the state from the GSTIN).'],
-  ['learned', 'Filled from an earlier correction for the same supplier. The document’s own reading is still shown.'],
+  ['learned', 'Filled from an earlier correction for the same supplier. What the page says is still shown.'],
   ['config', 'From the company’s settings.'],
-  ['user', 'Entered by a reviewer.'],
+  ['user', 'Typed by a person.'],
 ];
 
 const TERMS: [string, string][] = [
-  ['Batch', 'A group of files uploaded together, for example “Purchase bills April”. Batches can be paused, cancelled, renamed or deleted.'],
-  ['Evidence', 'Where a value came from: the page, the position on the page and the text that was read. Click a field to see it highlighted.'],
+  ['Upload', 'The files sent together, for example “Purchase bills April” (called a batch before). Its … menu adds files, pauses, stops, renames or deletes it.'],
+  ['Evidence', 'Where a value came from: the page, the position on the page and the text that was read. Click a value to see it marked on the page.'],
   ['Voucher type', 'Purchase, sales, debit note or credit note, decided from the company’s point of view using its GSTIN.'],
   ['Place of supply', 'The state where the supply is taxed. Same state as the supplier: CGST + SGST. Different state: IGST.'],
   [
     'Masters',
-    'Ledgers, stock items and units that must already exist in Tally before vouchers referring to them can be imported. Every export lists the ones it needs.',
+    'Ledgers, stock items and units that must already exist in Tally before vouchers referring to them can be imported. Click an export to see the ones it needs.',
   ],
   [
     'Tally files',
@@ -143,19 +143,19 @@ const TERMS: [string, string][] = [
   ],
   [
     'Learned rule',
-    'A correction remembered for one supplier GSTIN, for example a party name or an item’s HSN code. Rules can be switched off under Companies.',
+    'A correction remembered for one supplier GSTIN, for example a party name or an item’s HSN code. It can be switched off: Companies, the company, What the app has learned.',
   ],
   [
     'Read-only mode',
-    'When the licence has lapsed past its grace period you can still view documents, export what is already approved, take backups, manage users and delete, but not upload, review or approve.',
+    'When the licence has lapsed past its grace period you can still view invoices, export what is already approved, take backups, manage users and delete, but not upload, correct or approve.',
   ],
 ];
 
 const ROLES: [string, string][] = [
-  ['User', 'The daily work: upload, review, approve, Tally export and download, and add or edit client companies.'],
+  ['User', 'The daily work: upload, check, approve, export to Tally, and add or change client companies.'],
   [
     'Firm Admin',
-    'Everything a User can do, plus users, licence, settings, backups, the audit log and deleting invoices, batches and companies.',
+    'Everything a User can do, plus users, licence, settings, backups, the audit log and deleting invoices, uploads and companies.',
   ],
   ['Who sees what', 'A Firm Admin sees every company. A User sees only the companies they are ticked for.'],
 ];
@@ -163,16 +163,16 @@ const ROLES: [string, string][] = [
 const KEYS: [string, string][] = [
   ['Ctrl + K', 'Search invoices, go to any screen or run an action'],
   ['Alt + ←', 'Back to the previous screen (or the mouse’s back button)'],
-  ['N', 'Next field that needs a look'],
-  ['Enter', 'Accept the field (confirms an uncertain value)'],
+  ['N', 'Next value that needs a look'],
+  ['Enter', 'Accept the value (confirms a doubtful one)'],
   ['A', 'Approve'],
-  ['J / K', 'Next / previous document'],
-  ['?', 'All review shortcuts'],
-  ['/', 'Search in the document queue'],
+  ['J / K', 'Next / previous invoice'],
+  ['?', 'All shortcuts while checking an invoice'],
+  ['/', 'Search in the list of invoices'],
 ];
 
 const TROUBLE: [string, string][] = [
-  ['Many uncertain fields on a scan', 'rescan at 300 dpi, flat and straight, in good light. Phone photos work, but scans read better.'],
+  ['Many doubtful values on a scan', 'rescan at 300 dpi, flat and straight, in good light. Phone photos work, but scans read better.'],
   ['Wrong voucher type', 'check the company’s GSTIN under Companies; the type is decided from its point of view.'],
   [
     'A line is wrong or missing',
@@ -180,7 +180,7 @@ const TROUBLE: [string, string][] = [
   ],
   [
     'Tally refuses the import',
-    'import the export’s masters file first and create anything else listed under Details, then import again. Details also lists anything left out.',
+    'import the export’s masters file first and create anything else the export lists (click it), then import again. It also lists anything left out.',
   ],
   [
     '“Service not reachable”',

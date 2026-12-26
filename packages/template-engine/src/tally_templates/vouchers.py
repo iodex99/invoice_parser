@@ -491,7 +491,7 @@ def build_voucher(
             BuildIssue(
                 "unknown_rate",
                 f"The invoice mixes GST rates but does not print the rate of item(s) {listed}. "
-                "Enter the GST rate for these items in review.",
+                "Type the GST % of these lines.",
                 lines=tuple(unknown_rate_items),
             )
         )

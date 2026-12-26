@@ -21,15 +21,16 @@ const bridge: IpBridge = {
   loginMfa: (code) => ipcRenderer.invoke(CH.loginMfa, code),
   logout: () => ipcRenderer.invoke(CH.logout),
   pageImage: (docId, page, dpi) => ipcRenderer.invoke(CH.pageImage, docId, page, dpi),
-  chooseAndUploadFiles: (batchId) => ipcRenderer.invoke(CH.upload, batchId),
+  chooseAndUploadFiles: (target) => ipcRenderer.invoke(CH.upload, target),
   // only File objects backed by a file on disk (a real drop) have a path; anything else resolves to ''
-  uploadDroppedFiles: (batchId, files) =>
+  uploadDroppedFiles: (target, files) =>
     ipcRenderer.invoke(
       CH.uploadPaths,
-      batchId,
+      target,
       Array.from(files, (f) => webUtils.getPathForFile(f)).filter((p) => p.length > 0),
     ),
-  saveExport: (exportId, sha256, part) => ipcRenderer.invoke(CH.saveExport, exportId, sha256, part),
+  saveExport: (exportId, sha256, part, mastersSha256) =>
+    ipcRenderer.invoke(CH.saveExport, exportId, sha256, part, mastersSha256),
   showSavedFile: (path) => ipcRenderer.invoke(CH.showSavedFile, path),
   copyText: (text) => ipcRenderer.invoke(CH.copyText, text),
   chooseTallyMasters: (companyId, previous) => ipcRenderer.invoke(CH.readTallyMasters, companyId, previous),

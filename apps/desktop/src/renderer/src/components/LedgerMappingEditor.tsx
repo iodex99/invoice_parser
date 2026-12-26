@@ -265,18 +265,19 @@ export function LedgerMappingEditor({
         <div className="hint">
           Type names exactly as in the client’s TallyPrime. An empty box uses the standard name shown in grey.
         </div>
-        <Button
+        {mode === 'json' || !parsed.ok ? (
+          <Button
             small
-            variant="ghost"
             onClick={() => {
               setPairErrors({});
-              setMode(mode === 'form' ? 'json' : 'form');
+              setMode('form');
             }}
-            disabled={mode === 'json' && !parsed.ok}
-            title={mode === 'json' && !parsed.ok ? 'Fix the JSON first' : undefined}
+            disabled={!parsed.ok}
+            title={parsed.ok ? undefined : 'Fix the text first'}
           >
-            {mode === 'form' ? 'Edit as JSON' : 'Back to the form'}
+            Back to the form
           </Button>
+        ) : null}
       </div>
 
       {mode === 'json' || !parsed.ok ? (
@@ -462,6 +463,16 @@ export function LedgerMappingEditor({
                   onError={(e) => setPairErrors((x) => (x[p.key] === e ? x : { ...x, [p.key]: e }))}
                 />
               ))}
+              <button
+                type="button"
+                className="link small"
+                onClick={() => {
+                  setPairErrors({});
+                  setMode('json');
+                }}
+              >
+                Edit all names as text (JSON)
+              </button>
           </Fold>
           </>
           )}

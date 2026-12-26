@@ -642,7 +642,7 @@ _BARE_TOTAL = re.compile(
 )
 _ADDS_TO_TOTAL = ("freight", "packing", "other_charges", "cgst", "sgst", "utgst", "igst", "cess", "tcs", "round_off")
 _AMOUNT_WORDS = re.compile(
-    r"(?i)(?:amount\s+(?:chargeable\s+)?in\s+words|in\s+words|rupees|inr)\s*[:\-]?\s*(.*\bonly\b)"
+    r"(?i)(?:amount\s+(?:chargeable\s+)?in\s+words|in\s+words|rupees|inr)[\s:)\]\-]*(.*\bonly\b)"
 )
 
 

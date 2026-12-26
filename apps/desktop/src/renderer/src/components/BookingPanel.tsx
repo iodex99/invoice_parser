@@ -65,6 +65,8 @@ function NamePicker({
 }
 
 const MAX_ITEMS = 5;
+/** Whether the ledger lines were left open: the next invoice shows them the same way. */
+let wasOpen = true;
 
 const IN_TALLY = {
   same: 'This bill is already in Tally',
@@ -78,6 +80,7 @@ export function BookingPanel({
   companyId,
   editable,
   decided,
+  said,
   flush,
   currentVersion,
   onChanged,
@@ -89,6 +92,8 @@ export function BookingPanel({
   editable: boolean;
   /** Approved, exported or otherwise decided: a match in Tally is then information, not a warning. */
   decided: boolean;
+  /** What the screen already tells the person, so it is not said twice. */
+  said: readonly string[];
   /** Saves edits still waiting, so the change here is made to the latest version. */
   flush: () => Promise<boolean>;
   currentVersion: () => number;
@@ -102,6 +107,7 @@ export function BookingPanel({
   const [choosing, setChoosing] = useState(false);
   const [everyBill, setEveryBill] = useState(true);
   const [allItems, setAllItems] = useState(false);
+  const [open, setOpen] = useState(wasOpen);
   const b = view.data;
   const asks = editable && !!b?.checked;
   const wanting = asks && (choosing || b.party?.known === false || b.items.some((i) => i.known === false));
@@ -137,12 +143,14 @@ export function BookingPanel({
     }
   };
 
-  const problems = shownProblems(b);
+  const problems = shownProblems(b, said);
   const missing = newNames(b);
   const unknownItems = b.items.filter((i) => i.known === false);
   const party = b.party?.ledger ?? '';
   const expense = bookingSide(b) === 'purchase' && b.entries.length ? expenseLine(b) : null;
   const attention = !decided && (!!b.in_tally || problems.some((p) => p.severity === 'error'));
+  // the ledger lines are there to look up, unless something here waits for an answer
+  const needs = attention || problems.length > 0 || (asks && (b.party?.known === false || unknownItems.length > 0));
   return (
     <section className={`panel${attention ? ' panel-attn' : ''}`} aria-labelledby={`${id}-h`}>
       <h2 id={`${id}-h`}>In Tally{b.voucher_type ? `: ${b.voucher_type}` : ''}</h2>
@@ -151,7 +159,7 @@ export function BookingPanel({
           <strong>{IN_TALLY[b.in_tally.match]}</strong>:{' '}
           {b.in_tally.party}
           {b.in_tally.number ? `, no. ${b.in_tally.number}` : ''}, {b.in_tally.date}, ₹{formatIndian(b.in_tally.amount)}.
-          {decided ? '' : ' If it is the same bill, exclude this one.'}
+          {decided ? '' : ' If it is the same bill, set this one aside.'}
         </Notice>
       ) : null}
       {problems.length ? (
@@ -162,6 +170,11 @@ export function BookingPanel({
         </ul>
       ) : null}
       {b.entries.length ? (
+        <details className="bk-entries" open={needs || open} onToggle={(e) => !needs && setOpen((wasOpen = e.currentTarget.open))}>
+        <summary className="small">
+          {b.entries.length} ledger {b.entries.length === 1 ? 'line' : 'lines'}
+          {party ? `, ${party}` : ''}
+        </summary>
         <table className="bk-table small">
           <thead>
             <tr>
@@ -186,6 +199,7 @@ export function BookingPanel({
             ))}
           </tbody>
         </table>
+        </details>
       ) : null}
 
       {asks && b.party?.known === false ? (
@@ -290,7 +304,7 @@ export function BookingPanel({
       {missing ? <div className="small muted">{missing}</div> : null}
       {!b.checked ? (
         <div className="small muted">
-          Names are not checked: this company’s Tally files were not read (Companies, then the pencil).
+          Names are not checked: this company’s Tally files have not been added (Companies, Tally files).
         </div>
       ) : null}
       <ErrorBox message={error} />

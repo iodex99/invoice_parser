@@ -8,20 +8,22 @@ import type {
   User,
   VoucherCategory,
 } from '@invoice-parser/shared-types';
-import { useCallback, useEffect, useMemo, useRef, useState, type KeyboardEvent, type ReactNode } from 'react';
+import { Fragment, useCallback, useEffect, useMemo, useRef, useState, type KeyboardEvent, type ReactNode } from 'react';
 import { ApiError, del, errorMessage, get, patch, post } from '../api';
 import { BookingPanel } from '../components/BookingPanel';
+import { Icon } from '../components/Icon';
+import { MenuButton } from '../components/Menu';
 import { PageViewer } from '../components/PageViewer';
 import { PagesDialog, type PagesChange } from '../components/PagesDialog';
+import { SetAsideDialog, type AsideChoice } from '../components/SetAsideDialog';
 import {
   Button,
+  DOC_STATUS_LABEL,
   DocStatusBadge,
   ErrorBox,
   FieldStatusBadge,
-  IconButton,
   Kbd,
   Loading,
-  MethodTag,
   Modal,
   Notice,
   PromptDialog,
@@ -45,13 +47,17 @@ import {
   issueTarget,
   ITEM_COLUMNS,
   kindOf,
+  METHOD_LABEL,
   nextAttention,
+  pathLabel,
   sortIssues,
+  STATUS_LABEL,
   toEditText,
   worstSeverity,
   DOCUMENT_TYPES,
 } from '../lib/fields';
-import { formatConfidence, formatDate, formatDateTime, formatINR } from '../lib/format';
+import { fillOffer } from '../lib/fill';
+import { formatConfidence, formatDateTime } from '../lib/format';
 import {
   DEFAULT_LINE_FILTER,
   FIELD_SHOWS,
@@ -70,6 +76,7 @@ import {
   type LineSort,
 } from '../lib/reviewFilter';
 import { routeLabel } from '../lib/history';
+import { SHORT_LIST } from '../lib/listTools';
 import { canArrangePages, queueAfter } from '../lib/pages';
 import { useSession } from '../state/session';
 
@@ -82,6 +89,8 @@ const LOCK_REFRESH_MS = 5 * 60_000;
 /** Away from the keyboard this long, the invoice is let go, so a colleague can take it (the server's lock lasts 15). */
 const AWAY_MS = 10 * 60_000;
 const AUTOSAVE_MS = 800;
+
+const SEVERITY_LABEL: Record<Issue['severity'], string> = { error: 'Must fix', warning: 'Check', info: 'Note' };
 
 const CATEGORIES: { value: VoucherCategory; label: string }[] = [
   { value: 'purchase', label: 'Purchase' },
@@ -109,7 +118,7 @@ interface LineOps {
   restore: number[];
 }
 const NO_LINE_OPS: LineOps = { add: 0, remove: [], restore: [] };
-type Dialog = null | 'reject' | 'exclude' | 'duplicate' | 'retry' | 'delete' | 'pages' | 'help';
+type Dialog = null | AsideChoice | 'retry' | 'delete' | 'pages' | 'help';
 
 function fieldDomId(path: string): string {
   return `f-${path.replace(/\./g, '-')}`;
@@ -177,7 +186,7 @@ function FieldInput(p: EditorProps): ReactNode {
         <option value="">—</option>
         {DOCUMENT_TYPES.map((t) => (
           <option key={t} value={t}>
-            {t.replace(/_/g, ' ')}
+            {t.charAt(0).toUpperCase() + t.slice(1).replace(/_/g, ' ')}
           </option>
         ))}
       </select>
@@ -206,14 +215,82 @@ function FieldInput(p: EditorProps): ReactNode {
   );
 }
 
+/** How a value was got, for the tooltip and the bar above the page: "From the scan · 92% sure". */
+function howRead(field: Field): string {
+  const method = effectiveMethod(field);
+  const conf = field.user_value === null ? field.evidence?.confidence : null;
+  return [method ? METHOD_LABEL[method] : '', conf !== null && conf !== undefined ? `${formatConfidence(conf)} sure` : '']
+    .filter(Boolean)
+    .join(' · ');
+}
+
+/** What stood on the page and which rule took it: for the tooltip. */
+function foundAs(field: Field): string {
+  const e = field.evidence;
+  const read = e?.raw_text ?? field.raw;
+  if (!read && !e) return '';
+  return [read ? `On the page: ${read}` : '', e?.rule ?? '']
+    .filter(Boolean)
+    .join(' · ');
+}
+
+/** Whether there is more to say about a value than how it was read. */
+const hasMore = (f: Field): boolean =>
+  f.user_value !== null || f.messages.length > 0 || f.candidates.length > 0 || (f.status !== 'ok' && f.status !== 'missing');
+
+/** Under the value being edited: what was read, why it is doubted, and the other readings to pick from. */
+function FieldDetail({
+  path,
+  field,
+  editable,
+  onPick,
+}: {
+  path: string;
+  field: Field;
+  editable: boolean;
+  onPick: (path: string, value: unknown) => void;
+}): ReactNode {
+  const kind = kindOf(path);
+  const read = field.evidence?.raw_text ?? field.raw;
+  return (
+    <div className="fdetail small">
+      {field.user_value !== null ? (
+        <div>
+          Was read as <strong>{displayValue(field.value, kind)}</strong>
+        </div>
+      ) : null}
+      {read ? (
+        <div className="muted">
+          On the page: <span className="mono">{read}</span>
+        </div>
+      ) : null}
+      {field.messages.map((m, i) => (
+        <div key={i}>{m}</div>
+      ))}
+      {field.candidates.length ? (
+        <div className="row gap wrap">
+          <span>Or is it:</span>
+          {field.candidates.slice(0, 8).map((c, i) => (
+            <Button key={i} small disabled={!editable} onClick={() => onPick(path, c)}>
+              {displayValue(c, kind)}
+            </Button>
+          ))}
+        </div>
+      ) : null}
+    </div>
+  );
+}
+
 function FieldRow(
-  props: EditorProps & { issues: Issue[]; focused: boolean },
+  props: EditorProps & { issues: Issue[]; focused: boolean; look: boolean; onPick: (path: string, value: unknown) => void },
 ): ReactNode {
   const { field, issues, focused, label, path } = props;
   const sev = worstSeverity(issues);
-  const conf = field?.evidence?.confidence;
+  const how = field ? howRead(field) : '';
+  /** Empty, and that is fine: said by nothing at all. */
+  const calm = field?.status === 'missing' && !props.look;
   return (
-    <div className={`frow${focused ? ' frow-focus' : ''}${sev ? ` sev-${sev}` : ''} fs-row-${field?.status ?? 'none'}`}>
+    <div className={`frow${focused ? ' frow-focus' : ''}${sev ? ` sev-${sev}` : ''} fs-row-${calm ? 'none' : (field?.status ?? 'none')}`}>
       <label htmlFor={fieldDomId(path)} className="frow-label">
         {label}
       </label>
@@ -221,20 +298,22 @@ function FieldRow(
         <FieldInput {...props} />
         {props.error ? <div className="hint hint-error">{props.error}</div> : null}
       </div>
-      <div className="frow-meta">
-        {field ? <FieldStatusBadge status={field.status} /> : null}
-        {field ? <MethodTag method={effectiveMethod(field)} /> : null}
-        {conf !== null && conf !== undefined && field?.user_value == null ? (
-          <span className={`conf${conf < 0.6 ? ' conf-low' : conf < 0.85 ? ' conf-mid' : ''}`} title="Engine confidence (a hint, not a probability)">
-            {formatConfidence(conf)}
-          </span>
-        ) : null}
-        {sev ? (
-          <span className={`sev-dot sev-dot-${sev}`} title={issues.map((i) => i.message).join('\n')} aria-label={`${issues.length} issue(s)`}>
+      <div className="frow-meta" title={[...issues.map((i) => i.message), how, field ? foundAs(field) : ''].filter(Boolean).join('\n')}>
+        {sev === 'error' || sev === 'warning' ? (
+          <span className={`sev-dot sev-dot-${sev}`} role="img" aria-label={issues.map((i) => i.message).join(' ')}>
             !
           </span>
+        ) : field?.status === 'ok' ? (
+          <span className="fok" role="img" aria-label={STATUS_LABEL.ok}>
+            <Icon name="check" size={14} strokeWidth={2.4} />
+          </span>
+        ) : field && !calm ? (
+          <FieldStatusBadge status={field.status} />
         ) : null}
       </div>
+      {focused && field && hasMore(field) ? (
+        <FieldDetail path={path} field={field} editable={props.editable} onPick={props.onPick} />
+      ) : null}
     </div>
   );
 }
@@ -244,7 +323,7 @@ export function ReviewScreen({ docId, queue }: { docId: string; queue: string[] 
   const { can, readOnly, navigate, notify, user, previous, back, leave } = useSession();
   // the list this invoice was opened from (the queue, a search, the dashboard); the queue when opened directly
   const fromList = previous && previous.name !== 'review' ? previous : null;
-  const listLabel = fromList ? routeLabel(fromList) : 'Document queue';
+  const listLabel = fromList ? routeLabel(fromList) : 'Invoices';
   const toList = (): void => (fromList ? back() : leave({ name: 'queue' }));
   const [doc, setDoc] = useState<DocumentDetail | null>(null);
   const [loadError, setLoadError] = useState<string | null>(null);
@@ -263,7 +342,14 @@ export function ReviewScreen({ docId, queue }: { docId: string; queue: string[] 
   const [issueOrder, setIssueOrder] = useState<IssueOrder>('serious');
   const [lineFilter, setLineFilter] = useState<LineFilter>(DEFAULT_LINE_FILTER);
   const [showBoxes, setShowBoxes] = useState(false);
+  /** The line value typed last, which can be put on other lines too. */
+  const [typed, setTyped] = useState<string | null>(null);
   const [dialog, setDialog] = useState<Dialog>(null);
+  /** Ask why it is set aside, without the message of something tried before. */
+  const aside = (why: 'reject' | 'exclude' | 'duplicate'): void => {
+    setActionError(null);
+    setDialog(why);
+  };
   const [actionError, setActionError] = useState<string | null>(null);
   const [acting, setActing] = useState<string | null>(null);
   const [users, setUsers] = useState<Record<string, string>>({});
@@ -482,10 +568,21 @@ export function ReviewScreen({ docId, queue }: { docId: string; queue: string[] 
         draftsRef.current = next;
         return next;
       });
+      setTyped((t) => (path.startsWith('items.') ? path : t));
       schedule();
     },
     [schedule],
   );
+
+  /** The same value on several lines, as if typed on each. */
+  const fillLines = (paths: string[], text: string): void => {
+    const next = { ...draftsRef.current };
+    for (const p of paths) next[p] = text;
+    draftsRef.current = next;
+    setDrafts(next);
+    schedule();
+    notify(`Filled in on ${paths.length} ${paths.length === 1 ? 'line' : 'lines'}.`, 'success');
+  };
 
   const onAccept = useCallback(
     (path: string, el: HTMLElement) => {
@@ -607,14 +704,14 @@ export function ReviewScreen({ docId, queue }: { docId: string; queue: string[] 
     setActionError(null);
     try {
       if (action !== 'reopen' && action !== 'retry' && !(await flush())) {
-        setActionError('Fix the highlighted fields (or clear them) before deciding.');
+        setActionError('Correct the values marked in red (or clear them) first.');
         return;
       }
       const version = docRef.current?.version ?? doc.version;
       await post<DocumentSummary>(`/api/documents/${doc.id}/${action}`, { version, ...extra });
       setDialog(null);
       if (action === 'reopen' || action === 'retry') {
-        notify(action === 'reopen' ? 'Reopened for review.' : 'Queued for processing again.', 'success');
+        notify(action === 'reopen' ? 'Open again: you can change it now.' : 'Being read again.', 'success');
         const d = await load();
         if (d && EDITABLE.has(d.status)) await takeLock();
         return;
@@ -622,9 +719,9 @@ export function ReviewScreen({ docId, queue }: { docId: string; queue: string[] 
       afterDecision(
         {
           approve: 'Approved.',
-          reject: 'Rejected.',
-          exclude: 'Excluded (kept, never exported).',
-          'mark-duplicate': 'Marked as duplicate.',
+          reject: 'Rejected. It is kept, and never exported.',
+          exclude: 'Set aside as not an invoice. It is kept, and never exported.',
+          'mark-duplicate': 'Set aside as a duplicate. It is kept, and never exported.',
         }[action],
       );
     } catch (e) {
@@ -646,7 +743,7 @@ export function ReviewScreen({ docId, queue }: { docId: string; queue: string[] 
         const version = docRef.current?.version ?? doc.version;
         await del(`/api/documents/${doc.id}`, { version, reason });
         setDialog(null);
-        afterDecision('Document deleted.');
+        afterDecision('Deleted.');
       } catch (e) {
         if (e instanceof ApiError && e.code === 'stale') setConflict(errorMessage(e));
         setActionError(errorMessage(e));
@@ -790,9 +887,9 @@ export function ReviewScreen({ docId, queue }: { docId: string; queue: string[] 
       else if (k === 'j' || k === 'J') run(() => void go(1));
       else if (k === 'k' || k === 'K') run(() => void go(-1));
       else if ((k === 'a' || k === 'A') && canApprove) run(() => void decide('approve'));
-      else if ((k === 'r' || k === 'R') && editable) run(() => setDialog('reject'));
-      else if ((k === 'e' || k === 'E') && editable) run(() => setDialog('exclude'));
-      else if ((k === 'd' || k === 'D') && editable) run(() => setDialog('duplicate'));
+      else if ((k === 'r' || k === 'R') && editable) run(() => aside('reject'));
+      else if ((k === 'e' || k === 'E') && editable) run(() => aside('exclude'));
+      else if ((k === 'd' || k === 'D') && editable) run(() => aside('duplicate'));
       else if (k === 'b' || k === 'B') run(() => setShowBoxes((v) => !v));
       else if (k === 'n' || k === 'N') {
         const target = nextAttention(order, attention, focused, e.shiftKey ? -1 : 1);
@@ -824,11 +921,20 @@ export function ReviewScreen({ docId, queue }: { docId: string; queue: string[] 
       </div>
     );
   }
-  if (!doc) return <Loading label="Opening document…" />;
+  if (!doc) return <Loading label="Opening the invoice…" />;
 
   const cls = doc.classification;
+  /** The kind of bill, or whose it is, needs a person: said in "Book as", so nothing claims all is well. */
+  const unsure = !cls?.category || cls.needs_review;
   const dupes = doc.duplicate_candidates ?? [];
   const pendingCount = Object.keys(drafts).length;
+  const mustFix = issues.filter((i) => i.severity === 'error').length;
+  const fill = editable ? fillOffer(activeLines, typed, drafts) : null;
+  const fillLine = fill ? Number(/^items\.(\d+)/.exec(typed!)![1]) : null;
+  const canArrange = editable && canArrangePages(pages.length, doc.file_parts ?? [], doc.id);
+  // which part of an invoice the page is showing, and how it was read
+  const seen = focused && focusField ? [pathLabel(focused), howRead(focusField)].filter(Boolean).join(': ') : focused ? pathLabel(focused) : null;
+  const allFields = fieldShow === 'all';
   const holder =
     lock.k === 'other'
       ? lock.holder === user.id
@@ -859,7 +965,7 @@ export function ReviewScreen({ docId, queue }: { docId: string; queue: string[] 
             onClick={() => void flush().then(toList)}
             title={`Back to ${listLabel} (Alt + \u2190)`}
           >
-            ← {fromList ? listLabel : 'Queue'}
+            ← {listLabel}
           </Button>
           <strong className="ellipsis" title={doc.original_name}>
             {doc.original_name}
@@ -870,24 +976,28 @@ export function ReviewScreen({ docId, queue }: { docId: string; queue: string[] 
             {saveState === 'saving'
               ? 'Saving…'
               : saveState === 'pending'
-                ? 'Unsaved changes'
+                ? 'Saving…'
                 : saveState === 'saved'
-                  ? 'All changes saved'
+                  ? 'Saved'
                   : saveState === 'error'
                     ? 'Not saved'
                     : ''}
           </span>
         </div>
         <div className="review-actions">
-          <span className="small muted">
-            {idx >= 0 ? `${idx + 1} / ${queue.length}` : ''}
-          </span>
-          <Button small disabled={idx <= 0} onClick={() => void go(-1)} title="Previous document (K or Ctrl+←)">
-            ‹ Prev
-          </Button>
-          <Button small disabled={idx < 0 || idx >= queue.length - 1} onClick={() => void go(1)} title="Next document (J or Ctrl+→)">
-            Next ›
-          </Button>
+          {idx >= 0 && queue.length > 1 ? (
+            <span className="step-nav">
+              <Button small variant="ghost" disabled={idx <= 0} onClick={() => void go(-1)} aria-label="Previous invoice" title="Previous invoice (K or Ctrl+←)">
+                ‹
+              </Button>
+              <span className="small muted num">
+                {idx + 1} of {queue.length}
+              </span>
+              <Button small variant="ghost" disabled={idx >= queue.length - 1} onClick={() => void go(1)} aria-label="Next invoice" title="Next invoice (J or Ctrl+→)">
+                ›
+              </Button>
+            </span>
+          ) : null}
           {editable && attention.length ? (
             <Button
               small
@@ -895,57 +1005,73 @@ export function ReviewScreen({ docId, queue }: { docId: string; queue: string[] 
                 const target = nextAttention(order, attention, focused, 1);
                 if (target) focusPath(target);
               }}
-              title="Go to the next field that still needs a look (N; Shift+N goes back)"
+              title="Go to the next value that needs a look (N; Shift+N goes back)"
             >
               Next to check ({attention.length})
             </Button>
           ) : null}
+          {editable && saveState === 'error' ? (
+            <Button small onClick={() => void flush()} title="Save now (Ctrl+S)">
+              Try saving again
+            </Button>
+          ) : null}
           {editable ? (
-            <>
-              <Button small onClick={() => void flush()} disabled={!pendingCount && saveState !== 'error'} title="Save now (Ctrl+S)">
-                Save
-              </Button>
-              <Button small onClick={() => setDialog('duplicate')} title="Mark duplicate (D)">
-                Duplicate…
-              </Button>
-              <Button small onClick={() => setDialog('exclude')} title="Not an accounting voucher (E)">
-                Exclude…
-              </Button>
-              <Button small variant="danger" onClick={() => setDialog('reject')} title="Reject (R)">
-                Reject…
-              </Button>
-              {can('approve') ? (
-                <Button small variant="primary" busy={acting === 'approve'} onClick={() => void decide('approve')} title="Approve (A)">
-                  Approve
-                </Button>
-              ) : null}
-            </>
+            <Button
+              small
+              onClick={() => aside(dupes.length ? 'duplicate' : 'exclude')}
+              title="A duplicate, not an invoice, or to be rejected: keep it, but never export it"
+            >
+              Set aside…
+            </Button>
+          ) : null}
+          <MenuButton
+            label="More"
+            items={[
+              canArrange && {
+                label: 'Split or join pages…',
+                icon: 'split',
+                onSelect: () => {
+                  setActionError(null);
+                  setDialog('pages');
+                },
+              },
+              inv && {
+                label: showBoxes ? 'Hide the marks on the page' : 'Mark everything read on the page',
+                icon: 'eye',
+                hint: 'B',
+                onSelect: () => setShowBoxes((v) => !v),
+              },
+              editable && { label: 'Save now', icon: 'check', hint: 'Ctrl+S. Changes also save by themselves', onSelect: () => void flush() },
+              { label: 'Keyboard shortcuts', icon: 'help', hint: '?', onSelect: () => setDialog('help') },
+              can('manage_settings') && doc.status !== 'processing'
+                ? { label: 'Delete…', icon: 'trash', danger: true, onSelect: () => setDialog('delete') }
+                : null,
+            ]}
+          />
+          {editable && can('approve') ? (
+            <Button variant="primary" busy={acting === 'approve'} onClick={() => void decide('approve')} title="Approve (A)">
+              Approve
+            </Button>
           ) : null}
           {DECIDED.has(doc.status) && can('approve') && !readOnly ? (
-            <Button small busy={acting === 'reopen'} onClick={() => void decide('reopen')}>
-              Reopen
+            <Button busy={acting === 'reopen'} onClick={() => void decide('reopen')}>
+              Reopen to change
             </Button>
           ) : null}
           {RETRYABLE.has(doc.status) && can('upload') && !readOnly && (!doc.part_index || doc.pages_fixed) ? (
-            <Button small onClick={() => setDialog('retry')}>
-              Retry…
+            <Button variant="primary" onClick={() => setDialog('retry')}>
+              {doc.status === 'password_required' ? 'Enter its password…' : 'Read it again…'}
             </Button>
           ) : null}
-          {can('manage_settings') && doc.status !== 'processing' ? (
-            <IconButton icon="trash" danger label="Delete this document" onClick={() => setDialog('delete')} />
-          ) : null}
-          <Button small variant="ghost" onClick={() => setDialog('help')} aria-label="Keyboard shortcuts" title="Keyboard shortcuts (?)">
-            ?
-          </Button>
         </div>
       </div>
 
       {conflict ? (
         <Notice kind="warning">
-          <strong>This document changed since you opened it.</strong> {conflict}{' '}
+          <strong>This invoice changed since you opened it.</strong> {conflict}{' '}
           {pendingCount ? `${pendingCount} unsaved edit(s) will be discarded. ` : ''}
           <Button small variant="primary" onClick={() => void reloadAfterConflict()}>
-            Reload document
+            Load it again
           </Button>
         </Notice>
       ) : null}
@@ -961,13 +1087,13 @@ export function ReviewScreen({ docId, queue }: { docId: string; queue: string[] 
               void takeLock();
             }}
           >
-            Continue reviewing
+            Carry on
           </Button>
         </Notice>
       ) : null}
       {lock.k === 'other' ? (
         <Notice kind="warning">
-          Read-only: {holder} is reviewing this document. You can look, but not change it.{' '}
+          {holder} has this invoice open. You can look, but not change it.{' '}
           <Button small onClick={() => void takeLock()}>
             Try again
           </Button>
@@ -978,11 +1104,11 @@ export function ReviewScreen({ docId, queue }: { docId: string; queue: string[] 
         <Notice>Reading the pages… This screen shows the invoice as soon as it is done.</Notice>
       ) : !EDITABLE.has(doc.status) ? (
         <Notice>
-          This document is <strong>{doc.status.replace(/_/g, ' ')}</strong>
+          <strong>{DOC_STATUS_LABEL[doc.status] ?? doc.status}</strong>
           {doc.reviewed_by_name && DECIDED.has(doc.status)
             ? ` by ${doc.reviewed_by_name}${doc.reviewed_at ? ` (${formatDateTime(doc.reviewed_at)})` : ''}`
             : ''}
-          {doc.status_reason ? ` — ${doc.status_reason}` : ''}. {DECIDED.has(doc.status) ? 'Reopen it to make changes.' : ''}
+          {doc.status_reason ? `: ${doc.status_reason.replace(/\.$/, '')}` : ''}.
         </Notice>
       ) : null}
       <ErrorBox message={actionError} />
@@ -997,13 +1123,12 @@ export function ReviewScreen({ docId, queue }: { docId: string; queue: string[] 
           zoom={zoom}
           onZoom={setZoom}
           focusBox={focusPage === page ? focusBox : null}
-          focusLabel={focused}
+          note={seen}
           boxes={boxes}
           showBoxes={showBoxes}
-          onToggleBoxes={() => setShowBoxes((v) => !v)}
           onBoxClick={focusPath}
           onArrange={
-            editable && canArrangePages(pages.length, doc.file_parts ?? [], doc.id)
+            canArrange
               ? () => {
                   setActionError(null);
                   setDialog('pages');
@@ -1014,16 +1139,102 @@ export function ReviewScreen({ docId, queue }: { docId: string; queue: string[] 
 
         <div className="form-pane">
           {!inv ? (
-            <Notice>No extracted data for this document yet ({doc.status_reason ?? doc.status.replace(/_/g, ' ')}).</Notice>
+            <Notice>Nothing has been read from it{doc.status_reason ? `: ${doc.status_reason.replace(/\.$/, '')}` : ' yet'}.</Notice>
           ) : (
             <>
-              {/* classification */}
-              <section className={`panel${!cls?.category || cls?.needs_review ? ' panel-attn' : ''}`} aria-labelledby="cls-h">
-                <h2 id="cls-h">Voucher type</h2>
-                <div className="row gap wrap">
-                  <label className="label" htmlFor="cls-select">
-                    Book as
-                  </label>
+              {/* what needs a person, first */}
+              {issues.length || dupes.length ? (
+                <section className={`panel${mustFix || dupes.length ? ' panel-attn' : ''}`} aria-labelledby="iss-h">
+                  <h2 id="iss-h">
+                    To check
+                    {mustFix ? <span className="h-note"> · {mustFix} must be fixed before approval</span> : null}
+                  </h2>
+                  {dupes.length ? (
+                    <ul className="issues">
+                      {dupes.map((d) => (
+                        <li key={d.document_id} className="dupe">
+                          <span>
+                            <strong>Looks like another invoice:</strong> {d.detail}{' '}
+                            <span className="muted small">
+                              ({d.kind.replace(/_/g, ' ')}, {formatConfidence(d.score)} alike)
+                            </span>
+                          </span>
+                          <Button
+                            small
+                            onClick={() =>
+                              void flush().then(() => navigate({ name: 'review', docId: d.document_id, queue: [d.document_id, docId] }))
+                            }
+                          >
+                            Compare
+                          </Button>
+                        </li>
+                      ))}
+                    </ul>
+                  ) : null}
+                  {issues.length > SHORT_LIST || issueSev !== 'all' ? (
+                    <div className="row gap wrap review-filters">
+                      <div className="lt-tabs" role="group" aria-label="What to show">
+                        {ISSUE_FILTERS.filter((o) => o.value === 'all' || issueN[o.value] > 0 || issueSev === o.value).map((o) => (
+                          <button
+                            key={o.value}
+                            type="button"
+                            className={`lt-tab${issueSev === o.value ? ' lt-on' : ''}`}
+                            aria-pressed={issueSev === o.value}
+                            onClick={() => setIssueSev(o.value)}
+                          >
+                            {o.label}
+                            <span className="lt-n">{issueN[o.value]}</span>
+                          </button>
+                        ))}
+                      </div>
+                      <select
+                        className="input"
+                        aria-label="Order"
+                        value={issueOrder}
+                        onChange={(e) => setIssueOrder(e.target.value as IssueOrder)}
+                      >
+                        {ISSUE_ORDERS.map((o) => (
+                          <option key={o.value} value={o.value}>
+                            {o.label}
+                          </option>
+                        ))}
+                      </select>
+                    </div>
+                  ) : null}
+                  <ul className="issues">
+                    {shownIssues.map((i, n) => {
+                      const target = issueTarget(i, inv);
+                      // figures the message already gives are not repeated under it
+                      const said = (v?: string | null) => !v || (v.length > 3 && i.message.includes(v));
+                      return (
+                        <li key={n} className={`issue issue-${i.severity}`}>
+                          <button type="button" className="issue-btn" disabled={!target} onClick={() => target && focusPath(target)}>
+                            <span className={`sev-tag sev-tag-${i.severity}`}>{SEVERITY_LABEL[i.severity]}</span>
+                            <span>
+                              {i.message}
+                              {(i.expected || i.actual) && !(said(i.expected) && said(i.actual)) ? (
+                                <span className="muted small">
+                                  {' '}
+                                  {i.expected ? `expected ${i.expected}` : ''} {i.actual ? `found ${i.actual}` : ''}
+                                </span>
+                              ) : null}
+                            </span>
+                          </button>
+                        </li>
+                      );
+                    })}
+                  </ul>
+                </section>
+              ) : unsure ? null : (
+                <div className="all-ok small">
+                  <Icon name="check" size={15} strokeWidth={2.4} /> Nothing was flagged.
+                </div>
+              )}
+
+              {/* how it is booked */}
+              <section className={`panel${unsure ? ' panel-attn' : ''}`} aria-label="Voucher type">
+                <div className="cls-row">
+                  <label htmlFor="cls-select">Book as</label>
                   <select
                     id="cls-select"
                     data-field="classification"
@@ -1032,34 +1243,37 @@ export function ReviewScreen({ docId, queue }: { docId: string; queue: string[] 
                     value={cls?.category ?? ''}
                     onChange={(e) => e.target.value && setCategory(e.target.value as VoucherCategory)}
                   >
-                    <option value="">— choose —</option>
+                    <option value="">Choose…</option>
                     {CATEGORIES.map((c) => (
                       <option key={c.value} value={c.value}>
                         {c.label}
                       </option>
                     ))}
                   </select>
-                  {cls?.override_category ? <span className="badge fs-corrected">Set by reviewer</span> : null}
-                  {cls?.detected_category ? <span className="small muted">Detected: {cls.detected_category.replace('_', ' ')}</span> : null}
                   {cls?.suggested_category && !cls.category ? (
                     <Button small onClick={() => setCategory(cls.suggested_category!)} disabled={!editable}>
-                      Use suggestion: {cls.suggested_category.replace('_', ' ')}
+                      Use {cls.suggested_category.replace('_', ' ')}
                     </Button>
                   ) : null}
-                  {cls?.perspective ? <span className="small muted">Company is the {cls.perspective}</span> : null}
-                  {cls ? <span className="small muted">Confidence {formatConfidence(cls.confidence)}</span> : null}
+                  {cls?.override_category ? <span className="badge fs-corrected">Set by a person</span> : null}
+                  {cls ? (
+                    <details className="cls-why small">
+                      <summary>Why?</summary>
+                      <ul className="compact-list">
+                        {cls.detected_category ? (
+                          <li>
+                            Read as {cls.detected_category.replace('_', ' ')}, {formatConfidence(cls.confidence)} sure
+                          </li>
+                        ) : null}
+                        {cls.perspective ? <li>Your company is the {cls.perspective}</li> : null}
+                        {cls.evidence.map((ev, i) => (
+                          <li key={i}>{ev}</li>
+                        ))}
+                      </ul>
+                    </details>
+                  ) : null}
                 </div>
                 {cls?.reason ? <div className="small attn-text">{cls.reason}</div> : null}
-                {cls?.evidence?.length ? (
-                  <details>
-                    <summary className="small">Why ({cls.evidence.length})</summary>
-                    <ul className="compact-list small">
-                      {cls.evidence.map((ev, i) => (
-                        <li key={i}>{ev}</li>
-                      ))}
-                    </ul>
-                  </details>
-                ) : null}
               </section>
 
               {cls?.category ? (
@@ -1069,135 +1283,11 @@ export function ReviewScreen({ docId, queue }: { docId: string; queue: string[] 
                   companyId={doc.company_id}
                   editable={editable}
                   decided={DECIDED.has(doc.status) || doc.status === 'exported'}
+                  said={issues.map((i) => i.message)}
                   flush={flush}
                   currentVersion={() => docRef.current?.version ?? doc.version}
                   onChanged={() => void load()}
                 />
-              ) : null}
-
-              {/* duplicates */}
-              {dupes.length ? (
-                <section className="panel panel-attn" aria-labelledby="dup-h">
-                  <h2 id="dup-h">Possible duplicates ({dupes.length})</h2>
-                  <ul className="compact-list small">
-                    {dupes.map((d) => (
-                      <li key={d.document_id}>
-                        <span className="badge">{d.kind.replace(/_/g, ' ')}</span> {d.detail}{' '}
-                        <span className="muted">score {formatConfidence(d.score)}</span>{' '}
-                        <Button small variant="ghost" onClick={() => void flush().then(() => navigate({ name: 'review', docId: d.document_id, queue: [d.document_id, docId] }))}>
-                          Open
-                        </Button>
-                      </li>
-                    ))}
-                  </ul>
-                </section>
-              ) : null}
-
-              {/* issues */}
-              <section className="panel" aria-labelledby="iss-h">
-                <h2 id="iss-h">
-                  Issues ({issues.length})
-                  {issues.some((i) => i.severity === 'error') ? (
-                    <span className="small muted">
-                      {' '}
-                      {issues.filter((i) => i.severity === 'error').length} to fix before approval
-                    </span>
-                  ) : null}
-                </h2>
-                {issues.length === 0 ? (
-                  <div className="small muted">No issues found.</div>
-                ) : (
-                  <>
-                  {issues.length > 1 ? (
-                    <div className="row gap wrap review-filters">
-                      <div className="chips" role="group" aria-label="Issues to show">
-                        {ISSUE_FILTERS.filter((o) => o.value === 'all' || issueN[o.value] > 0 || issueSev === o.value).map((o) => {
-                          const on = issueSev === o.value;
-                          return (
-                            <button key={o.value} type="button" className={`chip${on ? ' chip-on' : ''}`} aria-pressed={on}
-                              onClick={() => setIssueSev(o.value)}>
-                              {o.label}
-                              <span className="chip-n">{issueN[o.value]}</span>
-                            </button>
-                          );
-                        })}
-                      </div>
-                      <label className="sort small">
-                        <span className="muted">Order</span>
-                        <select className="input" value={issueOrder} onChange={(e) => setIssueOrder(e.target.value as IssueOrder)}>
-                          {ISSUE_ORDERS.map((o) => (
-                            <option key={o.value} value={o.value}>
-                              {o.label}
-                            </option>
-                          ))}
-                        </select>
-                      </label>
-                    </div>
-                  ) : null}
-                  <ul className="issues">
-                    {shownIssues.map((i, n) => {
-                      const target = issueTarget(i, inv);
-                      return (
-                        <li key={n} className={`issue issue-${i.severity}`}>
-                          <button type="button" className="issue-btn" disabled={!target} onClick={() => target && focusPath(target)}>
-                            <span className={`sev-tag sev-tag-${i.severity}`}>{i.severity}</span> {i.message}
-                            {i.expected || i.actual ? (
-                              <span className="muted small">
-                                {' '}
-                                {i.expected ? `expected ${i.expected}` : ''} {i.actual ? `found ${i.actual}` : ''}
-                              </span>
-                            ) : null}
-                          </button>
-                        </li>
-                      );
-                    })}
-                  </ul>
-                  </>
-                )}
-              </section>
-
-              {/* focused field detail */}
-              {focused && focusField ? (
-                <section className="panel panel-focus" aria-labelledby="fd-h">
-                  <h2 id="fd-h">{focused}</h2>
-                  <dl className="kv small">
-                    <dt>Extracted</dt>
-                    <dd>{displayValue(focusField.value, kindOf(focused))}</dd>
-                    {focusField.user_value !== null ? (
-                      <>
-                        <dt>Corrected to</dt>
-                        <dd>{displayValue(focusField.user_value, kindOf(focused))}</dd>
-                      </>
-                    ) : null}
-                    <dt>Read as</dt>
-                    <dd className="mono">{focusField.evidence?.raw_text ?? focusField.raw ?? '—'}</dd>
-                    <dt>How</dt>
-                    <dd>
-                      <MethodTag method={focusField.evidence?.method ?? null} />{' '}
-                      {focusField.evidence?.rule ? <span className="muted">{focusField.evidence.rule}</span> : null}{' '}
-                      {focusField.evidence?.page !== null && focusField.evidence?.page !== undefined
-                        ? `page ${pages.indexOf(focusField.evidence.page) + 1}`
-                        : ''}
-                    </dd>
-                  </dl>
-                  {focusField.messages.length ? (
-                    <ul className="compact-list small">
-                      {focusField.messages.map((m, i) => (
-                        <li key={i}>{m}</li>
-                      ))}
-                    </ul>
-                  ) : null}
-                  {focusField.candidates.length ? (
-                    <div className="row gap wrap small">
-                      <span>Other values seen:</span>
-                      {focusField.candidates.slice(0, 8).map((c, i) => (
-                        <Button key={i} small disabled={!editable} onClick={() => applyCandidate(focused, c)}>
-                          {displayValue(c, kindOf(focused))}
-                        </Button>
-                      ))}
-                    </div>
-                  ) : null}
-                </section>
               ) : null}
 
               <div className="row gap wrap form-tools">
@@ -1216,19 +1306,18 @@ export function ReviewScreen({ docId, queue }: { docId: string; queue: string[] 
                     }
                   }}
                 />
-                <label className="sort small">
-                  <span className="muted">Show</span>
-                  <select className="input" value={fieldShow} onChange={(e) => setFieldShow(e.target.value as FieldShow)}>
-                    {FIELD_SHOWS.map((o) => (
-                      <option key={o.value} value={o.value}>
-                        {o.label}
-                      </option>
-                    ))}
-                  </select>
-                </label>
-                <span className="small muted">
-                  <Kbd>Tab</Kbd> next field · <Kbd>Enter</Kbd> accept · <Kbd>Esc</Kbd> leave field · <Kbd>?</Kbd> shortcuts
-                </span>
+                <select
+                  className="input"
+                  aria-label="Fields to show"
+                  value={fieldShow}
+                  onChange={(e) => setFieldShow(e.target.value as FieldShow)}
+                >
+                  {FIELD_SHOWS.map((o) => (
+                    <option key={o.value} value={o.value}>
+                      {o.label}
+                    </option>
+                  ))}
+                </select>
               </div>
 
               {GROUPS.map((g) => {
@@ -1250,22 +1339,30 @@ export function ReviewScreen({ docId, queue }: { docId: string; queue: string[] 
                         {...editorProps(path, def.label)}
                         issues={issuesFor(issueMap, path)}
                         focused={focused === path}
+                        look={attentionSet.has(path)}
+                        onPick={applyCandidate}
                       />
                     ))}
                   </section>
                 );
               })}
 
+              {allFields || fieldQ ? null : (
+                <button type="button" className="link small more-fields" onClick={() => setFieldShow('all')}>
+                  Show every field, also the empty ones
+                </button>
+              )}
+
               <section className="panel" aria-labelledby="items-h">
                 <div className="row between">
                   <h2 id="items-h">Line items ({activeLines.length})</h2>
                   {editable ? (
                     <Button small variant="secondary" onClick={addLine} title="Add a line the reader missed">
-                      + Add line
+                      <Icon name="plus" size={14} /> Add line
                     </Button>
                   ) : null}
                 </div>
-                {activeLines.length > 1 ? (
+                {activeLines.length > SHORT_LIST || isLineFiltered(lineFilter) || lineFilter.sort !== 'invoice' ? (
                   <div className="row gap wrap review-filters">
                     <input
                       className="input field-find"
@@ -1291,9 +1388,9 @@ export function ReviewScreen({ docId, queue }: { docId: string; queue: string[] 
                       Only lines that need a look
                     </label>
                     <label className="sort small">
-                      <span className="muted">Sort</span>
                       <select
                         className="input"
+                        aria-label="Order of the lines"
                         value={lineFilter.sort}
                         onChange={(e) => setLineFilter((f) => ({ ...f, sort: e.target.value as LineSort }))}
                       >
@@ -1309,7 +1406,7 @@ export function ReviewScreen({ docId, queue }: { docId: string; queue: string[] 
                         Showing {shownLines.length} of {activeLines.length}
                         {' · '}
                         <button type="button" className="link" onClick={() => setLineFilter((f) => ({ ...DEFAULT_LINE_FILTER, sort: f.sort }))}>
-                          Clear filters
+                          Clear
                         </button>
                       </span>
                     ) : null}
@@ -1338,8 +1435,10 @@ export function ReviewScreen({ docId, queue }: { docId: string; queue: string[] 
                       <tbody>
                         {shownLines.map(({ item, i }) => {
                           const rowIssues = issueMap.get(`items.${i}`) ?? [];
+                          const cell = focused?.startsWith(`items.${i}.`) ? getField(inv, focused) : null;
                           return (
-                            <tr key={i} className={rowIssues.length ? `sev-${worstSeverity(rowIssues)}` : undefined}>
+                            <Fragment key={i}>
+                            <tr className={rowIssues.length ? `sev-${worstSeverity(rowIssues)}` : undefined}>
                               <td
                                 className="muted"
                                 title={[
@@ -1366,7 +1465,9 @@ export function ReviewScreen({ docId, queue }: { docId: string; queue: string[] 
                                     key={c.key}
                                     className={`cell fs-cell-${f?.status ?? 'none'}${sev ? ` sev-${sev}` : ''}${focused === path ? ' cell-focus' : ''}`}
                                     title={[
-                                      f ? `${f.status}${f.evidence?.confidence != null ? ` · ${formatConfidence(f.evidence.confidence)}` : ''}` : '',
+                                      f && f.status !== 'ok' ? STATUS_LABEL[f.status] : '',
+                                      f ? howRead(f) : '',
+                                      f ? foundAs(f) : '',
                                       ...cellIssues.map((x) => x.message),
                                     ]
                                       .filter(Boolean)
@@ -1390,6 +1491,35 @@ export function ReviewScreen({ docId, queue }: { docId: string; queue: string[] 
                                 </td>
                               ) : null}
                             </tr>
+                            {fill && fillLine === i ? (
+                              <tr className="line-more">
+                                <td />
+                                <td colSpan={ITEM_COLUMNS.length + 1}>
+                                  <div className="row gap wrap small">
+                                    <span>
+                                      Put {fill.column} <strong>{fill.text}</strong> on
+                                    </span>
+                                    {fill.same.length && fill.same.length < fill.empty.length ? (
+                                      <Button small onClick={() => fillLines(fill.same, fill.text)}>
+                                        {fill.same.length === 1 ? 'the other line' : `the ${fill.same.length} other lines`} of this item
+                                      </Button>
+                                    ) : null}
+                                    <Button small onClick={() => fillLines(fill.empty, fill.text)}>
+                                      {fill.empty.length === 1 ? 'the line' : `all ${fill.empty.length} lines`} without one
+                                    </Button>
+                                  </div>
+                                </td>
+                              </tr>
+                            ) : null}
+                            {cell && hasMore(cell) ? (
+                              <tr className="line-more">
+                                <td />
+                                <td colSpan={ITEM_COLUMNS.length + 1}>
+                                  <FieldDetail path={focused!} field={cell} editable={editable} onPick={applyCandidate} />
+                                </td>
+                              </tr>
+                            ) : null}
+                            </Fragment>
                           );
                         })}
                       </tbody>
@@ -1425,69 +1555,45 @@ export function ReviewScreen({ docId, queue }: { docId: string; queue: string[] 
                 ) : null}
               </section>
 
-              <section className="panel small muted" aria-label="Document information">
-                Grand total {formatINR(doc.grand_total)} · Invoice date {formatDate(doc.invoice_date)} · Score{' '}
-                {doc.score ?? '—'} ({doc.route ?? '—'}) · Text from {inv.text_source}
+              <details className="read-info small muted">
+                <summary>How this invoice was read</summary>
+                Score {doc.score ?? '—'} ({doc.route ?? '—'}) · Text from {inv.text_source}
                 {inv.ocr_mean_confidence != null ? ` (OCR ${formatConfidence(inv.ocr_mean_confidence)})` : ''} · Version {doc.version}
                 {doc.reviewed_at ? ` · Reviewed ${formatDateTime(doc.reviewed_at)}` : ''}
-              </section>
+              </details>
             </>
           )}
         </div>
       </div>
 
-      {dialog === 'reject' ? (
-        <PromptDialog title="Reject document" label="Reason (shown in the audit log)" confirmLabel="Reject" danger
-          onClose={() => setDialog(null)} onSubmit={(t) => decide('reject', t ? { reason: t } : {})} />
-      ) : null}
-      {dialog === 'exclude' ? (
-        <PromptDialog title="Exclude from export" label="Reason" confirmLabel="Exclude"
-          initial="Not an accounting voucher." onClose={() => setDialog(null)}
-          onSubmit={(t) => decide('exclude', t ? { reason: t } : {})}>
-          <p className="small">
-            Use this for quotations, statements, cancelled invoices and other papers that must not become vouchers. The
-            file is kept.
-          </p>
-        </PromptDialog>
+      {dialog === 'reject' || dialog === 'exclude' || dialog === 'duplicate' ? (
+        <SetAsideDialog
+          first={dialog}
+          dupes={dupes}
+          busy={!!acting}
+          error={actionError}
+          onClose={() => setDialog(null)}
+          onSubmit={(choice, detail) =>
+            void (choice === 'duplicate'
+              ? decide('mark-duplicate', { duplicate_of: detail })
+              : decide(choice, detail ? { reason: detail } : {}))
+          }
+        />
       ) : null}
       {dialog === 'delete' ? (
-        <PromptDialog title="Delete document" label="Reason (kept in the audit log)" confirmLabel="Delete permanently"
+        <PromptDialog title="Delete this invoice" label="Reason (kept in the audit log)" confirmLabel="Delete permanently"
           danger requireText onClose={() => setDialog(null)} onSubmit={removeDocument}>
           <p className="small">
-            This removes the document, everything read from it and its page images from this server. The original
-            file is removed too unless another document uses it. Backups made earlier still contain it until they are
+            This removes the invoice, everything read from it and its page images from this server. The original
+            file is removed too unless another invoice uses it. Backups made earlier still contain it until they are
             pruned, and files already imported into Tally are not affected. This cannot be undone.
           </p>
         </PromptDialog>
       ) : null}
       {dialog === 'retry' ? (
-        <PromptDialog title="Process again" label="PDF open password (only if the file is protected)" password
-          confirmLabel="Retry" onClose={() => setDialog(null)}
+        <PromptDialog title="Read it again" label="Password of the PDF (only if it asks for one)" password
+          confirmLabel="Read again" onClose={() => setDialog(null)}
           onSubmit={(t) => decide('retry', t ? { password: t } : {})} />
-      ) : null}
-      {dialog === 'duplicate' ? (
-        <Modal title="Mark as duplicate" onClose={() => setDialog(null)}>
-          {dupes.length === 0 ? (
-            <p>The engine found no likely original for this document. Open the original from the queue to compare.</p>
-          ) : (
-            <>
-              <p className="small">Choose the document this one duplicates. It will not be exported.</p>
-              <ul className="choice-list">
-                {dupes.map((d) => (
-                  <li key={d.document_id}>
-                    <Button
-                      busy={acting === 'mark-duplicate'}
-                      onClick={() => void decide('mark-duplicate', { duplicate_of: d.document_id })}
-                    >
-                      Duplicate of {d.detail} ({d.kind.replace(/_/g, ' ')}, {formatConfidence(d.score)})
-                    </Button>
-                  </li>
-                ))}
-              </ul>
-            </>
-          )}
-          <ErrorBox message={actionError} />
-        </Modal>
       ) : null}
       {dialog === 'pages' ? (
         <PagesDialog
@@ -1507,21 +1613,19 @@ export function ReviewScreen({ docId, queue }: { docId: string; queue: string[] 
 function ShortcutHelp({ onClose }: { onClose: () => void }): ReactNode {
   const rows: [string, string][] = [
     ['A', 'Approve'],
-    ['R', 'Reject'],
-    ['E', 'Exclude (not a voucher)'],
-    ['D', 'Mark duplicate'],
-    ['J  or  Ctrl+→', 'Next document'],
-    ['K  or  Ctrl+←', 'Previous document'],
+    ['D  E  R', 'Set aside: a duplicate, not an invoice, reject'],
+    ['J  or  Ctrl+→', 'Next invoice'],
+    ['K  or  Ctrl+←', 'Previous invoice'],
     ['Ctrl+S', 'Save now (edits also save automatically)'],
     ['Tab / Shift+Tab', 'Next / previous field'],
-    ['Enter', 'Accept the field and move on (confirms an uncertain value)'],
+    ['Enter', 'Accept the value and move on (confirms a doubtful one)'],
     ['Ctrl+Enter', 'Accept in a multi-line field'],
     ['Esc', 'Leave the field (then letter shortcuts work)'],
-    ['F', 'Jump to the first issue'],
-    ['N  /  Shift+N', 'Next / previous field that still needs a look (uncertain, missing, invalid or flagged)'],
+    ['F', 'Go to the first thing to check'],
+    ['N  /  Shift+N', 'Next / previous value that needs a look'],
     ['[  ]  or  PgUp PgDn', 'Previous / next page'],
     ['+  −  0', 'Zoom in / out / fit'],
-    ['B', 'Show all evidence boxes'],
+    ['B', 'Mark everything read on the page'],
     ['?', 'This help'],
   ];
   return (

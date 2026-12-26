@@ -128,7 +128,7 @@ export function queueFiltersOn(r: QueueExtras): string[] {
   const dates = r.period === 'dates' ? !!(r.from?.trim() || r.to?.trim()) : !!r.period && r.period !== 'any';
   return [
     ...(r.q?.trim() ? ['search'] : []),
-    ...(r.batchId ? ['batch'] : []),
+    ...(r.batchId ? ['upload'] : []),
     ...(dates ? ['invoice date'] : []),
     ...(r.type?.length ? ['type'] : []),
     ...(r.dup ? ['possible duplicates'] : []),
@@ -136,3 +136,19 @@ export function queueFiltersOn(r: QueueExtras): string[] {
 }
 
 export const isQueueFiltered = (r: QueueExtras): boolean => queueFiltersOn(r).length > 0;
+
+const plain = (name: string | null | undefined): string => (name ?? '').toLowerCase().replace(/[^\p{L}\p{N}]+/gu, '');
+
+/**
+ * Whose invoice it is: the supplier or customer, not the client company whose books these are. Null when neither
+ * name was read.
+ */
+export function otherParty(
+  d: { supplier: string | null; buyer: string | null; category: VoucherCategory | null },
+  company: string | undefined,
+): string | null {
+  const own = plain(company);
+  if (own && d.supplier && plain(d.supplier) === own) return d.buyer ?? null;
+  if (own && d.buyer && plain(d.buyer) === own) return d.supplier ?? null;
+  return d.category === 'sales' ? (d.buyer ?? d.supplier) : (d.supplier ?? d.buyer);
+}

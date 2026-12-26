@@ -1,13 +1,13 @@
 # Phone capture
 
 Paper invoices (a supplier's printed bill, a thermal receipt, a carbon copy from a bill book) can be photographed
-with a phone and sent straight into a batch, without a scanner. The phone talks only to the firm's own server, over
+with a phone and sent straight to the app, without a scanner. The phone talks only to the firm's own server, over
 the office network. Nothing goes through the internet, a cloud service or Off Manual.
 
 ## How staff use it
 
-1. On the desktop, open **Batches & upload** and choose **Photograph with phone…**. A QR code appears. It adds to
-   the batch chosen beside it, or to a new batch named "Phone photos DD-MM-YYYY HH:mm".
+1. On the desktop, open **Upload** and choose **Use a phone…**. A QR code appears. It adds to
+   the upload chosen under *Name this upload, or add to an earlier one*, or to a new one named "Phone photos DD-MM-YYYY HH:mm".
 2. Connect the phone to the office Wi-Fi and point its camera at the code. The phone opens the capture page; no app
    is installed. When the server's capture address is on Wi-Fi, the steps beside the code name that Wi-Fi network,
    so the phone joins the right one (an office often has a guest Wi-Fi too). The server asks Windows for the name
@@ -22,9 +22,9 @@ the office network. Nothing goes through the internet, a cloud service or Off Ma
 4. Add the next page of the same invoice, if it has one, then tap **Send invoice**. Repeat for the next invoice.
 5. Tap **Finish and close this code** on the phone, or **Done** on the desktop.
 
-The desktop shows each invoice as it arrives. Invoices are read in the queue like any upload. Phone photos are
+The desktop shows each invoice as it arrives. Invoices are read like any upload. Phone photos are
 routed like scans: one is ready for bulk approval only when every critical value was read with high confidence, so
-in practice nearly all go to review.
+in practice nearly all go under *To check*.
 
 **Choose photos already on the phone** sends photos taken earlier, for example ones a supplier sent on WhatsApp.
 One photo or many can be chosen at once. With more than one, the phone asks:
@@ -153,7 +153,7 @@ Without a certificate the page itself is served over plain HTTP. Against that ba
 `capture.invoice_received` (document id, number of pages) and `capture.session_ended` (reason). Tokens, keys and
 addresses of the page are never written to the audit log (tested).
 
-## What reaches the batch
+## What reaches the server
 
 * One page: the photo exactly as the phone sent it (JPEG).
 * Several pages: one multi-page TIFF, in the order taken (each page JPEG-compressed at quality 95).

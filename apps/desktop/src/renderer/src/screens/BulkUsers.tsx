@@ -2,6 +2,7 @@ import type { CreatedUser, ImportedPerson } from '@invoice-parser/shared-types';
 import { useState, type ReactNode } from 'react';
 import { errorMessage, post, unwrap } from '../api';
 import { Icon } from '../components/Icon';
+import { ListTools, PickFilter } from '../components/ListTools';
 import { Button, ErrorBox, Notice } from '../components/ui';
 import type { Named } from '../lib/access';
 import {
@@ -12,7 +13,6 @@ import {
   ROW_STATES,
   rowCounts,
   type RowFilter,
-  type RowOrder,
 } from '../lib/bulkPreview';
 import {
   TEMPLATE_COLUMNS,
@@ -224,61 +224,21 @@ function Preview({
           ready.
         </Notice>
       )}
-      {people.length > 1 ? (
-        <>
-          <div className="queue-tools user-tools">
-            <div className="search">
-              <label htmlFor="bulk-search" className="sr-only">
-                Search the rows
-              </label>
-              <input
-                id="bulk-search"
-                className="input"
-                type="search"
-                placeholder="Search name, username or problem"
-                value={f.q}
-                maxLength={80}
-                onChange={(e) => set({ q: e.target.value })}
-                onKeyDown={(e) => {
-                  if (e.key === 'Escape') set({ q: '' });
-                }}
-              />
-            </div>
-            <label className="sort">
-              <span className="muted small">Sort</span>
-              <select className="input" value={f.order} onChange={(e) => set({ order: e.target.value as RowOrder })}>
-                {ROW_ORDERS.map((o) => (
-                  <option key={o.value} value={o.value}>
-                    {o.label}
-                  </option>
-                ))}
-              </select>
-            </label>
-          </div>
-          <div className="chips user-chips" role="group" aria-label="Rows to show">
-            {ROW_STATES.map((c) => {
-              const on = f.state === c.value;
-              return (
-                <button key={c.value} type="button" className={`chip${on ? ' chip-on' : ''}`} aria-pressed={on}
-                  onClick={() => set({ state: c.value })}>
-                  {c.label}
-                  <span className="chip-n">{counts[c.value]}</span>
-                </button>
-              );
-            })}
-            {isRowFiltered(f) ? (
-              <span className="user-shown muted small" role="status">
-                Showing {shown.length} of {people.length}
-                {' · '}
-                <button type="button" className="link" onClick={() => setF({ ...DEFAULT_ROW_FILTER, order: f.order })}>
-                  Clear filters
-                </button>
-              </span>
-            ) : null}
-          </div>
-        </>
-      ) : null}
-      {people.length > 0 && shown.length === 0 ? <p className="small muted">No row matches these filters.</p> : null}
+      <ListTools
+        search={{ label: 'Search the rows', placeholder: 'Name, username or problem', value: f.q, onChange: (q) => set({ q }) }}
+        tabs={{
+          label: 'Rows to show',
+          value: f.state,
+          options: ROW_STATES.map((c) => ({ ...c, n: counts[c.value] })),
+          onChange: (state) => set({ state }),
+        }}
+        filters={<PickFilter label="Sort by" value={f.order} options={ROW_ORDERS} onChange={(order) => set({ order })} />}
+        total={people.length}
+        shown={shown.length}
+        filtered={isRowFiltered(f)}
+        onClear={() => setF({ ...DEFAULT_ROW_FILTER, order: f.order })}
+      />
+      {people.length > 0 && shown.length === 0 ? <p className="small muted">No row matches.</p> : null}
       <div className="table-wrap">
         <table className="table">
           <thead>

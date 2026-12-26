@@ -1,14 +1,16 @@
-import type { Dashboard, DocumentSummary, Permission } from '@invoice-parser/shared-types';
-import { useCallback, useEffect, useId, useMemo, useRef, useState, type ReactNode } from 'react';
+import type { Dashboard, DocumentSummary } from '@invoice-parser/shared-types';
+import { useCallback, useEffect, useId, useMemo, useRef, useState, type DragEvent, type ReactNode } from 'react';
 import { get } from '../api';
 import { CommandPalette, type Command } from '../components/CommandPalette';
 import { BrandMark, Icon, type IconName } from '../components/Icon';
 import { Button, Empty, PageHeader } from '../components/ui';
 import { useInterval } from '../hooks';
+import { offerFiles } from '../lib/dropped';
 import { formatCount } from '../lib/format';
 import { findGuides } from '../lib/guides';
 import { routeLabel } from '../lib/history';
 import { licenceNotice } from '../lib/licence';
+import { isSettings, SETTINGS_PAGES, settingsPages } from '../lib/settingsPages';
 import { serverNewerThanApp } from '../lib/updates';
 import { useTheme, type ThemePref } from '../state/theme';
 import { useSession, type Route } from '../state/session';
@@ -29,52 +31,41 @@ interface NavItem {
   route: Route['name'];
   label: string;
   icon: IconName;
-  perm?: Permission;
   keywords?: string;
   /** a number worth a glance, from the dashboard counts */
   count?: (c: Counts) => number;
   countTone?: 'accent' | 'warn';
 }
 
-const NAV: { section: string; items: NavItem[] }[] = [
+/** The work, in the order it is done, then the companies it is done for. */
+const WORK: NavItem[] = [
+  { route: 'dashboard', label: 'Home', icon: 'dashboard', keywords: 'dashboard overview start' },
   {
-    section: 'Work',
-    items: [
-      { route: 'dashboard', label: 'Dashboard', icon: 'dashboard', keywords: 'home overview' },
-      {
-        route: 'batches',
-        label: 'Batches & upload',
-        icon: 'upload',
-        keywords: 'files drop pdf scan photo',
-        count: (c) => (c.queued ?? 0) + (c.processing ?? 0),
-      },
-      {
-        route: 'queue',
-        label: 'Document queue',
-        icon: 'inbox',
-        keywords: 'review invoices approve',
-        count: (c) => (c.needs_review ?? 0) + (c.blocked ?? 0),
-        countTone: 'warn',
-      },
-      { route: 'exports', label: 'Tally exports', icon: 'export', keywords: 'tallyprime xlsx excel download', count: (c) => c.approved ?? 0 },
-    ],
+    route: 'batches',
+    label: 'Upload',
+    icon: 'upload',
+    keywords: 'batches files drop pdf scan photo phone',
+    count: (c) => (c.queued ?? 0) + (c.processing ?? 0),
   },
   {
-    section: 'Setup',
-    items: [
-      { route: 'companies', label: 'Companies', icon: 'building', keywords: 'client gstin ledger' },
-      { route: 'users', label: 'Users', icon: 'users', perm: 'manage_users', keywords: 'team staff roles' },
-      { route: 'audit', label: 'Audit log', icon: 'audit', perm: 'view_audit', keywords: 'history who changed' },
-      { route: 'backups', label: 'Backups', icon: 'database', perm: 'backup', keywords: 'restore' },
-      { route: 'license', label: 'Licence', icon: 'key', perm: 'manage_settings', keywords: 'license subscription seats' },
-      { route: 'privacy', label: 'Privacy & security', icon: 'lock', perm: 'manage_settings', keywords: 'retention network' },
-    ],
+    route: 'queue',
+    label: 'Invoices',
+    icon: 'inbox',
+    keywords: 'document queue review check approve',
+    count: (c) => (c.needs_review ?? 0) + (c.blocked ?? 0),
+    countTone: 'warn',
   },
   {
-    section: 'Support',
-    items: [{ route: 'help', label: 'Help & glossary', icon: 'help', keywords: 'shortcuts how' }],
+    route: 'exports',
+    label: 'Export to Tally',
+    icon: 'export',
+    keywords: 'exports tallyprime xlsx excel download',
+    count: (c) => c.approved ?? 0,
   },
+  { route: 'companies', label: 'Companies', icon: 'building', keywords: 'client gstin ledger setup' },
 ];
+
+const HELP: NavItem = { route: 'help', label: 'Help', icon: 'help', keywords: 'shortcuts how glossary' };
 
 // Reviewer accounts (from before the roles were merged) have the same permissions as User
 const ROLE_LABEL: Record<string, string> = { firm_admin: 'Firm Admin', reviewer: 'User', user: 'User' };
@@ -262,7 +253,7 @@ function UserMenu(): ReactNode {
               navigate({ name: 'account' });
             }}
           >
-            <Icon name="user" size={16} /> My account and two-step sign-in
+            <Icon name="user" size={16} /> My account
           </button>
           <div className="menu-label">Appearance</div>
           <div className="segmented" role="group" aria-label="Appearance">
@@ -288,18 +279,30 @@ function UserMenu(): ReactNode {
   );
 }
 
-/** Screens for running the installation. Staff reach them only by an old link or a typed route; say so plainly. */
-const ADMIN_ONLY: Partial<Record<Route['name'], Permission>> = {
-  users: 'manage_users',
-  audit: 'view_audit',
-  backups: 'backup',
-  license: 'manage_settings',
-  privacy: 'manage_settings',
-};
+/** The tabs across the Settings pages. */
+function SettingsTabs({ page }: { page: Route['name'] }): ReactNode {
+  const { can, navigate } = useSession();
+  return (
+    <nav className="set-tabs" aria-label="Settings">
+      {settingsPages(can).map((p) => (
+        <button
+          key={p.route}
+          type="button"
+          className={`set-tab${p.route === page ? ' on' : ''}`}
+          aria-current={p.route === page ? 'page' : undefined}
+          onClick={() => navigate({ name: p.route }, { replace: true })}
+        >
+          {p.label}
+        </button>
+      ))}
+    </nav>
+  );
+}
 
 function Content(): ReactNode {
   const { route, can } = useSession();
-  const needs = ADMIN_ONLY[route.name];
+  // staff reach a settings page only by an old link or a typed route; say so plainly
+  const needs = SETTINGS_PAGES.find((p) => p.route === route.name)?.perm;
   if (needs && !can(needs)) {
     return (
       <div>
@@ -338,7 +341,7 @@ function Content(): ReactNode {
   }
 }
 
-/** Document counts for the sidebar badges; refreshed every half minute and whenever the screen changes. */
+/** Counts for the sidebar badges; refreshed every half minute (sooner while files are read) and with the screen. */
 function useNavCounts(): Counts {
   const { companyId, route } = useSession();
   const [counts, setCounts] = useState<Counts>({});
@@ -348,13 +351,14 @@ function useNavCounts(): Counts {
       .catch(() => undefined);
   }, [companyId]);
   useEffect(load, [load, route.name]);
-  useInterval(load, 30_000);
+  const reading = (counts.queued ?? 0) + (counts.processing ?? 0) > 0;
+  useInterval(load, reading || route.name === 'batches' ? 5_000 : 30_000);
   return counts;
 }
 
 export function Shell(): ReactNode {
-  const { user, can, route, navigate, signOut, companyId, readOnly, previous, back } = useSession();
-  const { pref, theme, setPref } = useTheme();
+  const { user, can, route, navigate, signOut, companyId, company, readOnly, previous, back } = useSession();
+  const { pref, setPref } = useTheme();
   const [collapsed, setCollapsed] = useState(() => window.localStorage.getItem(COLLAPSE_KEY) === '1');
   const [palette, setPalette] = useState(false);
   const counts = useNavCounts();
@@ -417,10 +421,23 @@ export function Shell(): ReactNode {
     });
   };
 
-  const visibleNav = useMemo(
-    () => NAV.map((s) => ({ ...s, items: s.items.filter((i) => !i.perm || can(i.perm)) })).filter((s) => s.items.length),
-    [can],
-  );
+  const settings = useMemo(() => settingsPages(can), [can]);
+  const foot: NavItem[] = settings.length
+    ? [{ route: settings[0]!.route, label: 'Settings', icon: 'settings' }, HELP]
+    : [HELP];
+
+  // files can be dropped on any screen: they are taken to Upload, for the company chosen at the top
+  const [dragging, setDragging] = useState(false);
+  const canDrop = can('upload') && !readOnly && !!companyId;
+  const takesDrop = (e: DragEvent): boolean =>
+    canDrop && Array.from(e.dataTransfer?.types ?? []).includes('Files') && !document.querySelector('.modal, .palette');
+  const onDrop = (e: DragEvent): void => {
+    if (!takesDrop(e)) return;
+    e.preventDefault();
+    setDragging(false);
+    const files = Array.from(e.dataTransfer.files);
+    if (navigate({ name: 'batches' })) offerFiles(files);
+  };
 
   const commands = useMemo<Command[]>(() => {
     const out: Command[] = [];
@@ -429,10 +446,10 @@ export function Shell(): ReactNode {
       out.push({
         id: 'act-review',
         group: 'Suggested',
-        label: 'Start reviewing',
+        label: 'Check invoices',
         hint: `${formatCount(toReview)} waiting`,
         icon: 'eye',
-        keywords: 'next check queue',
+        keywords: 'next review queue start',
         run: () => navigate({ name: 'queue', status: ['needs_review', 'blocked'] }),
       });
     if (can('upload') && !readOnly)
@@ -449,15 +466,14 @@ export function Shell(): ReactNode {
       out.push({
         id: 'act-export',
         group: 'Suggested',
-        label: 'Export approved documents to Tally',
+        label: 'Export approved invoices to Tally',
         hint: `${formatCount(counts.approved ?? 0)} approved`,
         icon: 'export',
         keywords: 'tallyprime excel download',
         run: () => navigate({ name: 'exports' }),
       });
-    for (const s of visibleNav)
-      for (const i of s.items)
-        out.push({ id: `go-${i.route}`, group: 'Go to', label: i.label, icon: i.icon, keywords: i.keywords, run: () => navigate({ name: i.route } as Route) });
+    for (const i of [...WORK, ...settings.map((p) => ({ ...p, icon: 'settings' as const })), HELP])
+      out.push({ id: `go-${i.route}`, group: 'Go to', label: i.label, icon: i.icon, keywords: i.keywords, run: () => navigate({ name: i.route } as Route) });
     for (const g of findGuides('', can))
       out.push({
         id: `guide-${g.id}`,
@@ -495,16 +511,51 @@ export function Shell(): ReactNode {
     });
     out.push({ id: 'signout', group: 'Account', label: 'Sign out', icon: 'logout', run: () => void signOut() });
     return out;
-  }, [can, counts, visibleNav, navigate, pref, setPref, collapsed, signOut, readOnly]);
+  }, [can, counts, settings, navigate, pref, setPref, collapsed, signOut, readOnly]);
 
   const openDocument = (doc: DocumentSummary, all: DocumentSummary[]): void =>
-    navigate({ name: 'review', docId: doc.id, queue: all.map((d) => d.id) });
+    void navigate({ name: 'review', docId: doc.id, queue: all.map((d) => d.id) });
 
   if (user.must_change_password) return <ForcedPasswordChange />;
   if (user.totp_setup_required) return <ForcedTotpSetup />;
-  const active = route.name === 'review' ? 'queue' : route.name;
+  const active = route.name === 'review' ? 'queue' : isSettings(route.name) ? settings[0]?.route : route.name;
+  const link = (i: NavItem): ReactNode => {
+    const n = i.count?.(counts) ?? 0;
+    return (
+      <li key={i.route}>
+        <button
+          type="button"
+          className={`nav-link${active === i.route ? ' active' : ''}`}
+          aria-current={active === i.route ? 'page' : undefined}
+          title={collapsed ? i.label : undefined}
+          onClick={() => navigate({ name: i.route } as Route)}
+        >
+          <Icon name={i.icon} size={18} />
+          <span className="nav-label">{i.label}</span>
+          {n > 0 ? (
+            <span className={`nav-count${i.countTone ? ` nav-count-${i.countTone}` : ''}`}>
+              {n > 999 ? '999+' : n}
+              <span className="sr-only"> waiting</span>
+            </span>
+          ) : null}
+        </button>
+      </li>
+    );
+  };
   return (
-    <div className={`shell${collapsed ? ' shell-collapsed' : ''}`}>
+    <div
+      className={`shell${collapsed ? ' shell-collapsed' : ''}`}
+      onDragOver={(e) => {
+        if (!takesDrop(e)) return;
+        e.preventDefault();
+        e.dataTransfer.dropEffect = 'copy';
+        if (!dragging) setDragging(true);
+      }}
+      onDragLeave={(e) => {
+        if (!e.currentTarget.contains(e.relatedTarget as Node | null)) setDragging(false);
+      }}
+      onDrop={onDrop}
+    >
       <nav className="sidebar" aria-label="Main">
         <div className="sb-brand">
           <BrandMark size={32} />
@@ -514,36 +565,8 @@ export function Shell(): ReactNode {
           </div>
         </div>
         <div className="sb-scroll">
-          {visibleNav.map((s) => (
-            <div key={s.section} className="nav-section">
-              <div className="nav-title">{s.section}</div>
-              <ul>
-                {s.items.map((i) => {
-                  const n = i.count?.(counts) ?? 0;
-                  return (
-                    <li key={i.route}>
-                      <button
-                        type="button"
-                        className={`nav-link${active === i.route ? ' active' : ''}`}
-                        aria-current={active === i.route ? 'page' : undefined}
-                        title={collapsed ? i.label : undefined}
-                        onClick={() => navigate({ name: i.route } as Route)}
-                      >
-                        <Icon name={i.icon} size={18} />
-                        <span className="nav-label">{i.label}</span>
-                        {n > 0 ? (
-                          <span className={`nav-count${i.countTone ? ` nav-count-${i.countTone}` : ''}`}>
-                            {n > 999 ? '999+' : n}
-                            <span className="sr-only"> waiting</span>
-                          </span>
-                        ) : null}
-                      </button>
-                    </li>
-                  );
-                })}
-              </ul>
-            </div>
-          ))}
+          <ul>{WORK.map(link)}</ul>
+          <ul className="nav-foot">{foot.map(link)}</ul>
         </div>
         <div className="sb-foot">
           <div className="sb-local" title="Invoices are read and stored on this firm's server. Only the licence check goes out.">
@@ -567,47 +590,39 @@ export function Shell(): ReactNode {
             type="button"
             className="icon-round topbar-back"
             onClick={back}
-            disabled={!previous}
+            style={previous ? undefined : { visibility: 'hidden' }}
             aria-label={previous ? `Back to ${routeLabel(previous)} (Alt + Left)` : 'Back'}
-            title={previous ? `Back to ${routeLabel(previous)} (Alt + ←)` : 'Nothing to go back to'}
+            title={previous ? `Back to ${routeLabel(previous)} (Alt + ←)` : undefined}
           >
             <Icon name="arrowLeft" size={18} />
           </button>
           <CompanySwitcher />
           <button type="button" className="topbar-search" onClick={() => setPalette(true)} aria-label="Search and commands (Ctrl+K)">
             <Icon name="search" size={16} />
-            <span>Search invoices or jump to…</span>
+            <span>Find an invoice or a page…</span>
             <kbd className="kbd">Ctrl K</kbd>
           </button>
           <div className="spacer" />
-          <button
-            type="button"
-            className="icon-round"
-            onClick={() => setPref(theme === 'dark' ? 'light' : 'dark')}
-            aria-label={theme === 'dark' ? 'Switch to the light theme' : 'Switch to the dark theme'}
-            title={theme === 'dark' ? 'Light theme' : 'Dark theme'}
-          >
-            <Icon name={theme === 'dark' ? 'sun' : 'moon'} size={18} />
-          </button>
-          <button
-            type="button"
-            className="icon-round"
-            onClick={() => navigate({ name: 'help' })}
-            aria-label="Help and glossary"
-            title="Help & glossary"
-          >
-            <Icon name="help" size={18} />
-          </button>
           <UserMenu />
         </header>
         <AppUpdatedBanner />
         <LicenseBanner />
         <main className="content" id="content">
           <div className="screen" key={route.name === 'review' ? `review-${route.docId}` : route.name}>
+            {isSettings(route.name) && settings.length ? <SettingsTabs page={route.name} /> : null}
             <Content />
           </div>
         </main>
       </div>
+      {dragging ? (
+        <div className="drop-over" aria-hidden>
+          <div className="drop-card">
+            <Icon name="upload" size={34} />
+            <strong>Drop to upload</strong>
+            <span>for {company?.name}</span>
+          </div>
+        </div>
+      ) : null}
       {palette ? (
         <CommandPalette commands={commands} companyId={companyId} onOpenDocument={openDocument} onClose={() => setPalette(false)} />
       ) : null}

@@ -49,6 +49,23 @@ def _tax_on_charges(gap: Decimal, charges: Decimal, rates: set[Decimal], head: s
     return any(_close(gap, (charges * r / 100 / share).quantize(Decimal("0.01")), tol) for r in rates if r > 0)
 
 
+def _rates_explain_tax(
+    lines: list[tuple[Decimal, Decimal]], taxable: Decimal | None, charges: Decimal, tax: Decimal, tol: Decimal
+) -> tuple[bool, Decimal]:
+    """Whether the lines' own GST rates give the tax the invoice charges, and what they give.
+
+    Freight or packing may be taxed too (at a line's rate), and a discount on the whole bill takes the same share off
+    every line.
+    """
+    expected = sum((tv * rate / 100 for tv, rate in lines), ZERO)
+    total = sum((tv for tv, _ in lines), ZERO)
+    bases = [expected]
+    if taxable is not None and total > 0 and taxable != total:
+        bases.append(expected * taxable / total)
+    on_charges = {ZERO, *(charges * rate / 100 for _, rate in lines)}
+    return any(_close(b + c, tax, tol) for b in bases for c in on_charges), expected.quantize(Decimal("0.01"))
+
+
 def _words_agree(words: Decimal, total: Decimal) -> bool:
     """The amount in words states the total exactly, or states it rounded to whole rupees (either way round).
 
@@ -374,6 +391,28 @@ def validate_invoice(inv: ExtractedInvoice, cfg: ValidationConfig | None = None,
 
     # tax heads consistency
     cg, sg, ug, ig = _v(t.cgst), _v(t.sgst), _v(t.utgst), _v(t.igst)
+    # Lines with a rate but no tax of their own: only the invoice's total tax can show a wrong rate (one typed in for
+    # every line, say). Each rate has its own ledger, so a wrong one books the right total in the wrong place.
+    rated = [(it.taxable_value.effective, it.gst_rate.effective) for it in items]
+    lines_rated = [(tv, rate) for tv, rate in rated if tv is not None and rate is not None]
+    tax_charged = sum((x or ZERO for x in (cg, sg, ug, ig)), ZERO)
+    if tax_charged > 0 and lines_rated and len(lines_rated) == len(items) and not (line_cgst or line_sgst or line_igst):
+        charges = sum(((_v(x) or ZERO) for x in (t.freight, t.packing, t.other_charges)), ZERO)
+        # paise lost on each line, or a tax rounded to the rupee
+        tol = max(cfg.grand_total_tolerance, Decimal("0.01") * len(items))
+        agree, expected_tax = _rates_explain_tax(lines_rated, _v(t.taxable_amount), charges, tax_charged, tol)
+        if not agree:
+            issues.append(
+                Issue(
+                    code="line_rates_tax_mismatch",
+                    severity="warning",
+                    message=f"The GST % on the lines gives a tax of {expected_tax:.2f}, but the invoice charges "
+                    f"{tax_charged:.2f}. Check the GST % of each line.",
+                    fields=[f"items.{n}.gst_rate" for n, it in enumerate(inv.items) if not it.removed],
+                    expected=f"{expected_tax:.2f}",
+                    actual=f"{tax_charged:.2f}",
+                )
+            )
     if (cg or sg or ug) and ig:
         issues.append(
             Issue(

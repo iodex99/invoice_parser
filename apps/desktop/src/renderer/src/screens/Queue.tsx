@@ -8,19 +8,21 @@ import type {
 } from '@invoice-parser/shared-types';
 import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { del, errorMessage, get, post } from '../api';
+import { DateField } from '../components/DateField';
+import { ListTools, PickFilter, PickSort } from '../components/ListTools';
+import { MenuButton } from '../components/Menu';
 import {
   Button,
-  DOC_STATUS_LABEL,
   DocStatusBadge,
   Empty,
   ErrorBox,
-  IconButton,
   Loading,
+  Modal,
   PageHeader,
   PromptDialog,
+  rowOpens,
   SortHeading,
 } from '../components/ui';
-import { DateField } from '../components/DateField';
 import { useInterval, useLoad } from '../hooks';
 import { formatCount, formatDate, formatINR } from '../lib/format';
 import { routeLabel } from '../lib/history';
@@ -29,31 +31,22 @@ import {
   VOUCHER_TYPES,
   ariaQueueSort,
   invoiceRange,
+  otherParty,
   parseQueueSort,
   queueFiltersOn,
   queueSortValue,
   toggleQueueSort,
   type InvoicePeriod,
 } from '../lib/queueFilter';
+import { countIn, STAGES, stage, type StageKey } from '../lib/stages';
 import { useSession, type Route } from '../state/session';
 
-const FILTERS: { label: string; statuses: DocumentStatus[] }[] = [
-  { label: 'To review', statuses: ['needs_review', 'blocked'] },
-  { label: 'Auto-ready', statuses: ['auto_ready'] },
-  { label: 'Needs review', statuses: ['needs_review'] },
-  { label: 'Blocked', statuses: ['blocked'] },
-  { label: 'Approved', statuses: ['approved'] },
-  { label: 'Exported', statuses: ['exported'] },
-  { label: 'Processing', statuses: ['queued', 'processing'] },
-  { label: 'Problems', statuses: ['failed', 'password_required', 'unsupported'] },
-  { label: 'Set aside', statuses: ['rejected', 'duplicate', 'excluded'] },
-  { label: 'All', statuses: [] },
-];
+type TabKey = StageKey | 'all';
+/** These four and All keep their place; the rest appear only with something in them. */
+const FIXED: StageKey[] = ['check', 'ready', 'approved', 'exported'];
+const CHECK = stage('check').statuses;
 
 const PAGE = 100;
-
-/** Statuses whose invoice can still be corrected (Edit); the rest open to look at. */
-const EDITABLE = new Set<DocumentStatus>(['needs_review', 'auto_ready', 'blocked']);
 
 const SORTS: { value: string; label: string; sort: DocumentSort; order: 'asc' | 'desc' }[] = [
   { value: 'created-asc', label: 'Oldest upload first', sort: 'created', order: 'asc' },
@@ -66,18 +59,12 @@ const SORTS: { value: string; label: string; sort: DocumentSort; order: 'asc' | 
   { value: 'status-asc', label: 'Status', sort: 'status', order: 'asc' },
 ];
 
-const EMPTY_HINT: Record<string, string> = {
-  'To review': 'Nothing is waiting for review.',
-  'Auto-ready': 'No auto-ready documents. A document is auto-ready when every key field was read with high confidence and nothing needs checking.',
-  Approved: 'No approved documents waiting for export.',
-  Problems: 'No files failed, need a password or were unsupported.',
+const EMPTY_HINT: Partial<Record<TabKey, string>> = {
+  check: 'Nothing to check.',
+  ready: 'Nothing is waiting for approval. Invoices come here when they were read clearly and nothing was flagged.',
+  approved: 'No approved invoices are waiting for export.',
+  exported: 'Nothing has been exported yet.',
 };
-
-function countFor(counts: Partial<Record<DocumentStatus, number>> | undefined, statuses: DocumentStatus[]): number | null {
-  if (!counts) return null;
-  const keys = statuses.length ? statuses : (Object.keys(counts) as DocumentStatus[]);
-  return keys.reduce((n, k) => n + (counts[k] ?? 0), 0);
-}
 
 /** Debounced copy of a value. */
 function useDebounced<T>(value: T, ms: number): T {
@@ -93,7 +80,7 @@ export function QueueScreen({ route }: { route: Extract<Route, { name: 'queue' }
   const { companyId, company, can, readOnly, navigate, notify, user, previous, back } = useSession();
   // the filter, search and sort live in the route, so Back from an invoice returns to the same list
   const statuses = useMemo(
-    () => (route.status as DocumentStatus[] | undefined) ?? (route.batchId ? [] : (['needs_review', 'blocked'] as DocumentStatus[])),
+    () => (route.status as DocumentStatus[] | undefined) ?? (route.batchId ? [] : CHECK),
     [route.status, route.batchId],
   );
   const batchId = route.batchId;
@@ -105,12 +92,14 @@ export function QueueScreen({ route }: { route: Extract<Route, { name: 'queue' }
   const types = route.type ?? [];
   const dupOnly = !!route.dup;
   const update = (change: Partial<Extract<Route, { name: 'queue' }>>): void =>
-    navigate({ ...route, ...change }, { replace: true });
+    void navigate({ ...route, ...change }, { replace: true });
   const [offset, setOffset] = useState(0);
   const [selected, setSelected] = useState<Set<string>>(new Set());
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [deleting, setDeleting] = useState<DocumentSummary | null>(null);
+  /** The invoices about to be approved together, while the person confirms. */
+  const [approving, setApproving] = useState<string[] | null>(null);
   const [search, setSearch] = useState(route.q ?? '');
   const term = useDebounced(search.trim(), 300);
   const searchRef = useRef<HTMLInputElement>(null);
@@ -185,10 +174,23 @@ export function QueueScreen({ route }: { route: Extract<Route, { name: 'queue' }
   );
   const items = useMemo(() => list.data?.items ?? [], [list.data]);
   const processing = items.some((d) => d.status === 'queued' || d.status === 'processing');
-  useInterval(() => void list.reload(), processing ? 2000 : null);
+  // kept up to date by itself: there is no refresh button
+  const { reload } = list;
+  // (not while the dates typed are incomplete: the list would come back without them)
+  const datesOk = !!range;
+  useInterval(() => void reload(), !datesOk ? null : processing ? 2000 : 30000);
+  useEffect(() => {
+    if (!datesOk) return;
+    const again = (): void => void reload();
+    window.addEventListener('focus', again);
+    return () => window.removeEventListener('focus', again);
+  }, [reload, datesOk]);
 
   const autoReady = items.filter((d) => d.status === 'auto_ready');
   const canBulk = can('approve') && !readOnly;
+  const ticked = autoReady.filter((d) => selected.has(d.id)).map((d) => d.id);
+  const counts = list.data?.counts ?? {};
+  const tab: TabKey = statuses.length ? (STAGES.find((s) => statuses.every((x) => s.statuses.includes(x)))?.key ?? 'all') : 'all';
 
   const toggle = (id: string): void =>
     setSelected((s) => {
@@ -199,13 +201,13 @@ export function QueueScreen({ route }: { route: Extract<Route, { name: 'queue' }
     });
 
   const bulkApprove = async (): Promise<void> => {
-    if (!selected.size) return;
+    if (!approving?.length) return;
     setBusy(true);
     setError(null);
     try {
-      const r = await post<BulkApproveResult>('/api/documents/bulk-approve', { document_ids: [...selected] });
+      const r = await post<BulkApproveResult>('/api/documents/bulk-approve', { document_ids: approving });
       notify(
-        `Approved ${r.approved.length}.${r.skipped.length ? ` Skipped ${r.skipped.length} (changed, locked or not auto-ready — review them one by one).` : ''}`,
+        `Approved ${r.approved.length}.${r.skipped.length ? ` Skipped ${r.skipped.length} (changed since, or open on another computer): check them one by one.` : ''}`,
         r.skipped.length ? 'info' : 'success',
       );
       setSelected(new Set());
@@ -214,10 +216,11 @@ export function QueueScreen({ route }: { route: Extract<Route, { name: 'queue' }
       setError(errorMessage(e));
     } finally {
       setBusy(false);
+      setApproving(null);
     }
   };
 
-  const open = (id: string): void => navigate({ name: 'review', docId: id, queue: items.map((d) => d.id) });
+  const open = (id: string): void => void navigate({ name: 'review', docId: id, queue: items.map((d) => d.id) });
   const total = list.data?.total ?? 0;
   const canDelete = can('manage_settings');
 
@@ -235,168 +238,141 @@ export function QueueScreen({ route }: { route: Extract<Route, { name: 'queue' }
     }
   };
 
+  const tabs = [
+    ...FIXED.map(stage),
+    ...STAGES.filter((x) => !FIXED.includes(x.key)),
+  ].map((x) => ({ value: x.key as TabKey, label: x.label, n: countIn(counts, x.statuses), keep: FIXED.includes(x.key) }));
+  tabs.splice(FIXED.length, 0, {
+    value: 'all',
+    label: 'All',
+    n: Object.values(counts).reduce((n, x) => n + (x ?? 0), 0),
+    keep: true,
+  });
+  const readyElsewhere = countIn(counts, stage('ready').statuses);
+
   return (
     <div>
       <PageHeader
-        title="Document queue"
-        sub={batchId ? `Batch: ${batchName ?? '…'}` : company?.name}
+        title="Invoices"
+        sub={batchId ? `In \u201c${batchName ?? '…'}\u201d` : company?.name}
         back={
           batchId
             ? previous?.name === 'batches' || previous?.name === 'dashboard'
               ? { label: routeLabel(previous), onClick: back }
-              : { label: 'Batches & upload', onClick: () => navigate({ name: 'batches' }) }
+              : { label: 'Upload', onClick: () => navigate({ name: 'batches' }) }
             : undefined
         }
         actions={
-          <>
-            {batchId ? (
-              <Button small onClick={() => update({ batchId: undefined, status: undefined })}>
-                Show all batches
-              </Button>
-            ) : null}
-            <Button small onClick={() => void list.reload()}>
-              Refresh
+          canBulk && autoReady.length ? (
+            <Button
+              variant="primary"
+              busy={busy}
+              title="Only invoices read clearly, with nothing flagged, can be approved together"
+              onClick={() => setApproving(ticked.length ? ticked : autoReady.map((d) => d.id))}
+            >
+              {ticked.length ? `Approve ${ticked.length} selected` : `Approve all ${autoReady.length} ready`}
             </Button>
-          </>
+          ) : null
         }
       />
-      <div className="queue-tools">
-        <div className="search">
-          <label htmlFor="queue-search" className="sr-only">
-            Search documents
-          </label>
-          <input
-            id="queue-search"
-            ref={searchRef}
-            className="input"
-            type="search"
-            placeholder="Search file, invoice no., GSTIN, party or amount   ( / )"
-            value={search}
-            maxLength={100}
-            onChange={(e) => setSearch(e.target.value)}
-            onKeyDown={(e) => {
-              if (e.key === 'Escape') setSearch('');
-            }}
-          />
-        </div>
-        <label className="sort">
-          <span className="muted small">Batch</span>
-          <select
-            className="input"
-            value={batchId ?? ''}
-            onChange={(e) => update({ batchId: e.target.value || undefined })}
-            aria-label="Show the invoices of one batch"
-          >
-            <option value="">All batches</option>
-            {batchId && !batchName ? <option value={batchId}>This batch</option> : null}
-            {batchList.map((b) => (
-              <option key={b.id} value={b.id}>
-                {b.name} ({formatCount(b.documents)})
-              </option>
-            ))}
-          </select>
-        </label>
-        <label className="sort">
-          <span className="muted small">Invoice date</span>
-          <select
-            className="input"
-            value={period}
-            onChange={(e) => update({ period: e.target.value === 'any' ? undefined : e.target.value })}
-            title="Financial years and quarters run April to March"
-          >
-            {INVOICE_PERIODS.map((p) => (
-              <option key={p.value} value={p.value}>
-                {p.label}
-              </option>
-            ))}
-          </select>
-        </label>
-        <label className="sort">
-          <span className="muted small">Type</span>
-          <select
-            className="input"
-            value={types[0] ?? ''}
-            onChange={(e) => update({ type: e.target.value ? [e.target.value] : undefined })}
-          >
-            <option value="">All types</option>
-            {VOUCHER_TYPES.map((t) => (
-              <option key={t.value} value={t.value}>
-                {t.label}
-              </option>
-            ))}
-          </select>
-        </label>
-        <label className="check queue-dup">
-          <input type="checkbox" checked={dupOnly} onChange={(e) => update({ dup: e.target.checked || undefined })} /> Possible
-          duplicates only
-        </label>
-        <label className="sort">
-          <span className="muted small">Sort</span>
-          <select className="input" value={sortKey} onChange={(e) => update({ sort: e.target.value })}>
-            {SORTS.some((o) => o.value === sortKey) ? null : <option value={sortKey}>Column order</option>}
-            {SORTS.map((o) => (
-              <option key={o.value} value={o.value}>
-                {o.label}
-              </option>
-            ))}
-          </select>
-        </label>
-      </div>
-      {period === 'dates' ? (
-        <div className="row gap end wrap queue-dates">
-          <DateField label="Invoice date from" value={route.from ?? ''} onChange={(v) => update({ from: v || undefined })} />
-          <DateField label="to" value={route.to ?? ''} onChange={(v) => update({ to: v || undefined })} />
-        </div>
-      ) : null}
+      <ListTools<TabKey>
+        always
+        search={{
+          label: 'Search invoices',
+          placeholder: 'Party, number, amount, file…',
+          value: search,
+          onChange: setSearch,
+          inputRef: searchRef,
+        }}
+        tabs={{
+          label: 'Show',
+          value: tab,
+          options: tabs,
+          onChange: (t) => update({ status: t === 'all' ? [] : stage(t).statuses }),
+        }}
+        filters={
+          <>
+            {tab === 'check' ? (
+              <PickFilter
+                label="To check"
+                value={statuses.length === 1 ? statuses[0]! : ''}
+                options={[
+                  { value: '', label: 'All' },
+                  { value: 'needs_review', label: 'Only to look at' },
+                  { value: 'blocked', label: 'Only what must be fixed' },
+                ]}
+                onChange={(v) => update({ status: v ? [v] : CHECK })}
+              />
+            ) : null}
+            <PickFilter
+              label="Upload"
+              value={batchId ?? ''}
+              options={[
+                { value: '', label: 'All uploads' },
+                ...(batchId && !batchName ? [{ value: batchId, label: 'This upload' }] : []),
+                ...batchList.map((b) => ({ value: b.id, label: `${b.name} (${formatCount(b.documents)})` })),
+              ]}
+              onChange={(v) => update({ batchId: v || undefined, status: statuses })}
+            />
+            <PickFilter
+              label="Invoice date"
+              value={period}
+              options={INVOICE_PERIODS}
+              title="Financial years and quarters run April to March"
+              onChange={(v) => update({ period: v === 'any' ? undefined : v })}
+            />
+            {period === 'dates' ? (
+              <div className="lt-dates">
+                <DateField label="From" value={route.from ?? ''} onChange={(v) => update({ from: v || undefined })} />
+                <DateField label="To" value={route.to ?? ''} onChange={(v) => update({ to: v || undefined })} />
+              </div>
+            ) : null}
+            <PickFilter
+              label="Type"
+              value={types[0] ?? ''}
+              options={[{ value: '', label: 'All types' }, ...VOUCHER_TYPES]}
+              onChange={(v) => update({ type: v ? [v] : undefined })}
+            />
+            <label className="check">
+              <input type="checkbox" checked={dupOnly} onChange={(e) => update({ dup: e.target.checked || undefined })} />{' '}
+              Possible duplicates only
+            </label>
+            <PickSort value={sortKey} options={SORTS} onChange={(v) => update({ sort: v })} />
+          </>
+        }
+        on={filtersOn.filter((f) => f !== 'search').length + (tab === 'check' && statuses.length === 1 ? 1 : 0)}
+        total={total}
+        filtered={filtered}
+        filteredBy={filtersOn.join(', ')}
+        onClear={clearFilters}
+      />
       {'error' in dates ? <ErrorBox message={dates.error} /> : null}
-      <div className="chips" role="group" aria-label="Filter by status">
-        {FILTERS.map((f) => {
-          const on = f.statuses.join(',') === statuses.join(',');
-          const n = countFor(list.data?.counts, f.statuses);
-          return (
-            <button
-              key={f.label}
-              type="button"
-              className={`chip${on ? ' chip-on' : ''}`}
-              aria-pressed={on}
-              onClick={() => update({ status: f.statuses })}
-            >
-              {f.label}
-              {n !== null ? <span className="chip-n">{formatCount(n)}</span> : null}
-            </button>
-          );
-        })}
-        {filtered ? (
-          <span className="user-shown muted small" role="status">
-            Filtered by {filtersOn.join(', ')} ·{' '}
-            <button type="button" className="link" onClick={clearFilters}>
-              Clear filters
-            </button>
-          </span>
-        ) : null}
-      </div>
-      {canBulk && autoReady.length > 0 ? (
-        <div className="toolbar">
-          <label className="check">
-            <input
-              type="checkbox"
-              checked={autoReady.every((d) => selected.has(d.id))}
-              onChange={(e) => setSelected(e.target.checked ? new Set(autoReady.map((d) => d.id)) : new Set())}
-            />{' '}
-            Select all auto-ready on this page ({autoReady.length})
-          </label>
-          <Button variant="primary" small busy={busy} disabled={!selected.size} onClick={() => void bulkApprove()}>
-            Approve selected ({selected.size})
-          </Button>
-          <span className="muted small">Only auto-ready documents (every key field strong, no warnings) can be approved in bulk.</span>
-        </div>
-      ) : null}
       <ErrorBox message={error ?? list.error} onRetry={list.error ? () => void list.reload() : undefined} />
+      {approving ? (
+        <Modal
+          title={approving.length === 1 ? 'Approve this invoice?' : `Approve these ${approving.length} invoices?`}
+          onClose={() => setApproving(null)}
+          footer={
+            <>
+              <Button onClick={() => setApproving(null)}>Cancel</Button>
+              <Button variant="primary" busy={busy} onClick={() => void bulkApprove()}>
+                Approve {approving.length}
+              </Button>
+            </>
+          }
+        >
+          <p>
+            They were read clearly and nothing was flagged, but nobody has looked at them yet. Once approved, they can be
+            exported to Tally.
+          </p>
+          {total > PAGE && !ticked.length ? <p className="small muted">These are the ones on this page.</p> : null}
+        </Modal>
+      ) : null}
       {deleting ? (
         <PromptDialog title={`Delete ${deleting.original_name}`} label="Reason (kept in the audit log)"
           confirmLabel="Delete permanently" danger requireText onClose={() => setDeleting(null)} onSubmit={remove}>
           <p className="small">
-            This removes the document, everything read from it and its page images from this server. Backups made
+            This removes the invoice, everything read from it and its page images from this server. Backups made
             earlier still contain it until they are pruned, and files already imported into Tally are not affected.
             This cannot be undone.
           </p>
@@ -405,27 +381,27 @@ export function QueueScreen({ route }: { route: Extract<Route, { name: 'queue' }
       {list.loading && !list.data ? <Loading /> : null}
       {list.data && items.length === 0 ? (
         <Empty>
-          {filtered && !term ? (
+          {filtered ? (
             <>
-              No documents match these filters.{' '}
-              <button type="button" className="link" onClick={clearFilters}>
-                Clear filters
-              </button>
-            </>
-          ) : term ? (
-            <>
-              Nothing matches “{term}” here.{' '}
-              {statuses.length ? (
+              {term ? `Nothing matches \u201c${term}\u201d here.` : 'No invoice matches these filters.'}{' '}
+              {statuses.length && term ? (
                 <button type="button" className="link" onClick={() => update({ status: [] })}>
-                  Search all statuses
+                  Look in all invoices
                 </button>
-              ) : null}
+              ) : (
+                <button type="button" className="link" onClick={clearFilters}>
+                  Clear filters
+                </button>
+              )}
             </>
           ) : (
             <>
-              {EMPTY_HINT[FILTERS.find((f) => f.statuses.join(',') === statuses.join(','))?.label ?? ''] ??
-                'No documents match this filter.'}{' '}
-              {can('upload') && !readOnly ? (
+              {EMPTY_HINT[tab] ?? 'No invoices here.'}{' '}
+              {tab === 'check' && readyElsewhere && can('approve') ? (
+                <button type="button" className="link" onClick={() => update({ status: stage('ready').statuses })}>
+                  See the {formatCount(readyElsewhere)} ready to approve
+                </button>
+              ) : can('upload') && !readOnly && (tab === 'check' || tab === 'all') ? (
                 <button type="button" className="link" onClick={() => navigate({ name: 'batches' })}>
                   Upload invoices
                 </button>
@@ -436,82 +412,93 @@ export function QueueScreen({ route }: { route: Extract<Route, { name: 'queue' }
       ) : null}
       {items.length > 0 ? (
         <div className="table-wrap">
-          <table className="table table-click">
+          <table className="table queue-table">
             <thead>
               <tr>
-                <th aria-label="Select" />
-                {heading('File', 'name')}
+                {canBulk && autoReady.length ? (
+                  <th className="col-tick">
+                    <input
+                      type="checkbox"
+                      aria-label="Select all that are ready to approve"
+                      title="Select all that are ready to approve"
+                      checked={autoReady.every((d) => selected.has(d.id))}
+                      onChange={(e) => setSelected(e.target.checked ? new Set(autoReady.map((d) => d.id)) : new Set())}
+                    />
+                  </th>
+                ) : null}
+                <th>Party</th>
                 <th>Invoice no.</th>
                 {heading('Date', 'invoice_date')}
-                <th>Supplier</th>
-                <th>Buyer</th>
                 {heading('Total', 'total', 'right')}
                 <th>Type</th>
                 {heading('Status', 'status')}
-                <th>Reason</th>
-                <th className="sticky-end">
-                  <span className="sr-only">Actions</span>
+                <th className="col-more">
+                  <span className="sr-only">More</span>
                 </th>
               </tr>
             </thead>
             <tbody>
-              {items.map((d) => (
-                <tr key={d.id} onDoubleClick={() => open(d.id)}>
-                  <td>
-                    {d.status === 'auto_ready' && canBulk ? (
-                      <input
-                        type="checkbox"
-                        aria-label={`Select ${d.original_name}`}
-                        checked={selected.has(d.id)}
-                        onChange={() => toggle(d.id)}
-                      />
+              {items.map((d) => {
+                const party = otherParty(d, company?.name);
+                const file = `${d.original_name}${d.part_index ? ` (part ${d.part_index + 1})` : ''}`;
+                return (
+                  <tr key={d.id} {...rowOpens(() => open(d.id))}>
+                    {canBulk && autoReady.length ? (
+                      <td className="col-tick">
+                        {d.status === 'auto_ready' ? (
+                          <input
+                            type="checkbox"
+                            aria-label={`Select ${file}`}
+                            checked={selected.has(d.id)}
+                            onChange={() => toggle(d.id)}
+                          />
+                        ) : null}
+                      </td>
                     ) : null}
-                  </td>
-                  <td>
-                    <button type="button" className="link" onClick={() => open(d.id)}>
-                      {d.original_name}
-                    </button>
-                    {d.part_index ? <span className="muted small"> (part {d.part_index + 1})</span> : null}
-                    {d.locked_by && d.locked_by !== user.id ? (
-                      <span className="badge" title="Open for review on another computer. Next passes over it.">
-                        {d.locked_by_name ? `${d.locked_by_name} is reviewing` : 'In review'}
-                      </span>
-                    ) : null}
-                  </td>
-                  <td className="mono nowrap">{d.invoice_number ?? '—'}</td>
-                  <td className="nowrap num">{formatDate(d.invoice_date)}</td>
-                  <td className="ellipsis">{d.supplier ?? '—'}</td>
-                  <td className="ellipsis">{d.buyer ?? '—'}</td>
-                  <td className="right num nowrap">{formatINR(d.grand_total)}</td>
-                  <td className="cap">{d.category?.replace('_', ' ') ?? '—'}</td>
-                  <td>
-                    <DocStatusBadge status={d.status} />
-                    {d.duplicates ? (
-                      <span
-                        className="badge badge-warn"
-                        title={`Looks like ${d.duplicates === 1 ? 'another document' : `${d.duplicates} other documents`} (the same file, the same supplier and invoice number, or a page that looks the same). Open it to compare.`}
-                      >
-                        Possible duplicate
-                      </span>
-                    ) : null}
-                  </td>
-                  <td className="small ellipsis" title={d.status_reason ?? ''}>
-                    {d.status_reason ?? ''}
-                  </td>
-                  <td className="right nowrap sticky-end">
-                    <span className="row-icons">
-                      {can('review') && !readOnly && EDITABLE.has(d.status) ? (
-                        <IconButton icon="edit" label={`Edit ${d.original_name}`} onClick={() => open(d.id)} />
-                      ) : (
-                        <IconButton icon="eye" label={`Open ${d.original_name}`} onClick={() => open(d.id)} />
-                      )}
-                      {canDelete && d.status !== 'processing' ? (
-                        <IconButton icon="trash" danger label={`Delete ${d.original_name}`} onClick={() => setDeleting(d)} />
+                    <td className="q-party" title={`Supplier: ${d.supplier ?? 'not read'}\nBuyer: ${d.buyer ?? 'not read'}`}>
+                      <button type="button" className="link row-name" onClick={() => open(d.id)}>
+                        {party ?? file}
+                      </button>
+                      {party ? <span className="sub-line">{file}</span> : null}
+                      {d.locked_by && d.locked_by !== user.id ? (
+                        <span className="badge" title="Open on another computer. Next passes over it.">
+                          {d.locked_by_name ? `${d.locked_by_name} has it open` : 'Open elsewhere'}
+                        </span>
                       ) : null}
-                    </span>
-                  </td>
-                </tr>
-              ))}
+                    </td>
+                    <td className="mono nowrap">{d.invoice_number ?? '—'}</td>
+                    <td className="nowrap num">{formatDate(d.invoice_date)}</td>
+                    <td className="right num nowrap">{formatINR(d.grand_total)}</td>
+                    <td className="cap nowrap">{d.category?.replace('_', ' ') ?? '—'}</td>
+                    <td className="q-status">
+                      <DocStatusBadge status={d.status} />
+                      {d.duplicates ? (
+                        <span
+                          className="badge badge-warn"
+                          title={`Looks like ${d.duplicates === 1 ? 'another invoice' : `${d.duplicates} other invoices`} (the same file, the same supplier and invoice number, or a page that looks the same). Open it to compare.`}
+                        >
+                          Possible duplicate
+                        </span>
+                      ) : null}
+                      {d.status_reason ? (
+                        <span className="sub-line" title={d.status_reason}>
+                          {d.status_reason}
+                        </span>
+                      ) : null}
+                    </td>
+                    <td className="col-more">
+                      <MenuButton
+                        label={`More for ${file}`}
+                        items={[
+                          canDelete && d.status !== 'processing'
+                            ? { label: 'Delete…', icon: 'trash', danger: true, onSelect: () => setDeleting(d) }
+                            : null,
+                        ]}
+                      />
+                    </td>
+                  </tr>
+                );
+              })}
             </tbody>
           </table>
         </div>
@@ -527,10 +514,6 @@ export function QueueScreen({ route }: { route: Extract<Route, { name: 'queue' }
           <Button small disabled={offset + PAGE >= total} onClick={() => setOffset(offset + PAGE)}>
             Next
           </Button>
-        </div>
-      ) : list.data ? (
-        <div className="small muted">
-          {formatCount(total)} document(s){statuses.length ? ` · ${statuses.map((s) => DOC_STATUS_LABEL[s]).join(', ')}` : ''}
         </div>
       ) : null}
     </div>

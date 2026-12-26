@@ -5,7 +5,9 @@ import { DateField } from '../components/DateField';
 import { ExportChoicesDialog } from '../components/ExportChoicesDialog';
 import { Icon } from '../components/Icon';
 import { downloadedExports, ImportGuide, markDownloaded } from '../components/ImportGuide';
-import { Button, Empty, ErrorBox, IconButton, Loading, PageHeader, PromptDialog, SortHeading } from '../components/ui';
+import { ListTools, PickFilter, PickSort } from '../components/ListTools';
+import { MenuButton } from '../components/Menu';
+import { Button, Empty, ErrorBox, Loading, Notice, PageHeader, PromptDialog, rowOpens, SortHeading } from '../components/ui';
 import { useLoad } from '../hooks';
 import { formatCount, formatDateTime, parseUserDate } from '../lib/format';
 import {
@@ -19,7 +21,6 @@ import {
   filterExports,
   isExportFiltered,
   toggleExportSort,
-  type CreatedFilter,
   type ExportFilter,
   type ExportSortColumn,
 } from '../lib/exportList';
@@ -36,103 +37,15 @@ import {
 } from '../lib/exportDetail';
 import { chosenSummary } from '../lib/exportChoices';
 import { masterLabel, orderedKinds, readiness, readinessHeadline, type CheckState } from '../lib/exportReadiness';
-import { expectedVouchers, exportStage, type ExportStage } from '../lib/importGuide';
+import { expectedVouchers } from '../lib/importGuide';
+import { countOn, SHORT_LIST } from '../lib/listTools';
+import { stage } from '../lib/stages';
 import { ariaSort } from '../lib/userList';
 import { useSession } from '../state/session';
 
 const MARK: Record<CheckState, string> = { ok: '\u2713', act: '!', info: 'i' };
 /** The service lists a company's most recent exports, at most this many. */
 const LIST_LIMIT = 200;
-
-/** Search, when it was made and sort, with chips that count within the other filters. */
-function ExportFilters({
-  filter,
-  onChange,
-  exports,
-  downloaded,
-  shown,
-}: {
-  filter: ExportFilter;
-  onChange: (f: ExportFilter) => void;
-  exports: ExportRecord[];
-  downloaded: ReadonlySet<string>;
-  shown: number;
-}): ReactNode {
-  const counts = exportCounts(exports, filter, downloaded);
-  const set = (part: Partial<ExportFilter>): void => onChange({ ...filter, ...part });
-  const current = exportSortValue(filter.sort);
-  return (
-    <>
-      <div className="queue-tools user-tools">
-        <div className="search">
-          <label htmlFor="export-search" className="sr-only">
-            Search exports
-          </label>
-          <input
-            id="export-search"
-            className="input"
-            type="search"
-            placeholder="Search a file left out, or a ledger or party in the export"
-            value={filter.q}
-            maxLength={100}
-            onChange={(e) => set({ q: e.target.value })}
-            onKeyDown={(e) => {
-              if (e.key === 'Escape') set({ q: '' });
-            }}
-          />
-        </div>
-        <label className="sort">
-          <span className="muted small">Created</span>
-          <select className="input" value={filter.created} onChange={(e) => set({ created: e.target.value as CreatedFilter })}>
-            {CREATED_FILTERS.map((o) => (
-              <option key={o.value} value={o.value}>
-                {o.label}
-              </option>
-            ))}
-          </select>
-        </label>
-        <label className="sort">
-          <span className="muted small">Sort</span>
-          <select className="input" value={current} onChange={(e) => set({ sort: exportSortFrom(e.target.value) })}>
-            {EXPORT_SORTS.find((o) => o.value === current) ? null : <option value={current}>Column order</option>}
-            {EXPORT_SORTS.map((o) => (
-              <option key={o.value} value={o.value}>
-                {o.label}
-              </option>
-            ))}
-          </select>
-        </label>
-      </div>
-      <div className="chips user-chips" role="group" aria-label="Filter exports">
-        {EXPORT_CHIPS.map((c) => {
-          const on = filter.chip === c.value;
-          return (
-            <button
-              key={c.value}
-              type="button"
-              className={`chip${on ? ' chip-on' : ''}`}
-              aria-pressed={on}
-              title={c.title}
-              onClick={() => set({ chip: c.value })}
-            >
-              {c.label}
-              <span className="chip-n">{counts[c.value]}</span>
-            </button>
-          );
-        })}
-        {isExportFiltered(filter) ? (
-          <span className="user-shown muted small" role="status">
-            Showing {shown} of {exports.length}
-            {' · '}
-            <button type="button" className="link" onClick={() => onChange({ ...DEFAULT_EXPORT_FILTER, sort: filter.sort })}>
-              Clear filters
-            </button>
-          </span>
-        ) : null}
-      </div>
-    </>
-  );
-}
 
 function MasterLists({ s }: { s: ExportRecord['summary'] }): ReactNode {
   const masters = s.masters ?? {};
@@ -150,7 +63,7 @@ function MasterLists({ s }: { s: ExportRecord['summary'] }): ReactNode {
   if (!total) return null;
   return (
     <>
-      {total > 1 ? (
+      {total > SHORT_LIST || filtered ? (
         <div className="row gap wrap review-filters">
           <input
             className="input field-find"
@@ -274,7 +187,7 @@ function LeftOutList({ list }: { list: ExportRecord['summary']['excluded'] }): R
   return (
     <>
       <h3>Left out of the file ({list.length})</h3>
-      {list.length > 1 ? (
+      {list.length > SHORT_LIST ? (
         <div className="row gap wrap review-filters">
           <input
             className="input field-find"
@@ -313,8 +226,8 @@ function LeftOutList({ list }: { list: ExportRecord['summary']['excluded'] }): R
         <table className="table">
           <thead>
             <tr>
-              <th>Document</th>
-              <th>Reasons</th>
+              <th>Invoice</th>
+              <th>Why</th>
             </tr>
           </thead>
           <tbody>
@@ -376,28 +289,23 @@ function ExportDetail({ e, onGuide }: { e: ExportRecord; onGuide: () => void }):
           </ul>
         </>
       ) : null}
-      <div className="row gap wrap">
-        <Button small variant="primary" onClick={onGuide}>
+      {e.exported ? (
+        <Button small onClick={onGuide}>
           Show the import steps
         </Button>
-        <span className="small muted">
-          {formatCount(expectedVouchers(e))} voucher(s) in the file ({formatCount(s.workbooks.reduce((t, w) => t + w.rows, 0))}{' '}
-          row(s)).
-        </span>
-      </div>
-      <div className="small muted mono">SHA-256 {e.sha256}</div>
+      ) : null}
+      <details className="read-info small muted">
+        <summary>About the file</summary>
+        {e.file_kind === 'xlsx' ? 'Excel' : `Zip with ${s.workbooks.length} workbooks`} · {formatCount(expectedVouchers(e))}{' '}
+        voucher(s), {formatCount(s.workbooks.reduce((t, w) => t + w.rows, 0))} row(s)
+        <div className="mono">SHA-256 {e.sha256}</div>
+      </details>
     </div>
   );
 }
 
-const STAGES: { key: ExportStage; title: string }[] = [
-  { key: 'make', title: 'Make the Excel file' },
-  { key: 'download', title: 'Download it' },
-  { key: 'import', title: 'Import into TallyPrime' },
-];
-
 export function ExportsScreen(): ReactNode {
-  const { companyId, company, can, readOnly, notify, navigate } = useSession();
+  const { companyId, company, can, notify, navigate } = useSession();
   const list = useLoad(
     () => (companyId ? get<ExportRecord[]>(`/api/companies/${companyId}/exports`) : Promise.resolve([])),
     [companyId],
@@ -416,23 +324,32 @@ export function ExportsScreen(): ReactNode {
   const [open, setOpen] = useState<string | null>(null);
   const [deleting, setDeleting] = useState<ExportRecord | null>(null);
   const [downloaded, setDownloaded] = useState(downloadedExports);
-  const [guide, setGuide] = useState<{ e: ExportRecord; path?: string } | null>(null);
+  const [guide, setGuide] = useState<{ e: ExportRecord; path?: string; mastersPath?: string } | null>(null);
+  const [someDates, setSomeDates] = useState(false);
   // the questions asked before the file is made, for the dates chosen
   const [asking, setAsking] = useState<{ plan: ExportPlan; df: string | null; dt: string | null } | null>(null);
   const [askError, setAskError] = useState<string | null>(null);
-  const canExport = can('export') && !readOnly;
+  // also when the licence has lapsed: what is approved can always be taken to Tally
+  const canExport = can('export');
   const [filter, setFilter] = useState<ExportFilter>(DEFAULT_EXPORT_FILTER);
   const shown = useMemo(() => filterExports(list.data ?? [], filter, downloaded), [list.data, filter, downloaded]);
-  const sortBy = (by: ExportSortColumn): void => setFilter((f) => ({ ...f, sort: toggleExportSort(f.sort, by) }));
+  const set = (part: Partial<ExportFilter>): void => setFilter((f) => ({ ...f, ...part }));
+  const clear = (): void => setFilter((f) => ({ ...DEFAULT_EXPORT_FILTER, sort: f.sort }));
+  const counts = exportCounts(list.data ?? [], filter, downloaded);
   const heading = (label: string, by: ExportSortColumn, className?: string): ReactNode => (
-    <SortHeading label={label} className={className} state={ariaSort(filter.sort, by)} onSort={() => sortBy(by)} />
+    <SortHeading
+      label={label}
+      className={className}
+      state={ariaSort(filter.sort, by)}
+      onSort={() => setFilter((f) => ({ ...f, sort: toggleExportSort(f.sort, by) }))}
+    />
   );
   // another company has other exports, so its filters start again
   useEffect(() => setFilter(DEFAULT_EXPORT_FILTER), [companyId]);
   const waiting = approved.data?.total ?? 0;
   const latest = list.data?.[0] ?? null;
-  const latestMasters = !!latest?.summary.masters_file?.sha256;
-  const stage = exportStage(waiting, latest, downloaded);
+  /** Made, but not saved on this computer yet (the person closed the save window). */
+  const unsaved = latest && latest.exported > 0 && can('export') && !downloaded.has(latest.id) ? latest : null;
   const companyName = company?.name ?? 'the client’s company';
 
   const create = async (ev: FormEvent): Promise<void> => {
@@ -455,7 +372,7 @@ export function ExportsScreen(): ReactNode {
       if (df) q.date_from = df;
       if (dt) q.date_to = dt;
       const plan = await get<ExportPlan>(`/api/companies/${companyId}/exports/plan`, q);
-      if (!plan.count) setError('No approved invoices in these dates.');
+      if (!plan.count) setError(df || dt ? 'No approved invoices in these dates.' : 'No approved invoices are waiting.');
       else {
         setAskError(null);
         setAsking({ plan, df, dt });
@@ -478,14 +395,16 @@ export function ExportsScreen(): ReactNode {
         choices,
       });
       setAsking(null);
-      notify(
-        e.exported
-          ? `Excel file ready: ${e.exported} invoice(s)${e.excluded ? `, ${e.excluded} not exported (see Details)` : ''}. Now download it.`
-          : `Nothing could be exported: ${e.excluded} invoice(s) need attention (see Details).`,
-        e.exported ? 'success' : 'error',
-      );
-      if (!e.exported) setOpen(e.id);
       await Promise.all([list.reload(), approved.reload()]);
+      if (e.exported) {
+        const left = e.excluded ? ` ${formatCount(e.excluded)} left out: open the export to see why.` : '';
+        notify(`Excel file made with ${formatCount(e.exported)} invoice(s).${left}`, e.excluded ? 'info' : 'success');
+        // making the file and saving it are one step for the person
+        await download(e);
+      } else {
+        notify(`Nothing could be exported: ${formatCount(e.excluded)} invoice(s) need attention.`, 'error');
+        setOpen(e.id);
+      }
     } catch (err) {
       setAskError(errorMessage(err));
     } finally {
@@ -497,27 +416,12 @@ export function ExportsScreen(): ReactNode {
     setBusy(`dl:${e.id}`);
     setError(null);
     try {
-      const r = unwrap(await window.ip.saveExport(e.id, e.sha256));
+      const r = unwrap(await window.ip.saveExport(e.id, e.sha256, 'vouchers', e.summary.masters_file?.sha256 ?? undefined));
       if (!r.cancelled) {
         markDownloaded(e.id);
         setDownloaded(downloadedExports());
-        setGuide({ e, path: r.path });
+        setGuide({ e, path: r.path, mastersPath: r.mastersPath });
       }
-    } catch (err) {
-      setError(errorMessage(err));
-    } finally {
-      setBusy(null);
-    }
-  };
-
-  const downloadMasters = async (e: ExportRecord): Promise<void> => {
-    const sha = e.summary.masters_file?.sha256;
-    if (!sha) return;
-    setBusy(`ms:${e.id}`);
-    setError(null);
-    try {
-      const r = unwrap(await window.ip.saveExport(e.id, sha, 'masters'));
-      if (!r.cancelled) notify('Masters file saved. Import it into Tally before the vouchers.', 'success');
     } catch (err) {
       setError(errorMessage(err));
     } finally {
@@ -546,115 +450,88 @@ export function ExportsScreen(): ReactNode {
   if (!companyId) {
     return (
       <div>
-        <PageHeader title="Tally exports" />
-        <Empty>Add or choose a company first.</Empty>
+        <PageHeader title="Export to Tally" />
+        <Empty>Choose a company at the top first.</Empty>
       </div>
     );
   }
 
-  const at = STAGES.findIndex((x) => x.key === stage);
-  const stageClass = (k: ExportStage, i: number): string =>
-    `xf-step${k === stage ? ' xf-now' : ''}${i < at ? ' xf-past' : ''}`;
-
   return (
     <div>
       <PageHeader
-        title="Tally exports"
+        title="Export to Tally"
         sub={company?.name}
         actions={
           <Button
+            variant="ghost"
             onClick={() => (latest ? setGuide({ e: latest }) : navigate({ name: 'help', guide: 'export' }))}
             title="Step by step, for the person at TallyPrime"
           >
-            <Icon name="help" size={15} /> How to import into Tally
+            <Icon name="help" size={15} /> How to import
           </Button>
         }
       />
-      <ol className="xf" aria-label="From approved invoices to TallyPrime">
-        <li className={stageClass('make', 0)}>
-          <div className="xf-head">
-            <span className="xf-num">1</span>
-            <strong>{STAGES[0]!.title}</strong>
+      <section className="card xp" aria-label="New export">
+        {waiting ? (
+          <>
+            <div className="xp-text">
+              <div className="xp-title">
+                <strong className="xp-n">{formatCount(waiting)}</strong> approved {waiting === 1 ? 'invoice' : 'invoices'} to export
+              </div>
+              <div className="small muted">
+                You get an Excel file for TallyPrime, and the steps to import it.
+              </div>
+            </div>
+            {canExport ? (
+              <form className="xp-form" onSubmit={(e) => void create(e)}>
+                {someDates ? (
+                  <div className="xp-dates">
+                    <DateField label="Invoice date from" value={from} onChange={setFrom} />
+                    <DateField label="to" value={to} onChange={setTo} />
+                    <button
+                      type="button"
+                      className="link small"
+                      onClick={() => {
+                        setSomeDates(false);
+                        setFrom('');
+                        setTo('');
+                      }}
+                    >
+                      All dates
+                    </button>
+                  </div>
+                ) : (
+                  <button type="button" className="link small" onClick={() => setSomeDates(true)}>
+                    Only some dates
+                  </button>
+                )}
+                <Button type="submit" variant="primary" className="btn-lg" busy={busy === 'create'} disabled={!!busy}>
+                  <Icon name="export" size={16} /> Make the Excel file…
+                </Button>
+              </form>
+            ) : null}
+          </>
+        ) : (
+          <div className="xp-text">
+            <div className="xp-title">No approved invoices are waiting</div>
+            <div className="small muted">
+              Approve invoices first, then export them here.{' '}
+              <button type="button" className="link" onClick={() => navigate({ name: 'queue', status: stage('check').statuses })}>
+                Go to Invoices
+              </button>
+            </div>
           </div>
-          <p className="small">
-            {waiting ? (
-              <>
-                <strong>{formatCount(waiting)}</strong> approved invoice(s) not yet exported.
-              </>
-            ) : (
-              <>
-                No approved invoices waiting.{' '}
-                <button type="button" className="link" onClick={() => navigate({ name: 'queue', status: ['needs_review', 'blocked'] })}>
-                  Review and approve invoices
-                </button>
-              </>
-            )}
-          </p>
-          {canExport ? (
-            <form className="xf-form" onSubmit={(e) => void create(e)} aria-label="New export">
-              <details className="xf-dates">
-                <summary className="small">Only some dates?</summary>
-                <div className="row gap end wrap">
-                  <DateField label="Invoice date from" value={from} onChange={setFrom} />
-                  <DateField label="to" value={to} onChange={setTo} />
-                </div>
-              </details>
-              <Button type="submit" variant={stage === 'make' ? 'primary' : 'secondary'} busy={busy === 'create'} disabled={!waiting}>
-                Export approved invoices
-              </Button>
-            </form>
-          ) : null}
-        </li>
-        <li className={stageClass('download', 1)}>
-          <div className="xf-head">
-            <span className="xf-num">2</span>
-            <strong>{STAGES[1]!.title}</strong>
-          </div>
-          {latest && latest.exported > 0 ? (
-            <>
-              <p className="small">
-                Latest file: {formatDateTime(latest.created_at)}, {formatCount(latest.exported)} invoice(s).
-                {latestMasters ? ' Two files: the names Tally does not have yet, and the vouchers.' : ''}
-                {downloaded.has(latest.id) ? ' Downloaded on this computer.' : ''}
-              </p>
-              {can('export') ? (
-                <div className="row gap wrap">
-                  {latestMasters ? (
-                    <Button busy={busy === `ms:${latest.id}`} onClick={() => void downloadMasters(latest)}>
-                      <Icon name="download" size={15} /> New masters…
-                    </Button>
-                  ) : null}
-                  <Button
-                    variant={stage === 'download' ? 'primary' : 'secondary'}
-                    busy={busy === `dl:${latest.id}`}
-                    onClick={() => void download(latest)}
-                  >
-                    <Icon name="download" size={15} />{' '}
-                    {latestMasters ? 'Vouchers…' : latest.file_kind === 'xlsx' ? 'Download Excel…' : 'Download…'}
-                  </Button>
-                </div>
-              ) : null}
-            </>
-          ) : (
-            <p className="small muted">The file appears here once it is made.</p>
-          )}
-        </li>
-        <li className={stageClass('import', 2)}>
-          <div className="xf-head">
-            <span className="xf-num">3</span>
-            <strong>{STAGES[2]!.title}</strong>
-          </div>
-          <p className="small">
-            Open the client’s company and press Alt+O: {latestMasters ? 'Masters first, then Transactions' : 'Transactions'}.
-            Check that Tally’s count matches: <strong>the import is not checked automatically</strong>.
-          </p>
-          {latest ? (
-            <Button variant={stage === 'import' ? 'primary' : 'secondary'} onClick={() => setGuide({ e: latest })}>
-              Show me the steps
-            </Button>
-          ) : null}
-        </li>
-      </ol>
+        )}
+      </section>
+      {unsaved && !busy ? (
+        <Notice>
+          The last file ({formatDateTime(unsaved.created_at)}, {formatCount(unsaved.exported)} invoice(s)) has not been
+          downloaded on this computer.{' '}
+          <Button small variant={waiting ? 'secondary' : 'primary'} onClick={() => void download(unsaved)}>
+            Download…
+          </Button>
+        </Notice>
+      ) : null}
       <ErrorBox message={error} />
       {asking ? (
         <ExportChoicesDialog
@@ -671,6 +548,7 @@ export function ExportsScreen(): ReactNode {
           e={guide.e}
           companyName={companyName}
           savedPath={guide.path}
+          savedMasters={guide.mastersPath}
           onClose={() => setGuide(null)}
           onDownload={
             !guide.path && can('export') && guide.e.exported > 0
@@ -687,84 +565,105 @@ export function ExportsScreen(): ReactNode {
         <PromptDialog title="Delete export" label="Reason (kept in the audit log)" confirmLabel="Delete" danger
           requireText onClose={() => setDeleting(null)} onSubmit={remove}>
           <p className="small">
-            Removes this server's copy of the export. Its documents stay marked as exported, and copies already
+            Removes this server's copy of the export. Its invoices stay marked as exported, and copies already
             downloaded or imported into Tally are not affected.
           </p>
         </PromptDialog>
       ) : null}
       {list.loading && !list.data ? <Loading /> : null}
       <ErrorBox message={list.error} onRetry={() => void list.reload()} />
-      <h2 className="section-title">All exports</h2>
-      <p className="small muted">Every export stays here and can be downloaded again at any time.</p>
-      {list.data && list.data.length === 0 ? <Empty>No exports yet.</Empty> : null}
-      {list.data && list.data.length > 0 ? (
-        <ExportFilters
-          filter={filter}
-          onChange={setFilter}
-          exports={list.data}
-          downloaded={downloaded}
-          shown={shown.length}
-        />
-      ) : null}
-      {list.data && list.data.length >= LIST_LIMIT ? (
-        <p className="small muted">The {formatCount(LIST_LIMIT)} most recent exports are listed.</p>
-      ) : null}
-      {list.data && list.data.length > 0 && shown.length === 0 ? (
-        <Empty>
-          No export matches these filters.{' '}
-          <button type="button" className="link" onClick={() => setFilter({ ...DEFAULT_EXPORT_FILTER, sort: filter.sort })}>
-            Clear filters
-          </button>
-        </Empty>
+      {list.data?.length ? (
+        <>
+          <h2 className="list-title">Earlier exports</h2>
+          <ListTools
+            search={{
+              label: 'Search exports',
+              placeholder: 'Party, ledger or file',
+              value: filter.q,
+              onChange: (q) => set({ q }),
+            }}
+            tabs={{
+              label: 'Show',
+              value: filter.chip,
+              options: EXPORT_CHIPS.map((c) => ({ ...c, n: counts[c.value] })),
+              onChange: (chip) => set({ chip }),
+            }}
+            filters={
+              <>
+                <PickFilter label="Made" value={filter.created} options={CREATED_FILTERS} onChange={(created) => set({ created })} />
+                <PickSort value={exportSortValue(filter.sort)} options={EXPORT_SORTS} onChange={(v) => set({ sort: exportSortFrom(v) })} />
+              </>
+            }
+            on={countOn(filter.created !== 'any')}
+            total={list.data.length}
+            shown={shown.length}
+            filtered={isExportFiltered(filter)}
+            onClear={clear}
+          />
+          {list.data.length >= LIST_LIMIT ? (
+            <p className="small muted">The {formatCount(LIST_LIMIT)} most recent exports are listed.</p>
+          ) : null}
+          {shown.length === 0 ? <Empty>No export matches.</Empty> : null}
+        </>
       ) : null}
       {shown.length > 0 ? (
         <table className="table">
           <thead>
             <tr>
-              {heading('Created', 'created')}
-              {heading('Exported', 'exported', 'right')}
-              {heading('Not exported', 'excluded', 'right')}
-              <th>File</th>
+              {heading('Made', 'created')}
+              {heading('Invoices', 'exported', 'right')}
+              {heading('Left out', 'excluded', 'right')}
               <th>Before importing</th>
-              <th className="right">Actions</th>
+              <th>
+                <span className="sr-only">Download</span>
+              </th>
+              <th className="col-more">
+                <span className="sr-only">More</span>
+              </th>
             </tr>
           </thead>
           <tbody>
-            {shown.map((e) => (
+            {shown.map((e) => {
+              const isOpen = open === e.id;
+              const flip = (): void => setOpen(isOpen ? null : e.id);
+              return (
               <Fragment key={e.id}>
-                <tr>
-                  <td>
-                    {formatDateTime(e.created_at)}
-                    {downloaded.has(e.id) ? <div className="small muted">Downloaded here</div> : null}
+                <tr {...rowOpens(flip)}>
+                  <td className="nowrap">
+                    <button type="button" className="link row-name row-fold" aria-expanded={isOpen} onClick={flip}>
+                      <Icon name={isOpen ? 'chevronDown' : 'chevronRight'} size={15} />
+                      {formatDateTime(e.created_at)}
+                    </button>
                   </td>
                   <td className="right num">{formatCount(e.exported)}</td>
                   <td className="right num">{e.excluded ? <strong>{formatCount(e.excluded)}</strong> : '0'}</td>
-                  <td>{e.file_kind === 'xlsx' ? 'Excel' : `Zip (${e.summary.workbooks.length} workbooks)`}</td>
                   <td>
                     <ReadyBadge e={e} />
                   </td>
                   <td className="right nowrap">
-                    <span className="row-actions">
-                      <Button small onClick={() => setOpen(open === e.id ? null : e.id)} aria-expanded={open === e.id}>
-                        {open === e.id ? 'Hide details' : 'Details'}
+                    {can('export') && e.exported > 0 ? (
+                      <Button small busy={busy === `dl:${e.id}`} disabled={!!busy} onClick={() => void download(e)}
+                        title={downloaded.has(e.id) ? 'Downloaded on this computer before' : 'Not downloaded on this computer yet'}>
+                        <Icon name="download" size={14} /> Download…
                       </Button>
-                      {can('export') && e.exported > 0 ? (
-                        <Button small variant="primary" busy={busy === `dl:${e.id}`} onClick={() => void download(e)}>
-                          {e.file_kind === 'xlsx' ? 'Download Excel…' : 'Download…'}
-                        </Button>
-                      ) : null}
-                      {e.exported > 0 ? (
-                        <Button small variant="ghost" onClick={() => setGuide({ e })}>
-                          How to import
-                        </Button>
-                      ) : null}
-                      {can('manage_settings') ? (
-                        <IconButton icon="trash" danger label="Delete this export" onClick={() => setDeleting(e)} />
-                      ) : null}
-                    </span>
+                    ) : null}
+                  </td>
+                  <td className="col-more">
+                    <MenuButton
+                      label={`More for the export of ${formatDateTime(e.created_at)}`}
+                      items={[
+                        e.exported > 0 && { label: 'How to import it', icon: 'help', onSelect: () => setGuide({ e }) },
+                        can('manage_settings') && {
+                          label: 'Delete…',
+                          icon: 'trash',
+                          danger: true,
+                          onSelect: () => setDeleting(e),
+                        },
+                      ]}
+                    />
                   </td>
                 </tr>
-                {open === e.id ? (
+                {isOpen ? (
                   <tr className="detail-row">
                     <td colSpan={6}>
                       <ExportDetail e={e} onGuide={() => setGuide({ e })} />
@@ -772,7 +671,8 @@ export function ExportsScreen(): ReactNode {
                   </tr>
                 ) : null}
               </Fragment>
-            ))}
+              );
+            })}
           </tbody>
         </table>
       ) : null}

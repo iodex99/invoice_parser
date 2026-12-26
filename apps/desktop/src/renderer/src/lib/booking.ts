@@ -17,9 +17,9 @@ export function expenseLine(b: Booking): string {
   return 'Goes to the purchase ledger.';
 }
 
-/** Problems worth a line here: what is already said by the panel itself is left out. */
-export function shownProblems(b: Booking): Booking['problems'] {
-  return b.problems.filter((p) => p.code !== 'already_in_tally');
+/** Problems worth a line here: what the panel itself or the list of things to check already says is left out. */
+export function shownProblems(b: Booking, said: readonly string[] = []): Booking['problems'] {
+  return b.problems.filter((p) => p.code !== 'already_in_tally' && !said.includes(p.message));
 }
 
 /** What happens to names Tally does not have, if nothing is picked. */

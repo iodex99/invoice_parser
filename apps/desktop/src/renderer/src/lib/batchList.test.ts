@@ -76,6 +76,11 @@ describe('batch list', () => {
     });
     expect(names(filterBatches(list, f({ content: 'problems' }), now))).toEqual(['November purchases']);
     expect(names(filterBatches(list, f({ content: 'empty' }), now))).toEqual(['empty one']);
+    // an invoice that must be fixed is one to check, as everywhere else, not a file that could not be read
+    expect(contentCounts([batch({ documents: 1, documents_by_status: { blocked: 1 } })], DEFAULT_BATCH_FILTER, now)).toMatchObject({
+      review: 1,
+      problems: 0,
+    });
   });
 
   it('sorts by name, files, review and status; ties stay newest first', () => {

@@ -24,8 +24,8 @@ describe('glossary', () => {
   });
 
   it('finds entries by their label, text, code or topic, and counts each topic within the search', () => {
-    expect(labels({ q: 'blocked' })).toEqual(['Blocked']);
-    expect(labels({ q: 'password_required' })).toEqual(['Password needed']);
+    expect(labels({ q: 'blocked' })).toEqual(['Must be fixed']);
+    expect(labels({ q: 'password_required' })).toEqual(['Needs its password']);
     expect(labels({ q: 'learned' })).toEqual(expect.arrayContaining(['Learned', 'Learned rule']));
     // the topic's own words find all of it
     expect(labels({ q: 'keyboard' })).toHaveLength(8);
@@ -45,7 +45,6 @@ describe('glossary', () => {
 
   it('sorts A to Z within each topic, but keeps steps in order', () => {
     expect(labels({ topic: 'terms', sort: 'az' })).toEqual([
-      'Batch',
       'Evidence',
       'Learned rule',
       'Masters',
@@ -53,6 +52,7 @@ describe('glossary', () => {
       'Place of supply',
       'Read-only mode',
       'Tally files',
+      'Upload',
       'Voucher type',
     ]);
     expect(labels({ topic: 'doc', sort: 'az' })[0]).toBe('Approved');

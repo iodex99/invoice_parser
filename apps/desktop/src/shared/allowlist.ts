@@ -183,6 +183,14 @@ export function validateId(v: unknown): string {
   return v;
 }
 
+/** An upload's id, or the company and name of one to make. */
+export function validateUploadTarget(v: unknown): string | { companyId: string; name: string } {
+  if (!isPlainObject(v)) return validateId(v);
+  const name = validateString(v.name, 256, 1).trim();
+  if (!name) throw new IpcValidationError('invalid text');
+  return { companyId: validateId(v.companyId), name };
+}
+
 export function validateInt(v: unknown, min: number, max: number): number {
   if (typeof v !== 'number' || !Number.isInteger(v) || v < min || v > max) {
     throw new IpcValidationError('invalid number');

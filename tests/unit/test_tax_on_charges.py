@@ -72,3 +72,30 @@ def test_line_rate_shown_only_by_the_line_tax_still_explains_the_freight_tax() -
     validate_invoice(inv)
     assert "igst_sum_mismatch" not in _codes(inv)
     assert inv.items[0].gst_rate.value is None  # nothing is filled in from it
+
+
+def _rates_only(*lines: tuple[str, str], igst: str, taxable: str, **charges: str) -> set[str]:
+    """Lines that print a rate (or had one typed in) but no tax of their own."""
+    inv = ExtractedInvoice(items=[_line(i, tv, rate) for i, (tv, rate) in enumerate(lines, 1)])
+    t = inv.totals
+    t.taxable_amount, t.igst = _f(taxable), _f(igst)
+    for name, v in charges.items():
+        setattr(t, name, _f(v))
+    t.grand_total = _f(str(sum(map(Decimal, (taxable, igst, *(v for k, v in charges.items() if k == "freight"))))))
+    validate_invoice(inv)
+    return _codes(inv)
+
+
+def test_one_rate_typed_on_every_line_of_a_mixed_bill_is_flagged() -> None:
+    code = "line_rates_tax_mismatch"
+    # the bill charges 5% on 1,000 and 18% on 2,000
+    assert code not in _rates_only(("1000.00", "5"), ("2000.00", "18"), igst="410.00", taxable="3000.00")
+    assert code in _rates_only(("1000.00", "18"), ("2000.00", "18"), igst="410.00", taxable="3000.00")
+
+
+def test_the_rates_check_allows_rounding_taxed_freight_and_a_discount_on_the_bill() -> None:
+    code = "line_rates_tax_mismatch"
+    assert code not in _rates_only(("1000.00", "5"), ("2003.00", "18"), igst="411.00", taxable="3003.00")
+    assert code not in _rates_only(("1000.00", "18"), igst="225.00", taxable="1000.00", freight="250.00")
+    assert code not in _rates_only(("1000.00", "18"), igst="180.00", taxable="1000.00", freight="250.00")
+    assert code not in _rates_only(("1000.00", "18"), igst="162.00", taxable="900.00")

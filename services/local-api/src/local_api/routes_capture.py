@@ -24,6 +24,7 @@ router = APIRouter(prefix="/api")
 class CaptureIn(Strict):
     company_id: str = Field(min_length=1, max_length=32)
     batch_id: str | None = Field(default=None, min_length=1, max_length=32)
+    batch_name: str | None = Field(default=None, max_length=256)  # for a new upload; without one it is dated
     minutes: int | None = Field(default=None, ge=1, le=24 * 60)  # how long the code works; within the server's limit
     code: str | None = Field(default=None, max_length=32)  # from the authenticator, for someone with two-step on
 
@@ -139,12 +140,13 @@ def create_capture_session(body: CaptureIn, p: CanUpload, db: DbDep, state: Stat
     if body.batch_id:
         batch = db.get(Batch, body.batch_id)
         if batch is None or batch.company_id != company.id:
-            raise api_error(status.HTTP_404_NOT_FOUND, "not_found", "No such batch.")
+            raise api_error(status.HTTP_404_NOT_FOUND, "not_found", "Upload not found.")
         if batch.status in ("cancelled", "done"):
-            raise api_error(status.HTTP_409_CONFLICT, "batch_closed", "This batch is closed. Start a new batch.")
+            raise api_error(status.HTTP_409_CONFLICT, "batch_closed", "This upload was stopped. Start a new one.")
     else:
         stamp = datetime.now(IST).strftime("%d-%m-%Y %H:%M")
-        batch = Batch(company_id=company.id, name=f"Phone photos {stamp}", created_by=p.user.id)
+        name = (body.batch_name or "").strip() or f"Phone photos {stamp}"
+        batch = Batch(company_id=company.id, name=name, created_by=p.user.id)
         db.add(batch)
         db.flush()
         audit.record(

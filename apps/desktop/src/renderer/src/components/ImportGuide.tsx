@@ -53,6 +53,7 @@ export function ImportGuide({
   e,
   companyName,
   savedPath,
+  savedMasters,
   onClose,
   onDownload,
 }: {
@@ -60,6 +61,8 @@ export function ImportGuide({
   companyName: string;
   /** Where the file was just saved, when it was saved in this window. */
   savedPath?: string;
+  /** The masters file, saved in the same folder. */
+  savedMasters?: string;
   onClose: () => void;
   /** Offered when the file has not been saved here yet. */
   onDownload?: () => void;
@@ -79,7 +82,7 @@ export function ImportGuide({
   const allNoted = missing.length > 0 && missing.every((m) => noted(m.kind, m.name));
   const [noting, setNoting] = useState(false);
   const [saving, setSaving] = useState(false);
-  const [mastersPath, setMastersPath] = useState<string | null>(null);
+  const [mastersPath, setMastersPath] = useState<string | null>(savedMasters ?? null);
   const canNote = can('manage_companies') && !readOnly;
   const [ticks, setTicks] = useState(() => readTicks(e.id));
   const vouchers = expectedVouchers(e);
@@ -166,7 +169,7 @@ export function ImportGuide({
         <div className="ig-file">
           <Icon name="file" size={22} />
           <div className="ig-file-text">
-            <div className="small muted">The Excel file is saved here</div>
+            <div className="small muted">{savedMasters ? 'Two files are saved in this folder: masters and vouchers' : 'The Excel file is saved here'}</div>
             <div className="mono ig-path" title={savedPath}>
               {savedPath}
             </div>
@@ -187,7 +190,7 @@ export function ImportGuide({
             </div>
           </div>
           <Button small variant="primary" onClick={onDownload}>
-            Download Excel…
+            Download…
           </Button>
         </div>
       ) : null}
@@ -217,7 +220,7 @@ export function ImportGuide({
                 {s.mastersFile ? (
                   <div className="row gap wrap ig-mfile">
                     {can('export') ? (
-                      <Button small variant="primary" busy={saving} onClick={() => void saveMasters()}>
+                      <Button small variant={mastersPath ? 'ghost' : 'primary'} busy={saving} onClick={() => void saveMasters()}>
                         <Icon name="download" size={14} /> {mastersPath ? 'Download again…' : 'Download masters file…'}
                       </Button>
                     ) : null}

@@ -56,8 +56,8 @@ describe('back navigation', () => {
   });
 
   it('names where Back goes', () => {
-    expect(routeLabel({ name: 'queue' })).toBe('Document queue');
-    expect(routeLabel({ name: 'queue', batchId: 'b' })).toBe('the batch');
+    expect(routeLabel({ name: 'queue' })).toBe('Invoices');
+    expect(routeLabel({ name: 'queue', batchId: 'b' })).toBe('the upload');
     expect(routeLabel({ name: 'companies', edit: 'new' })).toBe('the new company');
   });
 });

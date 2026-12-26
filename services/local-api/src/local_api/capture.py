@@ -359,7 +359,7 @@ def finish_invoice(db: DbSession, state: AppState, s: CaptureSession, page_ids: 
         raise CaptureError(409, "pages_changed", "The photos for this invoice are not all here. Take them again.")
     batch = db.get(Batch, s.batch_id)
     if batch is None or batch.status in ("cancelled", "done"):
-        raise CaptureError(409, "batch_closed", "The batch on the computer is closed. Make a new QR code.")
+        raise CaptureError(409, "batch_closed", "This upload was stopped on the computer. Make a new QR code.")
     data, _ = _combine([Path(pages[i].stored_path) for i in page_ids])
     try:
         path, digest, size, kind = store_upload(

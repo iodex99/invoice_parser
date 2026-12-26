@@ -12,8 +12,8 @@ export type IssueOrder = 'serious' | 'found';
 
 export const ISSUE_FILTERS: { value: IssueSeverityFilter; label: string }[] = [
   { value: 'all', label: 'All' },
-  { value: 'error', label: 'Errors' },
-  { value: 'warning', label: 'Warnings' },
+  { value: 'error', label: 'Must fix' },
+  { value: 'warning', label: 'Check' },
   { value: 'info', label: 'Notes' },
 ];
 
@@ -42,8 +42,8 @@ export function filterIssues(issues: readonly Issue[], severity: IssueSeverityFi
 export type FieldShow = 'usual' | 'look' | 'all';
 
 export const FIELD_SHOWS: { value: FieldShow; label: string }[] = [
-  { value: 'usual', label: 'Filled in or flagged' },
-  { value: 'look', label: 'Needs a look' },
+  { value: 'usual', label: 'Fields in use' },
+  { value: 'look', label: 'Only what needs a look' },
   { value: 'all', label: 'Every field' },
 ];
 

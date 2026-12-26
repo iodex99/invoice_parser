@@ -407,6 +407,15 @@ def test_sessions_are_private_to_their_owner(desk: TestClient) -> None:
     assert r.json()["status"] == "closed" and r.json()["closed_reason"] == "closed_on_computer"
 
 
+def test_a_new_upload_takes_the_name_given_with_the_code(desk: TestClient) -> None:
+    token, company = admin_and_company(desk)
+    h = auth(token)
+    r = desk.post("/api/capture-sessions", headers=h, json={"company_id": company, "batch_name": " April bills "})
+    assert r.status_code == 201, r.text
+    names = {b["id"]: b["name"] for b in desk.get(f"/api/companies/{company}/batches", headers=h).json()}
+    assert names[r.json()["batch_id"]] == "April bills"
+
+
 def test_large_upload_is_cut_off(desk: TestClient) -> None:
     token, company = admin_and_company(desk)
     phone = Phone(phone_client(desk), start(desk, token, company)["url"])

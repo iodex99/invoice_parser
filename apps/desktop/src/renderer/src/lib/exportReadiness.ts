@@ -45,7 +45,7 @@ export function readiness(s: ExportSummary): ReadinessCheck[] {
           key: 'masters',
           label: 'Masters in Tally',
           state: 'info',
-          detail: `Not checked. Make sure the ${plural(total, 'master')} the file uses exist in Tally, or add the client's Tally files to the company (Companies, then the pencil) to have them checked.`,
+          detail: `Not checked. Make sure the ${plural(total, 'master')} the file uses exist in Tally, or add the client's Tally files to the company (Companies, the company, Tally files) to have them checked.`,
         }
       : missing
         ? {
@@ -62,9 +62,9 @@ export function readiness(s: ExportSummary): ReadinessCheck[] {
         key: 'excluded',
         label: 'Left out of the file',
         state: 'act',
-        detail: `${plural(s.excluded.length, 'approved document')} could not be written and ${s.excluded.length === 1 ? 'stays' : 'stay'} approved. Fix ${s.excluded.length === 1 ? 'it' : 'them'} and export again, or enter ${s.excluded.length === 1 ? 'it' : 'them'} in Tally by hand.`,
+        detail: `${plural(s.excluded.length, 'approved invoice')} could not be written and ${s.excluded.length === 1 ? 'stays' : 'stay'} approved. Fix ${s.excluded.length === 1 ? 'it' : 'them'} and export again, or enter ${s.excluded.length === 1 ? 'it' : 'them'} in Tally by hand.`,
       }
-    : { key: 'excluded', label: 'Left out of the file', state: 'ok', detail: 'None: every approved document is in the file.' };
+    : { key: 'excluded', label: 'Left out of the file', state: 'ok', detail: 'None: every approved invoice is in the file.' };
   const warnings: ReadinessCheck = s.warnings.length
     ? { key: 'warnings', label: 'Warnings', state: 'act', detail: `${plural(s.warnings.length, 'warning')} to read.` }
     : { key: 'warnings', label: 'Warnings', state: 'ok', detail: 'None.' };

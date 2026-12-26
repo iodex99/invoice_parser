@@ -73,4 +73,4 @@ def test_a_bill_with_no_rates_and_no_summary_is_refused_not_guessed(synth: Modul
     assert not inv.tax_summary
     r = _build(spec, inv)
     assert r.voucher is None and r.issues[0].code == "unknown_rate"
-    assert "Enter the GST rate" in r.issues[0].message
+    assert "Type the GST %" in r.issues[0].message

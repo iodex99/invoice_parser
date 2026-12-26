@@ -28,7 +28,8 @@ interface SessionValue {
   setCompanyId: (id: string | null) => void;
   route: Route;
   /** Open a screen; Back returns from it. ``replace`` swaps the current screen instead. */
-  navigate: (r: Route, opts?: { replace?: boolean }) => void;
+  /** False when the person chose to stay (unsaved changes). */
+  navigate: (r: Route, opts?: { replace?: boolean }) => boolean;
   /** The screen Back returns to, if any. */
   previous: Route | null;
   back: () => void;
@@ -66,18 +67,19 @@ export function SessionProvider({
   const [nav, setNav] = useState<Nav>({ route: { name: 'dashboard' }, past: [] });
   const route = nav.route;
   const guard = useRef<(() => string | null) | null>(null);
-  const move = useCallback((step: (n: Nav) => Nav) => {
+  const move = useCallback((step: (n: Nav) => Nav): boolean => {
     const msg = guard.current?.();
-    if (msg && !window.confirm(msg)) return;
+    if (msg && !window.confirm(msg)) return false;
     guard.current = null;
     setNav(step);
+    return true;
   }, []);
   const navigate = useCallback(
     (r: Route, opts?: { replace?: boolean }) => move((n) => push(n, r, opts?.replace)),
     [move],
   );
-  const back = useCallback(() => move(pop), [move]);
-  const leave = useCallback((to: Route) => move((n) => leaveNav(n, to)), [move]);
+  const back = useCallback(() => void move(pop), [move]);
+  const leave = useCallback((to: Route) => void move((n) => leaveNav(n, to)), [move]);
   const setLeaveGuard = useCallback((g: (() => string | null) | null) => {
     guard.current = g;
   }, []);

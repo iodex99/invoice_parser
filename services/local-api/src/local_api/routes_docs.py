@@ -92,7 +92,7 @@ def _seen_company(db: DbDep, company_id: str, user: User) -> None:
 def _batch(db: DbDep, batch_id: str, user: User) -> Batch:
     b = db.get(Batch, batch_id)
     if b is None or not can_see(db, user, b.company_id):
-        raise api_error(status.HTTP_404_NOT_FOUND, "not_found", "Batch not found.")
+        raise api_error(status.HTTP_404_NOT_FOUND, "not_found", "Upload not found.")
     return b
 
 
@@ -270,7 +270,7 @@ def upload_files(
 ) -> dict[str, Any]:
     b = _batch(db, batch_id, p.user)
     if b.status in ("cancelled", "done"):
-        raise api_error(status.HTTP_409_CONFLICT, "batch_closed", "This batch is closed. Start a new batch.")
+        raise api_error(status.HTTP_409_CONFLICT, "batch_closed", "This upload was stopped. Start a new one.")
     max_bytes = state.settings.max_upload_mb * 1024 * 1024
     accepted, rejected = [], []
     for f in files:
@@ -308,14 +308,14 @@ def upload_files(
 def _set_batch_status(db: DbDep, b: Batch, new: str, p: Any) -> dict[str, Any]:
     allowed = {"paused": {"open"}, "open": {"paused"}, "cancelled": {"open", "paused"}}
     if b.status not in allowed[new]:
-        raise api_error(status.HTTP_409_CONFLICT, "invalid_state", f"A {b.status} batch cannot be {new}.")
+        raise api_error(status.HTTP_409_CONFLICT, "invalid_state", f"An upload that is {b.status} cannot be {new}.")
     b.status = new
     if new == "cancelled":
         db.execute(update(Job).where(Job.batch_id == b.id, Job.state == "queued").values(state="cancelled"))
         db.execute(
             update(Document)
             .where(Document.batch_id == b.id, Document.status == "queued")
-            .values(status="excluded", status_reason="Batch cancelled before processing.", version=Document.version + 1)
+            .values(status="excluded", status_reason="Stopped before it was read.", version=Document.version + 1)
         )
     audit.record(
         db,
@@ -348,7 +348,7 @@ def rename_batch(batch_id: str, body: BatchIn, p: CanUpload, db: DbDep) -> dict[
     b = _batch(db, batch_id, p.user)
     name = body.name.strip()
     if not name:
-        raise api_error(422, "invalid", "Give the batch a name.")
+        raise api_error(422, "invalid", "Give the upload a name.")
     if name != b.name:
         b.name = name
         audit.record(db, "batch.renamed", user=p.user, entity="batch", entity_id=b.id)
@@ -822,9 +822,9 @@ def _open_for_pages(db: DbDep, d: Document, user: User) -> None:
         raise api_error(
             status.HTTP_409_CONFLICT,
             "batch_closed",
-            "The batch is paused. Resume it first, so the pages can be read again."
+            "Reading is paused for this upload. Carry on reading first, so the pages can be read again."
             if b.status == "paused"
-            else "The batch is cancelled, so its pages cannot be read again.",
+            else "This upload was stopped, so its pages cannot be read again.",
         )
 
 
@@ -1005,7 +1005,7 @@ def create_export(company_id: str, body: ExportIn, p: CanExport, db: DbDep, stat
         raise api_error(
             status.HTTP_409_CONFLICT,
             "nothing_to_export",
-            f"None of the chosen bills can go into Tally yet. Reopen and fix them in review. {first}".strip(),
+            f"None of the chosen bills can go into Tally yet. Reopen them and fix what is marked. {first}".strip(),
             held_back=len(items),
         )
     export_id = new_id()

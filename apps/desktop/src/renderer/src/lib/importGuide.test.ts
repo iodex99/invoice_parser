@@ -1,6 +1,6 @@
 import type { ExportRecord, ExportSummary } from '@invoice-parser/shared-types';
 import { describe, expect, it } from 'vitest';
-import { expectedVouchers, exportStage, importSteps, missingMastersText } from './importGuide';
+import { expectedVouchers, importSteps, missingMastersText } from './importGuide';
 
 const record = (over: Partial<ExportSummary> = {}, kind: 'xlsx' | 'zip' = 'xlsx'): ExportRecord => ({
   id: 'e1',
@@ -75,14 +75,5 @@ describe('import guide', () => {
     );
     expect(expectedVouchers(e)).toBe(3);
     expect(importSteps(e, 'X').find((s) => s.key === 'import')?.detail).toMatch(/Purchase\.xlsx, Sales\.xlsx/);
-  });
-
-  it('points at the next thing to do', () => {
-    const e = record();
-    expect(exportStage(0, null, new Set())).toBe('make');
-    expect(exportStage(5, e, new Set())).toBe('download'); // a file not yet downloaded comes first
-    expect(exportStage(5, e, new Set(['e1']))).toBe('make');
-    expect(exportStage(0, e, new Set(['e1']))).toBe('import');
-    expect(exportStage(0, { ...e, exported: 0 }, new Set())).toBe('import');
   });
 });

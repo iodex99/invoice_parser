@@ -64,7 +64,7 @@ export function CompanyMemory({
   const shown = all || query ? found : found.slice(0, SHOWN);
   const differs = look.length + m.habits.filter((h) => h.can_follow).length;
   return (
-    <section className="card cm" aria-labelledby={`${id}-h`}>
+    <section className="cm" aria-labelledby={`${id}-h`}>
       <h2 id={`${id}-h`}>What the app knows</h2>
       <p className="muted">
         {coverageLine(m)} {m.bills.counted ? 'The latest year of them says how this company books.' : ''}

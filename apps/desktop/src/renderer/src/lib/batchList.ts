@@ -2,6 +2,7 @@
 import type { Batch, BatchStatus, DocumentStatus } from '@invoice-parser/shared-types';
 import { matches } from './access';
 import { createdWithin, type CreatedFilter } from './period';
+import { stage } from './stages';
 
 export { CREATED_FILTERS, type CreatedFilter } from './period';
 
@@ -36,14 +37,15 @@ export const BATCH_STATUS_LABEL: Record<BatchStatus, string> = {
   cancelled: 'Cancelled',
 };
 
-const READING: DocumentStatus[] = ['queued', 'processing'];
-const PROBLEMS: DocumentStatus[] = ['failed', 'blocked', 'password_required', 'unsupported'];
+const READING = stage('reading').statuses;
+const CHECK = stage('check').statuses;
+const PROBLEMS = stage('problems').statuses;
 
 export const CONTENT_FILTERS: { value: ContentFilter; label: string; title?: string }[] = [
   { value: 'all', label: 'All' },
   { value: 'reading', label: 'Being read', title: 'Files still queued or being read' },
-  { value: 'review', label: 'Needs review', title: 'Invoices waiting for someone to check them' },
-  { value: 'problems', label: 'Has problems', title: 'Files that failed, are blocked, need a password or are not supported' },
+  { value: 'review', label: 'To check', title: 'Invoices waiting for someone to check them' },
+  { value: 'problems', label: 'Could not be read', title: 'Files that failed, need a password or are not supported' },
   { value: 'empty', label: 'No files' },
 ];
 
@@ -53,7 +55,7 @@ export const BATCH_SORTS: { value: string; label: string; sort: BatchSort }[] = 
   { value: 'name', label: 'Name (A–Z)', sort: { by: 'name', desc: false } },
   { value: '-name', label: 'Name (Z–A)', sort: { by: 'name', desc: true } },
   { value: '-documents', label: 'Most files', sort: { by: 'documents', desc: true } },
-  { value: '-review', label: 'Most to review', sort: { by: 'review', desc: true } },
+  { value: '-review', label: 'Most to check', sort: { by: 'review', desc: true } },
   { value: 'status', label: 'Status (open first)', sort: { by: 'status', desc: false } },
 ];
 
@@ -74,7 +76,7 @@ export function hasContent(b: Batch, c: ContentFilter): boolean {
     case 'reading':
       return count(b, READING) > 0;
     case 'review':
-      return count(b, ['needs_review']) > 0;
+      return count(b, CHECK) > 0;
     case 'problems':
       return count(b, PROBLEMS) > 0;
     case 'empty':
@@ -109,7 +111,7 @@ function compare(a: Batch, b: Batch, by: BatchSortColumn): number {
     case 'documents':
       return a.documents - b.documents;
     case 'review':
-      return count(a, ['needs_review']) - count(b, ['needs_review']);
+      return count(a, CHECK) - count(b, CHECK);
     case 'created':
       return Date.parse(a.created_at) - Date.parse(b.created_at);
   }

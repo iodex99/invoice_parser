@@ -1,17 +1,20 @@
 import type { Batch, DocumentStatus } from '@invoice-parser/shared-types';
-import { useEffect, useMemo, useState, type DragEvent, type FormEvent, type ReactNode } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { del, errorMessage, get, patch, post, unwrap } from '../api';
+import { Icon } from '../components/Icon';
+import { ListTools, PickFilter, PickSort } from '../components/ListTools';
+import { MenuButton } from '../components/Menu';
 import { PhoneCaptureDialog } from '../components/PhoneCapture';
 import {
   Button,
-  DOC_STATUS_LABEL,
   Empty,
   ErrorBox,
-  IconButton,
   Loading,
   Notice,
   PageHeader,
   PromptDialog,
+  rowOpens,
+  SelectField,
   SortHeading,
   TextField,
 } from '../components/ui';
@@ -30,25 +33,29 @@ import {
   toggleBatchSort,
   type BatchFilter,
   type BatchSortColumn,
-  type CreatedFilter,
 } from '../lib/batchList';
+import { onFilesOffered, takeFiles } from '../lib/dropped';
 import { formatCount, formatDateTime } from '../lib/format';
+import { countOn } from '../lib/listTools';
+import { contents } from '../lib/stages';
 import { ariaSort } from '../lib/userList';
 import { useSession } from '../state/session';
-import type { UploadOutcome, UploadProgress } from '../../../shared/ipc';
+import type { Result, UploadOutcome, UploadProgress, UploadTarget } from '../../../shared/ipc';
 
 const IN_FLIGHT: DocumentStatus[] = ['queued', 'processing'];
-/** The most recent batches the list loads; filters and sorting work within these. */
+/** The most recent uploads the list loads; filters and sorting work within these. */
 const LIST_LIMIT = 200;
 const ACCEPTED = /\.(pdf|png|jpe?g|tiff?|bmp|webp)$/i;
+const STATUS_OPTIONS = [
+  { value: 'all' as BatchFilter['status'], label: 'Any' },
+  ...(Object.entries(BATCH_STATUS_LABEL) as [Batch['status'], string][]).map(([value, label]) => ({ value, label })),
+];
 
 function defaultBatchName(): string {
   const d = new Date();
   const p = (n: number): string => String(n).padStart(2, '0');
   return `Upload ${p(d.getDate())}-${p(d.getMonth() + 1)}-${d.getFullYear()} ${p(d.getHours())}:${p(d.getMinutes())}`;
 }
-
-const hasFiles = (e: DragEvent): boolean => Array.from(e.dataTransfer?.types ?? []).includes('Files');
 
 export function isBatchBusy(b: Batch): boolean {
   return IN_FLIGHT.some((s) => (b.documents_by_status[s] ?? 0) > 0);
@@ -72,105 +79,22 @@ function Progress({ b }: { b: Batch }): ReactNode {
   );
 }
 
-/** Search, status, when it was made and sort, with content chips that count within the other filters. */
-function BatchFilters({
-  filter,
-  onChange,
-  batches,
-  shown,
-}: {
-  filter: BatchFilter;
-  onChange: (f: BatchFilter) => void;
-  batches: Batch[];
-  shown: number;
-}): ReactNode {
-  const counts = contentCounts(batches, filter);
-  const set = (part: Partial<BatchFilter>): void => onChange({ ...filter, ...part });
-  const current = batchSortValue(filter.sort);
+/** What an upload holds: a progress bar while files are being read, then the invoices by what they wait for. */
+function Contents({ b }: { b: Batch }): ReactNode {
+  if (!b.documents) return <span className="muted">No files</span>;
+  const reading = isBatchBusy(b);
   return (
     <>
-      <div className="queue-tools user-tools">
-        <div className="search">
-          <label htmlFor="batch-search" className="sr-only">
-            Search batches
-          </label>
-          <input
-            id="batch-search"
-            className="input"
-            type="search"
-            placeholder="Search batch name"
-            value={filter.q}
-            maxLength={100}
-            onChange={(e) => set({ q: e.target.value })}
-            onKeyDown={(e) => {
-              if (e.key === 'Escape') set({ q: '' });
-            }}
-          />
-        </div>
-        <label className="sort">
-          <span className="muted small">Status</span>
-          <select
-            className="input"
-            value={filter.status}
-            onChange={(e) => set({ status: e.target.value as BatchFilter['status'] })}
-          >
-            <option value="all">All</option>
-            {Object.entries(BATCH_STATUS_LABEL).map(([v, label]) => (
-              <option key={v} value={v}>
-                {label}
-              </option>
-            ))}
-          </select>
-        </label>
-        <label className="sort">
-          <span className="muted small">Created</span>
-          <select className="input" value={filter.created} onChange={(e) => set({ created: e.target.value as CreatedFilter })}>
-            {CREATED_FILTERS.map((o) => (
-              <option key={o.value} value={o.value}>
-                {o.label}
-              </option>
-            ))}
-          </select>
-        </label>
-        <label className="sort">
-          <span className="muted small">Sort</span>
-          <select className="input" value={current} onChange={(e) => set({ sort: batchSortFrom(e.target.value) })}>
-            {BATCH_SORTS.find((o) => o.value === current) ? null : <option value={current}>Column order</option>}
-            {BATCH_SORTS.map((o) => (
-              <option key={o.value} value={o.value}>
-                {o.label}
-              </option>
-            ))}
-          </select>
-        </label>
-      </div>
-      <div className="chips user-chips" role="group" aria-label="Filter by what is in the batch">
-        {CONTENT_FILTERS.map((c) => {
-          const on = filter.content === c.value;
-          return (
-            <button
-              key={c.value}
-              type="button"
-              className={`chip${on ? ' chip-on' : ''}`}
-              aria-pressed={on}
-              title={c.title}
-              onClick={() => set({ content: c.value })}
-            >
-              {c.label}
-              <span className="chip-n">{counts[c.value]}</span>
-            </button>
-          );
-        })}
-        {isBatchFiltered(filter) ? (
-          <span className="user-shown muted small" role="status">
-            Showing {shown} of {batches.length}
-            {' · '}
-            <button type="button" className="link" onClick={() => onChange({ ...DEFAULT_BATCH_FILTER, sort: filter.sort })}>
-              Clear filters
-            </button>
-          </span>
-        ) : null}
-      </div>
+      {reading ? <Progress b={b} /> : null}
+      <span className="holds">
+        {contents(b.documents_by_status)
+          .filter((c) => c.key !== 'reading')
+          .map((c) => (
+            <span key={c.key} className={`hold hold-${c.key}`}>
+              {c.text}
+            </span>
+          ))}
+      </span>
     </>
   );
 }
@@ -181,131 +105,132 @@ export function BatchesScreen(): ReactNode {
     () => (companyId ? get<Batch[]>(`/api/companies/${companyId}/batches`, { limit: LIST_LIMIT }) : Promise.resolve([])),
     [companyId],
   );
-  const [name, setName] = useState('');
+  const { reload } = list;
   const [error, setError] = useState<string | null>(null);
+  /** What is going on: "upload", or an action and the upload it is for. */
   const [busy, setBusy] = useState<string | null>(null);
   const [renaming, setRenaming] = useState<Batch | null>(null);
   const [deleting, setDeleting] = useState<Batch | null>(null);
-  const [upload, setUpload] = useState<UploadProgress | null>(null);
-  const [lastUpload, setLastUpload] = useState<(UploadOutcome & { batch: string }) | null>(null);
+  const [progress, setProgress] = useState<UploadProgress | null>(null);
+  const [lastUpload, setLastUpload] = useState<(UploadOutcome & { name: string }) | null>(null);
   const canUpload = can('upload') && !readOnly;
-  const [target, setTarget] = useState<string>('');
-  const [dragging, setDragging] = useState(false);
+  // files go into a new upload named after the date, unless the person says otherwise
+  const [choosing, setChoosing] = useState(false);
+  const [name, setName] = useState('');
+  const [into, setInto] = useState('');
   const [phone, setPhone] = useState(false);
   const open = (list.data ?? []).filter((b) => b.status === 'open' || b.status === 'paused');
+  const intoBatch = open.find((b) => b.id === into);
   const [filter, setFilter] = useState<BatchFilter>(DEFAULT_BATCH_FILTER);
+  const set = (part: Partial<BatchFilter>): void => setFilter((f) => ({ ...f, ...part }));
+  const clear = (): void => setFilter((f) => ({ ...DEFAULT_BATCH_FILTER, sort: f.sort }));
   const shown = useMemo(() => filterBatches(list.data ?? [], filter), [list.data, filter]);
-  const sortBy = (by: BatchSortColumn): void => setFilter((f) => ({ ...f, sort: toggleBatchSort(f.sort, by) }));
+  const counts = contentCounts(list.data ?? [], filter);
   const heading = (label: string, by: BatchSortColumn): ReactNode => (
-    <SortHeading label={label} state={ariaSort(filter.sort, by)} onSort={() => sortBy(by)} />
+    <SortHeading
+      label={label}
+      state={ariaSort(filter.sort, by)}
+      onSort={() => setFilter((f) => ({ ...f, sort: toggleBatchSort(f.sort, by) }))}
+    />
   );
-  // the company changes the list, so its filters start again
-  useEffect(() => setFilter(DEFAULT_BATCH_FILTER), [companyId]);
-  const targetBatch = open.find((b) => b.id === target) ?? open[0];
+  // another company: its own list, and its own place for the files
+  useEffect(() => {
+    setFilter(DEFAULT_BATCH_FILTER);
+    setInto('');
+    setName('');
+    setChoosing(false);
+    setLastUpload(null);
+  }, [companyId]);
 
-  // poll every 2 s while anything is queued or being read
+  // poll every 2 s while anything is waiting or being read
   const polling = (list.data ?? []).some(isBatchBusy);
-  useInterval(() => void list.reload(), polling ? 2000 : null);
+  useInterval(() => void reload(), polling ? 2000 : null);
 
-  useEffect(() => window.ip.onUploadProgress(setUpload), []);
+  useEffect(() => window.ip.onUploadProgress(setProgress), []);
 
-  const create = async (e: FormEvent): Promise<void> => {
-    e.preventDefault();
-    if (!companyId || !name.trim()) return;
-    setError(null);
-    setBusy('create');
-    try {
-      await post<Batch>(`/api/companies/${companyId}/batches`, { name: name.trim() });
-      setName('');
-      await list.reload();
-    } catch (err) {
-      setError(errorMessage(err));
-    } finally {
-      setBusy(null);
-    }
-  };
+  // files sent for one company are not reported under another one chosen meanwhile
+  const shownFor = useRef(companyId);
+  shownFor.current = companyId;
 
-  const addFiles = async (b: Batch): Promise<void> => {
-    setError(null);
-    setBusy(`upload:${b.id}`);
-    try {
-      const r = unwrap(await window.ip.chooseAndUploadFiles(b.id));
-      if (!r.cancelled) report(b, r);
-      await list.reload();
-    } catch (err) {
-      setError(errorMessage(err));
-    } finally {
-      setBusy(null);
-      setUpload(null);
-    }
-  };
-
-  /** Batch to add files to: the chosen open batch, or a new one named after the date. */
-  const ensureBatch = async (): Promise<Batch | null> => {
-    if (targetBatch) return targetBatch;
-    if (!companyId) return null;
-    const b = await post<Batch>(`/api/companies/${companyId}/batches`, { name: defaultBatchName() });
-    setTarget(b.id);
-    return b;
-  };
-
-  const report = (b: Batch, r: UploadOutcome): void => {
-    setLastUpload({ ...r, batch: b.name });
+  const report = (upload: string, r: UploadOutcome): void => {
+    if (shownFor.current === companyId) setLastUpload({ ...r, name: upload });
     const off = r.rejected.length + r.failed.length;
-    notify(
-      `${formatCount(r.accepted)} file(s) added to ${b.name}.${off ? ` ${formatCount(off)} not added — see the list.` : ' Reading has started.'}`,
-      off ? 'info' : 'success',
-    );
+    const files = `${formatCount(r.accepted)} ${r.accepted === 1 ? 'file' : 'files'} uploaded.`;
+    notify(off ? `${files} ${formatCount(off)} not added: see the list.` : `${files} Reading has started.`, off ? 'info' : 'success');
   };
 
-  const dropFiles = async (files: File[]): Promise<void> => {
-    if (!files.length) return;
-    const usable = files.filter((f) => ACCEPTED.test(f.name));
-    if (!usable.length) {
-      setError('Only PDF and image files (PNG, JPG, TIFF, BMP, WebP) can be added.');
-      return;
-    }
+  const run = async (
+    what: string,
+    to: { target: UploadTarget; name: string },
+    go: (target: UploadTarget) => Promise<Result<UploadOutcome>>,
+    skipped: { name: string; reason: string }[] = [],
+  ): Promise<void> => {
     setError(null);
-    setBusy('drop');
+    setBusy(what);
     try {
-      const b = await ensureBatch();
-      if (!b) return;
-      const r = unwrap(await window.ip.uploadDroppedFiles(b.id, usable));
-      const skipped = files.filter((f) => !ACCEPTED.test(f.name)).map((f) => ({ name: f.name, reason: 'Not a PDF or image file.' }));
-      report(b, { ...r, failed: [...r.failed, ...skipped] });
-      await list.reload();
+      const r = unwrap(await go(to.target));
+      if (!r.cancelled) {
+        report(r.batch?.name ?? to.name, { ...r, failed: [...r.failed, ...skipped] });
+        setName('');
+        setInto('');
+        setChoosing(false);
+      }
     } catch (err) {
       setError(errorMessage(err));
     } finally {
+      await reload();
       setBusy(null);
-      setUpload(null);
+      setProgress(null);
     }
+  };
+
+  const destination = (): { target: UploadTarget; name: string } | null => {
+    if (intoBatch) return { target: intoBatch.id, name: intoBatch.name };
+    if (!companyId) return null;
+    const n = name.trim() || defaultBatchName();
+    return { target: { companyId, name: n }, name: n };
   };
 
   const chooseFiles = async (): Promise<void> => {
-    setError(null);
-    setBusy('drop');
-    try {
-      const b = await ensureBatch();
-      if (!b) return;
-      const r = unwrap(await window.ip.chooseAndUploadFiles(b.id));
-      if (!r.cancelled) report(b, r);
-      await list.reload();
-    } catch (err) {
-      setError(errorMessage(err));
-    } finally {
-      setBusy(null);
-      setUpload(null);
-    }
+    const to = destination();
+    if (to) await run('upload', to, (t) => window.ip.chooseAndUploadFiles(t));
   };
 
+  const dropFiles = async (files: File[]): Promise<void> => {
+    const to = destination();
+    if (!to || !files.length) return;
+    const usable = files.filter((f) => ACCEPTED.test(f.name));
+    if (!usable.length) {
+      setError('Only PDFs and pictures (PNG, JPG, TIFF, BMP, WebP) can be added.');
+      return;
+    }
+    const skipped = files.filter((f) => !ACCEPTED.test(f.name)).map((f) => ({ name: f.name, reason: 'Not a PDF or a picture.' }));
+    await run('upload', to, (t) => window.ip.uploadDroppedFiles(t, usable), skipped);
+  };
+
+  // files dropped on this or any other screen; one lot at a time
+  const takeWaiting = (): void => {
+    if (!canUpload || !companyId) return;
+    const files = takeFiles();
+    if (!files) return;
+    if (busy) notify('Wait until the current upload has finished, then drop these files again.', 'info');
+    else void dropFiles(files);
+  };
+  useEffect(() => {
+    takeWaiting();
+    return onFilesOffered(takeWaiting);
+  });
+
   const act = async (b: Batch, action: 'pause' | 'resume' | 'cancel'): Promise<void> => {
-    if (action === 'cancel' && !window.confirm(`Cancel batch "${b.name}"? Files not yet read will be excluded.`)) return;
+    const ask = isBatchBusy(b)
+      ? `Stop reading "${b.name}"? Files not read yet will be left out.`
+      : `Close "${b.name}"? No more files can be added to it. Its invoices stay as they are.`;
+    if (action === 'cancel' && !window.confirm(ask)) return;
     setError(null);
     setBusy(`${action}:${b.id}`);
     try {
       await post<Batch>(`/api/batches/${b.id}/${action}`);
-      await list.reload();
+      await reload();
     } catch (err) {
       setError(errorMessage(err));
     } finally {
@@ -313,13 +238,13 @@ export function BatchesScreen(): ReactNode {
     }
   };
 
-  const rename = async (name: string): Promise<void> => {
-    if (!renaming || !name) return;
+  const rename = async (to: string): Promise<void> => {
+    if (!renaming || !to) return;
     setError(null);
     try {
-      await patch<Batch>(`/api/batches/${renaming.id}`, { name });
-      notify('Batch renamed.', 'success');
-      await list.reload();
+      await patch<Batch>(`/api/batches/${renaming.id}`, { name: to });
+      notify('Renamed.', 'success');
+      await reload();
     } catch (err) {
       setError(errorMessage(err));
     } finally {
@@ -332,8 +257,8 @@ export function BatchesScreen(): ReactNode {
     setError(null);
     try {
       const r = await del<{ documents: number }>(`/api/batches/${deleting.id}`, { reason });
-      notify(`Deleted the batch and ${formatCount(r.documents)} invoice(s) in it.`, 'success');
-      await list.reload();
+      notify(`Deleted the upload and ${formatCount(r.documents)} invoice(s) in it.`, 'success');
+      await reload();
     } catch (err) {
       setError(errorMessage(err));
     } finally {
@@ -341,115 +266,106 @@ export function BatchesScreen(): ReactNode {
     }
   };
 
+  const closePhone = useCallback((): void => {
+    setPhone(false);
+    void reload();
+  }, [reload]);
+
   if (!companyId) {
     return (
       <div>
-        <PageHeader title="Batches & upload" />
-        <Empty>Add or choose a company first.</Empty>
+        <PageHeader title="Upload" />
+        <Empty>
+          {can('manage_companies') ? (
+            <>
+              Add a company first.{' '}
+              <button type="button" className="link" onClick={() => navigate({ name: 'companies', edit: 'new' })}>
+                New company
+              </button>
+            </>
+          ) : (
+            'Choose a company at the top first.'
+          )}
+        </Empty>
       </div>
     );
   }
 
+  const uploading = busy === 'upload' || !!busy?.startsWith('upload:');
+  const off = lastUpload ? [...lastUpload.rejected, ...lastUpload.failed] : [];
   return (
-    <div
-      onDragOver={(e) => {
-        if (!canUpload || !hasFiles(e)) return;
-        e.preventDefault();
-        e.dataTransfer.dropEffect = 'copy';
-        if (!dragging) setDragging(true);
-      }}
-      onDragLeave={(e) => {
-        if (e.currentTarget === e.target || !e.currentTarget.contains(e.relatedTarget as Node | null)) setDragging(false);
-      }}
-      onDrop={(e) => {
-        if (!canUpload || !hasFiles(e)) return;
-        e.preventDefault();
-        setDragging(false);
-        if (!busy) void dropFiles(Array.from(e.dataTransfer.files));
-      }}
-    >
-      <PageHeader title="Batches & upload" sub={company?.name} />
+    <div>
+      <PageHeader title="Upload" sub={company?.name} />
       {canUpload ? (
-        <section className={`dropzone${dragging ? ' dropzone-on' : ''}`} aria-label="Add invoices">
-          <div className="dropzone-main">
-            <div className="dropzone-title">{dragging ? 'Drop to add these files' : 'Drag invoices here'}</div>
-            <div className="small muted">
-              PDFs, scans and photos (PNG, JPG, TIFF). One file can hold many invoices. Files are read on this server only.
-            </div>
+        <section className="drop" aria-label="Add invoices">
+          <span className="drop-ico" aria-hidden>
+            <Icon name="upload" size={26} />
+          </span>
+          <div className="drop-title">
+            {uploading
+              ? progress
+                ? `Uploading ${formatCount(progress.sent)} of ${formatCount(progress.total)}…`
+                : 'Uploading…'
+              : 'Drag invoices here'}
           </div>
-          <div className="dropzone-side">
-            {open.length > 1 ? (
-              <label className="small">
-                Add to{' '}
-                <select className="input" value={targetBatch?.id ?? ''} onChange={(e) => setTarget(e.target.value)}>
-                  {open.map((b) => (
-                    <option key={b.id} value={b.id}>
-                      {b.name}
-                    </option>
-                  ))}
-                </select>
-              </label>
-            ) : (
-              <span className="small muted">
-                {targetBatch ? (
-                  <>
-                    Adds to <strong>{targetBatch.name}</strong>
-                  </>
-                ) : (
-                  'A new batch is created for them'
-                )}
-              </span>
-            )}
-            <Button variant="primary" busy={busy === 'drop'} disabled={!!busy} onClick={() => void chooseFiles()}>
+          <div className="small muted">PDFs, scans and photos. One file can hold many invoices. Everything stays on this server.</div>
+          <div className="drop-actions">
+            <Button variant="primary" className="btn-lg" busy={uploading} disabled={!!busy} onClick={() => void chooseFiles()}>
               Choose files…
             </Button>
-            <Button disabled={!!busy} onClick={() => setPhone(true)} title="Paper invoices: photograph them with a phone">
-              Photograph with phone…
+            <Button className="btn-lg" disabled={!!busy} onClick={() => setPhone(true)} title="Photograph paper invoices">
+              <Icon name="phone" size={16} /> Use a phone…
             </Button>
           </div>
+          {choosing ? (
+            <div className="drop-into">
+              {open.length ? (
+                <SelectField
+                  label="Put them in"
+                  value={intoBatch?.id ?? ''}
+                  onChange={setInto}
+                  options={[{ value: '', label: 'A new upload' }, ...open.map((b) => ({ value: b.id, label: b.name }))]}
+                />
+              ) : null}
+              {intoBatch ? null : (
+                <TextField label="Name (optional)" value={name} onChange={setName} maxLength={256} placeholder="e.g. Purchase bills April" />
+              )}
+            </div>
+          ) : (
+            <button type="button" className="link small" onClick={() => setChoosing(true)}>
+              {open.length ? 'Name this upload, or add to an earlier one' : 'Name this upload'}
+            </button>
+          )}
         </section>
       ) : null}
-      {phone && companyId ? (
+      {phone ? (
         <PhoneCaptureDialog
           companyId={companyId}
-          batchId={targetBatch?.id ?? null}
-          onClose={() => {
-            setPhone(false);
-            void list.reload();
-          }}
+          batchId={intoBatch?.id ?? null}
+          batchName={name.trim() || undefined}
+          onClose={closePhone}
           onOpenBatch={(id) => {
             setPhone(false);
             navigate({ name: 'queue', batchId: id });
           }}
         />
       ) : null}
-      {canUpload ? (
-        <form className="card row gap end" onSubmit={(e) => void create(e)} aria-label="New batch">
-          <TextField label="Or start a new batch" value={name} onChange={setName} maxLength={256}
-            placeholder="e.g. Purchase bills April 2025" />
-          <Button type="submit" variant="primary" busy={busy === 'create'} disabled={!name.trim()}>
-            Create batch
-          </Button>
-        </form>
-      ) : null}
       <ErrorBox message={error} />
-      {upload ? (
-        <Notice>
-          Uploading {formatCount(upload.sent)} of {formatCount(upload.total)} file(s)…
-        </Notice>
-      ) : null}
-      {lastUpload && (lastUpload.rejected.length > 0 || lastUpload.failed.length > 0) ? (
+      {off.length ? (
         <Notice kind="warning">
           <div>
-            <strong>{lastUpload.batch}:</strong> {lastUpload.accepted} accepted, {lastUpload.rejected.length} rejected
-            {lastUpload.failed.length ? `, ${lastUpload.failed.length} not added` : ''}.
+            <strong>
+              {formatCount(off.length)} of {formatCount(off.length + lastUpload!.accepted)} not added
+            </strong>{' '}
+            to {lastUpload!.name}:
           </div>
           <ul className="compact-list">
-            {[...lastUpload.rejected, ...lastUpload.failed].slice(0, 30).map((r, i) => (
+            {off.slice(0, 30).map((r, i) => (
               <li key={i}>
                 {r.name}: {r.reason}
               </li>
             ))}
+            {off.length > 30 ? <li>and {formatCount(off.length - 30)} more</li> : null}
           </ul>
           <Button small variant="ghost" onClick={() => setLastUpload(null)}>
             Dismiss
@@ -457,113 +373,124 @@ export function BatchesScreen(): ReactNode {
         </Notice>
       ) : null}
       {list.loading && !list.data ? <Loading /> : null}
-      <ErrorBox message={list.error} onRetry={() => void list.reload()} />
+      <ErrorBox message={list.error} onRetry={() => void reload()} />
       {renaming ? (
-        <PromptDialog title="Rename batch" label="Name" initial={renaming.name} confirmLabel="Rename" requireText
+        <PromptDialog title="Rename upload" label="Name" initial={renaming.name} confirmLabel="Rename" requireText
           onClose={() => setRenaming(null)} onSubmit={rename} />
       ) : null}
       {deleting ? (
-        <PromptDialog title={`Delete batch "${deleting.name}"`} label="Reason (kept in the audit log)"
-          confirmLabel={`Delete batch and ${formatCount(deleting.documents)} invoice(s)`} danger requireText
+        <PromptDialog title={`Delete "${deleting.name}"`} label="Reason (kept in the audit log)"
+          confirmLabel={`Delete with ${formatCount(deleting.documents)} invoice(s)`} danger requireText
           onClose={() => setDeleting(null)} onSubmit={remove}>
           <p className="small">
-            This removes the batch and <strong>every invoice in it</strong> ({formatCount(deleting.documents)}), with
+            This removes the upload and <strong>every invoice in it</strong> ({formatCount(deleting.documents)}), with
             what was read from them and their files, from this server. Export files already made are kept. Backups
             made earlier still contain them until they are pruned. This cannot be undone.
           </p>
         </PromptDialog>
       ) : null}
-      {list.data && list.data.length === 0 ? (
-        <Empty>No batches yet for this company. Drop invoices above to start one.</Empty>
-      ) : null}
-      {list.data && list.data.length > 0 ? (
-        <BatchFilters filter={filter} onChange={setFilter} batches={list.data} shown={shown.length} />
-      ) : null}
-      {list.data && list.data.length >= LIST_LIMIT ? (
-        <p className="small muted">
-          The {formatCount(LIST_LIMIT)} most recent batches are listed. Find an older invoice in the Document queue.
-        </p>
-      ) : null}
-      {list.data && list.data.length > 0 && shown.length === 0 ? (
-        <Empty>
-          No batch matches these filters.{' '}
-          <button type="button" className="link" onClick={() => setFilter({ ...DEFAULT_BATCH_FILTER, sort: filter.sort })}>
-            Clear filters
-          </button>
-        </Empty>
+      {list.data?.length ? (
+        <>
+          <h2 className="list-title">Earlier uploads</h2>
+          <ListTools
+            search={{ label: 'Search uploads', placeholder: 'Search by name', value: filter.q, onChange: (q) => set({ q }) }}
+            tabs={{
+              label: 'What is in them',
+              value: filter.content,
+              options: CONTENT_FILTERS.map((c) => ({ ...c, n: counts[c.value] })),
+              onChange: (content) => set({ content }),
+            }}
+            filters={
+              <>
+                <PickFilter label="Uploaded" value={filter.created} options={CREATED_FILTERS} onChange={(created) => set({ created })} />
+                <PickFilter label="Status" value={filter.status} options={STATUS_OPTIONS} onChange={(status) => set({ status })} />
+                <PickSort value={batchSortValue(filter.sort)} options={BATCH_SORTS} onChange={(v) => set({ sort: batchSortFrom(v) })} />
+              </>
+            }
+            on={countOn(filter.created !== 'any', filter.status !== 'all')}
+            total={list.data.length}
+            shown={shown.length}
+            filtered={isBatchFiltered(filter)}
+            onClear={clear}
+          />
+          {list.data.length >= LIST_LIMIT ? (
+            <p className="small muted">
+              The {formatCount(LIST_LIMIT)} most recent uploads are listed. Older invoices are under Invoices.
+            </p>
+          ) : null}
+          {shown.length === 0 ? <Empty>No upload matches.</Empty> : null}
+        </>
       ) : null}
       {shown.length > 0 ? (
         <table className="table">
           <thead>
             <tr>
-              {heading('Batch', 'name')}
-              {heading('Status', 'status')}
-              <th>Progress</th>
-              {heading('Documents', 'documents')}
-              {heading('Created', 'created')}
-              <th className="right">Actions</th>
+              {heading('Upload', 'name')}
+              {heading('Invoices', 'documents')}
+              {heading('Uploaded', 'created')}
+              <th className="col-more">
+                <span className="sr-only">More</span>
+              </th>
             </tr>
           </thead>
           <tbody>
-            {shown.map((b) => (
-              <tr key={b.id}>
-                <td>
-                  <button type="button" className="link" onClick={() => navigate({ name: 'queue', batchId: b.id })}>
-                    {b.name}
-                  </button>
-                </td>
-                <td>{BATCH_STATUS_LABEL[b.status] ?? b.status}</td>
-                <td>{b.documents ? <Progress b={b} /> : <span className="muted">No files</span>}</td>
-                <td className="small">
-                  {Object.entries(b.documents_by_status)
-                    .filter(([, n]) => (n ?? 0) > 0)
-                    .map(([s, n]) => `${DOC_STATUS_LABEL[s as DocumentStatus] ?? s} ${formatCount(n)}`)
-                    .join(' · ') || '—'}
-                </td>
-                <td>{formatDateTime(b.created_at)}</td>
-                <td className="right nowrap">
-                  {canUpload && (b.status === 'open' || b.status === 'paused') ? (
-                    <Button small variant="primary" busy={busy === `upload:${b.id}`} disabled={!!busy}
-                      onClick={() => void addFiles(b)}>
-                      Add files…
-                    </Button>
-                  ) : null}
-                  {canUpload && b.status === 'open' ? (
-                    <Button small busy={busy === `pause:${b.id}`} disabled={!!busy} onClick={() => void act(b, 'pause')}>
-                      Pause
-                    </Button>
-                  ) : null}
-                  {canUpload && b.status === 'paused' ? (
-                    <Button small busy={busy === `resume:${b.id}`} disabled={!!busy} onClick={() => void act(b, 'resume')}>
-                      Resume
-                    </Button>
-                  ) : null}
-                  {canUpload && (b.status === 'open' || b.status === 'paused') ? (
-                    <Button small variant="danger" busy={busy === `cancel:${b.id}`} disabled={!!busy}
-                      onClick={() => void act(b, 'cancel')}>
-                      Cancel
-                    </Button>
-                  ) : null}
-                  <Button small variant="ghost" onClick={() => navigate({ name: 'queue', batchId: b.id })}>
-                    Documents
-                  </Button>
-                  <span className="row-icons">
-                    {canUpload ? (
-                      <IconButton icon="edit" label={`Rename ${b.name}`} disabled={!!busy} onClick={() => setRenaming(b)} />
+            {shown.map((b) => {
+              const live = canUpload && (b.status === 'open' || b.status === 'paused');
+              const openIt = (): void => void navigate({ name: 'queue', batchId: b.id });
+              return (
+                <tr key={b.id} {...rowOpens(openIt)}>
+                  <td>
+                    <button type="button" className="link row-name" onClick={openIt}>
+                      {b.name}
+                    </button>
+                    {b.status === 'paused' || b.status === 'cancelled' ? (
+                      <span className={`pill pill-${b.status}`}>{BATCH_STATUS_LABEL[b.status]}</span>
                     ) : null}
-                    {can('manage_settings') ? (
-                      <IconButton
-                        icon="trash"
-                        danger
-                        label={isBatchBusy(b) ? 'Delete (wait until its invoices have been read)' : `Delete ${b.name}`}
-                        disabled={!!busy || isBatchBusy(b)}
-                        onClick={() => setDeleting(b)}
-                      />
-                    ) : null}
-                  </span>
-                </td>
-              </tr>
-            ))}
+                  </td>
+                  <td>
+                    <Contents b={b} />
+                  </td>
+                  <td className="nowrap muted">{formatDateTime(b.created_at)}</td>
+                  <td className="col-more">
+                    <MenuButton
+                      label={`More for ${b.name}`}
+                      busy={!!busy && busy.endsWith(`:${b.id}`)}
+                      items={[
+                        live && {
+                          label: 'Add files…',
+                          icon: 'plus',
+                          disabled: !!busy,
+                          onSelect: () =>
+                            void run(`upload:${b.id}`, { target: b.id, name: b.name }, (t) => window.ip.chooseAndUploadFiles(t)),
+                        },
+                        live && b.status === 'open'
+                          ? { label: 'Pause reading', icon: 'pause', disabled: !!busy, onSelect: () => void act(b, 'pause') }
+                          : null,
+                        live && b.status === 'paused'
+                          ? { label: 'Carry on reading', icon: 'play', disabled: !!busy, onSelect: () => void act(b, 'resume') }
+                          : null,
+                        canUpload && { label: 'Rename…', icon: 'edit', disabled: !!busy, onSelect: () => setRenaming(b) },
+                        live && {
+                          label: isBatchBusy(b) ? 'Stop reading…' : 'Close to more files…',
+                          icon: 'x',
+                          danger: isBatchBusy(b),
+                          disabled: !!busy,
+                          onSelect: () => void act(b, 'cancel'),
+                        },
+                        can('manage_settings') && {
+                          label: 'Delete…',
+                          icon: 'trash',
+                          danger: true,
+                          disabled: !!busy || isBatchBusy(b),
+                          hint: isBatchBusy(b) ? 'After its invoices have been read' : undefined,
+                          onSelect: () => setDeleting(b),
+                        },
+                      ]}
+                    />
+                  </td>
+                </tr>
+              );
+            })}
           </tbody>
         </table>
       ) : null}

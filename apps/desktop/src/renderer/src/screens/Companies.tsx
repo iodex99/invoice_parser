@@ -10,6 +10,8 @@ import type {
 import { useEffect, useId, useMemo, useState, type ReactNode } from 'react';
 import { ApiError, del, errorMessage, get, patch, post, unwrap } from '../api';
 import { LedgerMappingEditor, parseLedgerJson } from '../components/LedgerMappingEditor';
+import { ListTools, PickFilter, PickSort } from '../components/ListTools';
+import { MenuButton } from '../components/Menu';
 import { PickList } from '../components/PickList';
 import { Stepper } from '../components/Stepper';
 import { CompanyMemory } from '../components/CompanyMemory';
@@ -19,11 +21,11 @@ import {
   Button,
   Empty,
   ErrorBox,
-  IconButton,
   Loading,
   Modal,
   Notice,
   PageHeader,
+  rowOpens,
   SelectField,
   SortHeading,
   TextField,
@@ -49,6 +51,7 @@ import {
   type CompanyFilter,
   type CompanySortColumn,
 } from '../lib/companyList';
+import { countOn } from '../lib/listTools';
 import { companySteps, gstinProblem, ledgerCount, progressOf, type StepKey } from '../lib/companySteps';
 import { formatCount, formatDateTime } from '../lib/format';
 import {
@@ -64,7 +67,6 @@ import {
   ruleSortValue,
   stateCounts,
   toggleRuleSort,
-  type CreatedFilter,
   type RuleFilter,
   type RuleSortColumn,
 } from '../lib/ruleList';
@@ -149,13 +151,18 @@ function settled(id: string, s: TallyMastersSuggestion): boolean {
 
 const STEP_ORDER: StepKey[] = ['details', 'tally', 'ledgers'];
 
+type EditorTab = StepKey | 'learned';
+
 function CompanyEditor({
   company,
+  learned,
   onSaved,
   onCancel,
   onUnsaved,
 }: {
   company: Company | null;
+  /** What the app has learned about an existing company: its last tab. */
+  learned?: ReactNode;
   onSaved: (c: Company) => void;
   onCancel: () => void;
   onUnsaved: (unsaved: boolean) => void;
@@ -164,7 +171,7 @@ function CompanyEditor({
   const isAdmin = can('manage_users');
   const staff = useStaff(isAdmin);
   const [d, setD] = useState<Draft>(() => toDraft(company));
-  const [opened] = useState(() => snapshot(toDraft(company)));
+  const [opened, setOpened] = useState(() => snapshot(toDraft(company)));
   const [version, setVersion] = useState(company?.version ?? 0);
   const [error, setError] = useState<string | null>(null);
   const [stale, setStale] = useState(false);
@@ -181,7 +188,7 @@ function CompanyEditor({
   // the names in the client's Tally file: the one just read, else the one saved with the company
   const saved = useLoad(
     () => (company?.tally_masters ? get<CompanyMasters>(`/api/companies/${company.id}/masters`) : Promise.resolve(null)),
-    [company?.id],
+    [company?.id, company?.version],
   );
   const fileNames: FileNames = tally?.names ?? saved.data?.names ?? {};
   const hasFile = !!tally || !!company?.tally_masters;
@@ -201,6 +208,8 @@ function CompanyEditor({
   const set = <K extends keyof Draft>(k: K, v: Draft[K]): void => setD((x) => ({ ...x, [k]: v }));
   // every company opens on its name and GSTIN; an existing one has every step already seen
   const [step, setStep] = useState<StepKey>('details');
+  const [showLearned, setShowLearned] = useState(false);
+  const tab: EditorTab = showLearned ? 'learned' : step;
   const [seen, setSeen] = useState<Set<StepKey>>(() => new Set(company ? STEP_ORDER : []));
   const gstins = lines(d.gstins);
   const steps = companySteps({
@@ -219,6 +228,7 @@ function CompanyEditor({
       : null;
   const go = (k: StepKey): void => {
     if (locked && k !== step) return;
+    setShowLearned(false);
     setSeen((v) => new Set(v).add(step));
     setStep(k);
   };
@@ -313,19 +323,28 @@ function CompanyEditor({
     }
   };
 
+  /** Start again from the company as it is now, on the same tab. */
+  const take = (fresh: Company): void => {
+    // what was read here was weighed against the old settings, so it goes with them
+    setD(toDraft(fresh));
+    setOpened(snapshot(toDraft(fresh)));
+    setTally(null);
+    setAdded([]);
+    setAnswered(new Set());
+    setRenamesDone({});
+    setFills((x) => x + 1);
+    setVersion(fresh.version);
+    setStale(false);
+  };
+  // changed from "What the app has learned" (Follow Tally): shown here too. Unsaved changes are never replaced.
+  useEffect(() => {
+    if (company && company.version > version && !dirty) take(company);
+  }, [company?.version]);
+
   const reload = async (): Promise<void> => {
     if (!company) return;
     try {
-      const fresh = await get<Company>(`/api/companies/${company.id}`);
-      // what was read here was weighed against the old settings, so it goes with them
-      setD(toDraft(fresh));
-      setTally(null);
-      setAdded([]);
-      setAnswered(new Set());
-      setRenamesDone({});
-      setFills((x) => x + 1);
-      setVersion(fresh.version);
-      setStale(false);
+      take(await get<Company>(`/api/companies/${company.id}`));
       setError(tally ? 'The latest settings are shown. Choose the Tally files again: they were not saved.' : null);
     } catch (e) {
       setError(errorMessage(e));
@@ -401,7 +420,7 @@ function CompanyEditor({
         label="GSTIN"
         value={d.gstins}
         onChange={(v) => set('gstins', v.toUpperCase())}
-        rows={2}
+        rows={Math.min(6, d.gstins.split('\n').length)}
         hint={
           gstins.length && !gstinIssues.length
             ? `State ${gstins[0]!.slice(0, 2)}, from the GSTIN. More than one GSTIN? One per line.`
@@ -503,20 +522,45 @@ function CompanyEditor({
 
   return (
     <section className="card company-wizard" aria-label={company ? `Edit ${company.name}` : 'New company'}>
-      <div className="row between">
-        <h2>{company ? `Edit ${company.name}` : 'New company'}</h2>
-        <Button small variant="ghost" onClick={onCancel}>
-          {editable ? 'Cancel' : 'Close'}
-        </Button>
-      </div>
       {stale ? (
         <Notice kind="warning">
           Someone else changed this company. <Button small onClick={() => void reload()}>Reload latest</Button> (your
           unsaved changes here will be replaced{tally ? ', and the Tally files have to be chosen again' : ''}).
         </Notice>
       ) : null}
-      <Stepper steps={steps} current={step} done={progress.done} onSelect={go} locked={locked} seen={seen} />
-      <fieldset disabled={!editable} className="wizard-body">
+      {company ? (
+        <div className="set-tabs" role="group" aria-label="Parts of this company">
+          {steps.map((x) => (
+            <button
+              key={x.key}
+              type="button"
+              className={`set-tab${tab === x.key ? ' on' : ''}`}
+              aria-pressed={tab === x.key}
+              disabled={!!locked && x.key !== step}
+              title={locked && x.key !== step ? locked : x.summary}
+              onClick={() => go(x.key)}
+            >
+              {x.key === 'details' ? 'Details' : x.label}
+              {x.state === 'check' ? <span className="tab-dot" role="img" aria-label={x.summary} /> : null}
+            </button>
+          ))}
+          {learned ? (
+            <button
+              type="button"
+              className={`set-tab${tab === 'learned' ? ' on' : ''}`}
+              aria-pressed={tab === 'learned'}
+              title="How this company books, and corrections remembered per supplier"
+              onClick={() => setShowLearned(true)}
+            >
+              What the app has learned
+            </button>
+          ) : null}
+        </div>
+      ) : (
+        <Stepper steps={steps} current={step} done={progress.done} onSelect={go} locked={locked} seen={seen} />
+      )}
+      {learned ? <div className="wizard-body" hidden={tab !== 'learned'}>{learned}</div> : null}
+      <fieldset disabled={!editable} className="wizard-body" hidden={tab === 'learned'}>
         <div hidden={step !== 'details'}>{detailsStep}</div>
         <div hidden={step !== 'tally'}>{tallyStep}</div>
         <div hidden={step !== 'ledgers'}>
@@ -540,29 +584,38 @@ function CompanyEditor({
       <ErrorBox message={error} />
       <div className="row between wizard-foot">
         <div className="row gap">
-          {at > 0 ? (
+          {!company && at > 0 ? (
             <Button onClick={() => go(STEP_ORDER[at - 1]!)} disabled={!!locked}>
               Back
             </Button>
-          ) : null}
+          ) : (
+            <Button onClick={onCancel}>{editable && (dirty || !company) ? 'Cancel' : 'Close'}</Button>
+          )}
           {locked && editable ? <span className="small muted">{locked}</span> : null}
         </div>
-        <div className="row gap">
-          {editable && company && !last ? (
-            <Button busy={busy} disabled={!canSave} onClick={() => void save()}>
-              Save changes
-            </Button>
-          ) : null}
-          {!last ? (
-            <Button variant="primary" onClick={() => go(STEP_ORDER[at + 1]!)} disabled={!!locked}>
-              {step === 'tally' && !tally && !company?.tally_masters ? 'Skip' : 'Next'}
-            </Button>
-          ) : editable ? (
-            <Button variant="primary" busy={busy} disabled={!canSave} onClick={() => void save()}>
-              {company ? 'Save changes' : 'Create company'}
-            </Button>
-          ) : null}
-        </div>
+        {!editable ? null : company ? (
+          <Button variant="primary" busy={busy} disabled={!canSave || !dirty} onClick={() => void save()}>
+            Save changes
+          </Button>
+        ) : (
+          <div className="row gap">
+            {/* only the name is needed: the Tally files and ledger names can come later */}
+            {last ? null : (
+              <Button busy={busy} disabled={!canSave} onClick={() => void save()} title="Tally files and ledger names can be added later">
+                Create now
+              </Button>
+            )}
+            {last ? (
+              <Button variant="primary" busy={busy} disabled={!canSave} onClick={() => void save()}>
+                Create company
+              </Button>
+            ) : (
+              <Button variant="primary" onClick={() => go(STEP_ORDER[at + 1]!)} disabled={!!locked}>
+                {step === 'tally' && !tally ? 'Skip' : 'Next'}
+              </Button>
+            )}
+          </div>
+        )}
       </div>
     </section>
   );
@@ -605,122 +658,6 @@ function TextAreaField({
   );
 }
 
-/** Search, supplier, field and when it was learned, with chips for in use and switched off. */
-function RuleFilters({
-  filter,
-  onChange,
-  rules,
-  shown,
-}: {
-  filter: RuleFilter;
-  onChange: (f: RuleFilter) => void;
-  rules: LearnedRule[];
-  shown: number;
-}): ReactNode {
-  const counts = stateCounts(rules, filter);
-  const set = (part: Partial<RuleFilter>): void => onChange({ ...filter, ...part });
-  const suppliers = choices(rules, 'supplier_gstin');
-  const fields = choices(rules, 'field');
-  const current = ruleSortValue(filter.sort);
-  return (
-    <>
-      <div className="queue-tools user-tools">
-        <div className="search">
-          <label htmlFor="rule-search" className="sr-only">
-            Search learned corrections
-          </label>
-          <input
-            id="rule-search"
-            className="input"
-            type="search"
-            placeholder="Search GSTIN, field, or what was read or corrected"
-            value={filter.q}
-            maxLength={100}
-            onChange={(e) => set({ q: e.target.value })}
-            onKeyDown={(e) => {
-              if (e.key === 'Escape') set({ q: '' });
-            }}
-          />
-        </div>
-        {suppliers.length > 1 || filter.supplier ? (
-          <label className="sort">
-            <span className="muted small">Supplier</span>
-            <select className="input" value={filter.supplier} onChange={(e) => set({ supplier: e.target.value })}>
-              <option value="">All suppliers</option>
-              {suppliers.map(([g, n]) => (
-                <option key={g} value={g}>
-                  {g} ({n})
-                </option>
-              ))}
-            </select>
-          </label>
-        ) : null}
-        {fields.length > 1 || filter.field ? (
-          <label className="sort">
-            <span className="muted small">Field</span>
-            <select className="input" value={filter.field} onChange={(e) => set({ field: e.target.value })}>
-              <option value="">All fields</option>
-              {fields.map(([k, n]) => (
-                <option key={k} value={k}>
-                  {fieldLabel(k)} ({n})
-                </option>
-              ))}
-            </select>
-          </label>
-        ) : null}
-        <label className="sort">
-          <span className="muted small">Learned</span>
-          <select className="input" value={filter.created} onChange={(e) => set({ created: e.target.value as CreatedFilter })}>
-            {CREATED_FILTERS.map((o) => (
-              <option key={o.value} value={o.value}>
-                {o.label}
-              </option>
-            ))}
-          </select>
-        </label>
-        <label className="sort">
-          <span className="muted small">Sort</span>
-          <select className="input" value={current} onChange={(e) => set({ sort: ruleSortFrom(e.target.value) })}>
-            {RULE_SORTS.find((o) => o.value === current) ? null : <option value={current}>Column order</option>}
-            {RULE_SORTS.map((o) => (
-              <option key={o.value} value={o.value}>
-                {o.label}
-              </option>
-            ))}
-          </select>
-        </label>
-      </div>
-      <div className="chips user-chips" role="group" aria-label="In use or switched off">
-        {RULE_STATES.map((st) => {
-          const on = filter.state === st.value;
-          return (
-            <button
-              key={st.value}
-              type="button"
-              className={`chip${on ? ' chip-on' : ''}`}
-              aria-pressed={on}
-              title={st.title}
-              onClick={() => set({ state: st.value })}
-            >
-              {st.label}
-              <span className="chip-n">{counts[st.value]}</span>
-            </button>
-          );
-        })}
-        {isRuleFiltered(filter) ? (
-          <span className="user-shown muted small" role="status">
-            Showing {shown} of {rules.length}
-            {' · '}
-            <button type="button" className="link" onClick={() => onChange({ ...DEFAULT_RULE_FILTER, sort: filter.sort })}>
-              Clear filters
-            </button>
-          </span>
-        ) : null}
-      </div>
-    </>
-  );
-}
-
 /** Corrections remembered per supplier GSTIN; applied only when a new invoice has the same original reading. */
 function LearnedRules({ company }: { company: Company }): ReactNode {
   const { can, readOnly, notify } = useSession();
@@ -733,6 +670,8 @@ function LearnedRules({ company }: { company: Company }): ReactNode {
   const [filter, setFilter] = useState<RuleFilter>(DEFAULT_RULE_FILTER);
   const all = rules.data ?? [];
   const shown = useMemo(() => filterRules(all, filter), [all, filter]);
+  const set = (part: Partial<RuleFilter>): void => setFilter((f) => ({ ...f, ...part }));
+  const counts = stateCounts(all, filter);
   const heading = (label: string, by: RuleSortColumn, className?: string): ReactNode => (
     <SortHeading
       label={label}
@@ -752,16 +691,54 @@ function LearnedRules({ company }: { company: Company }): ReactNode {
     }
   };
   return (
-    <section className="card">
-      <h2>Learned corrections</h2>
+    <section className="learned-rules">
+      <h2>Corrections it remembers</h2>
       <p className="small muted">
-        When a reviewer corrects a supplier or buyer detail, or an item’s HSN/SAC or unit, and approves the invoice,
-        the correction is remembered for that supplier. It is applied to later invoices only when they read exactly
-        the same as before, and those values are marked “learned” in review.
+        A correction to a supplier’s details, HSN/SAC or unit is used again when that supplier’s next invoice reads
+        exactly the same. The value is then marked “Learned”.
       </p>
       <ErrorBox message={rules.error ?? error} onRetry={() => void rules.reload()} />
       {rules.data && all.length === 0 ? <Empty>No learned corrections yet.</Empty> : null}
-      {all.length > 0 ? <RuleFilters filter={filter} onChange={setFilter} rules={all} shown={shown.length} /> : null}
+      {all.length > 0 ? (
+        <ListTools
+          search={{ label: 'Search corrections', placeholder: 'GSTIN, field or value', value: filter.q, onChange: (q) => set({ q }) }}
+          tabs={{
+            label: 'In use or switched off',
+            value: filter.state,
+            options: RULE_STATES.map((x) => ({ ...x, n: counts[x.value] })),
+            onChange: (state) => set({ state }),
+          }}
+          filters={
+            <>
+              <PickFilter
+                label="Supplier"
+                value={filter.supplier}
+                options={[
+                  { value: '', label: 'All suppliers' },
+                  ...choices(all, 'supplier_gstin').map(([g, n]) => ({ value: g, label: `${g} (${n})` })),
+                ]}
+                onChange={(supplier) => set({ supplier })}
+              />
+              <PickFilter
+                label="Field"
+                value={filter.field}
+                options={[
+                  { value: '', label: 'All fields' },
+                  ...choices(all, 'field').map(([k, n]) => ({ value: k, label: `${fieldLabel(k)} (${n})` })),
+                ]}
+                onChange={(field) => set({ field })}
+              />
+              <PickFilter label="Learned" value={filter.created} options={CREATED_FILTERS} onChange={(created) => set({ created })} />
+              <PickSort value={ruleSortValue(filter.sort)} options={RULE_SORTS} onChange={(v) => set({ sort: ruleSortFrom(v) })} />
+            </>
+          }
+          on={countOn(!!filter.supplier, !!filter.field, filter.created !== 'any')}
+          total={all.length}
+          shown={shown.length}
+          filtered={isRuleFiltered(filter)}
+          onClear={() => setFilter((f) => ({ ...DEFAULT_RULE_FILTER, sort: f.sort }))}
+        />
+      ) : null}
       {all.length > 0 && shown.length === 0 ? (
         <Empty>
           {isRuleFiltered(filter) ? 'No learned correction matches these filters. ' : 'None in use. '}
@@ -776,7 +753,7 @@ function LearnedRules({ company }: { company: Company }): ReactNode {
             <tr>
               {heading('Supplier GSTIN', 'supplier')}
               {heading('Field', 'field')}
-              <th>Document reads</th>
+              <th>Reads</th>
               <th>Corrected to</th>
               {heading('Confirmed', 'confirmations', 'right')}
               {heading('Learned', 'created')}
@@ -825,121 +802,6 @@ function SetupChip({ c }: { c: Company }): ReactNode {
       title={setup === 'tally' ? `Tally file read ${formatDateTime(c.tally_masters?.imported_at ?? null)}` : undefined}>
       {text}
     </span>
-  );
-}
-
-/** Search, state, who works on it (Firm Admins) and sort, with setup chips that count within the other filters. */
-function CompanyFilters({
-  filter,
-  onChange,
-  companies,
-  staff,
-  shown,
-}: {
-  filter: CompanyFilter;
-  onChange: (f: CompanyFilter) => void;
-  companies: Company[];
-  /** Users a Firm Admin can filter by; empty for everyone else, who do not see who works on what. */
-  staff: Named[] | null;
-  shown: number;
-}): ReactNode {
-  const counts = setupCounts(companies, filter);
-  const set = (part: Partial<CompanyFilter>): void => onChange({ ...filter, ...part });
-  const states = statesIn(companies);
-  const sorts = COMPANY_SORTS.filter((o) => staff || !o.adminOnly);
-  const current = companySortValue(filter.sort);
-  return (
-    <>
-      <div className="queue-tools user-tools">
-        <div className="search">
-          <label htmlFor="company-search" className="sr-only">
-            Search companies
-          </label>
-          <input
-            id="company-search"
-            className="input"
-            type="search"
-            placeholder="Search name, other name, GSTIN or PAN"
-            value={filter.q}
-            maxLength={100}
-            onChange={(e) => set({ q: e.target.value })}
-            onKeyDown={(e) => {
-              if (e.key === 'Escape') set({ q: '' });
-            }}
-          />
-        </div>
-        {states.length > 1 || filter.state ? (
-          <label className="sort">
-            <span className="muted small">State</span>
-            <select className="input" value={filter.state} onChange={(e) => set({ state: e.target.value })}>
-              <option value="">All states</option>
-              {states.map((code) => (
-                <option key={code} value={code}>
-                  {code === NO_STATE ? 'No state yet' : stateLabel(code)}
-                </option>
-              ))}
-            </select>
-          </label>
-        ) : null}
-        {staff ? (
-          <label className="sort">
-            <span className="muted small">Who works on it</span>
-            <select
-              className="input"
-              value={filter.person}
-              onChange={(e) => set({ person: e.target.value })}
-              title="Firm Admins see every company; this picks the Users ticked for it"
-            >
-              <option value="">Anyone</option>
-              {staff.map((p) => (
-                <option key={p.id} value={p.id}>
-                  {p.name}
-                </option>
-              ))}
-              <option value={ONLY_ADMINS}>Only Firm Admins</option>
-            </select>
-          </label>
-        ) : null}
-        <label className="sort">
-          <span className="muted small">Sort</span>
-          <select className="input" value={current} onChange={(e) => set({ sort: companySortFrom(e.target.value) })}>
-            {sorts.find((o) => o.value === current) ? null : <option value={current}>Column order</option>}
-            {sorts.map((o) => (
-              <option key={o.value} value={o.value}>
-                {o.label}
-              </option>
-            ))}
-          </select>
-        </label>
-      </div>
-      <div className="chips user-chips" role="group" aria-label="Filter by Tally setup">
-        {SETUP_FILTERS.map((s) => {
-          const on = filter.setup === s.value;
-          return (
-            <button
-              key={s.value}
-              type="button"
-              className={`chip${on ? ' chip-on' : ''}`}
-              aria-pressed={on}
-              title={s.title}
-              onClick={() => set({ setup: s.value })}
-            >
-              {s.label}
-              <span className="chip-n">{counts[s.value]}</span>
-            </button>
-          );
-        })}
-        {isCompanyFiltered(filter) ? (
-          <span className="user-shown muted small" role="status">
-            Showing {shown} of {companies.length}
-            {' · '}
-            <button type="button" className="link" onClick={() => onChange({ ...DEFAULT_COMPANY_FILTER, sort: filter.sort })}>
-              Clear filters
-            </button>
-          </span>
-        ) : null}
-      </div>
-    </>
   );
 }
 
@@ -997,7 +859,7 @@ function DeleteCompanyDialog({
       >
         <Notice kind="error">
           This removes the company and <strong>everything kept for it on this server</strong>: its invoices and their
-          files, export files, batches, phone codes and learned corrections. It cannot be undone. Backups made earlier
+          files, export files, uploads, phone codes and learned corrections. It cannot be undone. Backups made earlier
           still hold it until they are pruned, and what was already imported into Tally is not affected.
         </Notice>
         <p className="small">
@@ -1031,9 +893,15 @@ export function CompaniesScreen(): ReactNode {
   const [unsaved, setUnsaved] = useState(false);
   const [filter, setFilter] = useState<CompanyFilter>(DEFAULT_COMPANY_FILTER);
   const shown = useMemo(() => filterCompanies(list.data ?? [], filter), [list.data, filter]);
-  const sortBy = (by: CompanySortColumn): void => setFilter((f) => ({ ...f, sort: toggleCompanySort(f.sort, by) }));
+  const set = (part: Partial<CompanyFilter>): void => setFilter((f) => ({ ...f, ...part }));
+  const counts = setupCounts(list.data ?? [], filter);
+  const states = statesIn(list.data ?? []);
   const heading = (label: string, by: CompanySortColumn): ReactNode => (
-    <SortHeading label={label} state={ariaSort(filter.sort, by)} onSort={() => sortBy(by)} />
+    <SortHeading
+      label={label}
+      state={ariaSort(filter.sort, by)}
+      onSort={() => setFilter((f) => ({ ...f, sort: toggleCompanySort(f.sort, by) }))}
+    />
   );
   const close = (): void => leave({ name: 'companies' });
 
@@ -1042,7 +910,7 @@ export function CompaniesScreen(): ReactNode {
     setError(null);
     try {
       await patch<Company>(`/api/companies/${c.id}`, { version: c.version, archived });
-      notify(archived ? `Archived ${c.name}. Tick Show archived to see it.` : `Restored ${c.name}.`, 'success');
+      notify(archived ? `Archived ${c.name}. It is kept: Filters can show it again.` : `Restored ${c.name}.`, 'success');
       await list.reload();
       await reloadCompanies();
     } catch (e) {
@@ -1061,8 +929,27 @@ export function CompaniesScreen(): ReactNode {
         {one.loading && !one.data && edit !== 'new' ? <Loading /> : null}
         {editing ? (
           <CompanyEditor
-            key={editing === 'new' ? 'new' : `${editing.id}:${editing.version}`}
+            key={editing === 'new' ? 'new' : editing.id}
             company={editing === 'new' ? null : editing}
+            learned={
+              editing === 'new' ? undefined : (
+                <>
+                  {editing.tally_masters ? (
+                    <CompanyMemory
+                      companyId={editing.id}
+                      version={editing.version}
+                      editable={canEdit}
+                      unsaved={unsaved}
+                      onChanged={() => {
+                        void one.reload();
+                        void list.reload();
+                      }}
+                    />
+                  ) : null}
+                  <LearnedRules company={editing} />
+                </>
+              )
+            }
             onCancel={close}
             onUnsaved={setUnsaved}
             onSaved={(c) => {
@@ -1074,19 +961,6 @@ export function CompaniesScreen(): ReactNode {
             }}
           />
         ) : null}
-        {editing && editing !== 'new' && editing.tally_masters ? (
-          <CompanyMemory
-            companyId={editing.id}
-            version={editing.version}
-            editable={canEdit}
-            unsaved={unsaved}
-            onChanged={() => {
-              void one.reload();
-              void list.reload();
-            }}
-          />
-        ) : null}
-        {editing && editing !== 'new' ? <LearnedRules company={editing} /> : null}
       </div>
     );
   }
@@ -1095,18 +969,12 @@ export function CompaniesScreen(): ReactNode {
     <div>
       <PageHeader
         title="Companies"
-        sub="The client companies whose invoices you process."
         actions={
-          <>
-            <label className="check">
-              <input type="checkbox" checked={showArchived} onChange={(e) => setShowArchived(e.target.checked)} /> Show archived
-            </label>
-            {canEdit ? (
-              <Button variant="primary" onClick={() => navigate({ name: 'companies', edit: 'new' })}>
-                New company
-              </Button>
-            ) : null}
-          </>
+          canEdit ? (
+            <Button variant="primary" onClick={() => navigate({ name: 'companies', edit: 'new' })}>
+              New company
+            </Button>
+          ) : null
         }
       />
       {deleting ? (
@@ -1130,78 +998,117 @@ export function CompaniesScreen(): ReactNode {
             : 'No companies yet. Add one with New company, or ask a Firm Admin to give you the companies you work on.'}
         </Empty>
       ) : null}
-      {list.data && list.data.length > 0 ? (
-        <CompanyFilters
-          filter={filter}
-          onChange={setFilter}
-          companies={list.data}
-          staff={isAdmin ? staff : null}
+      {list.data ? (
+        <ListTools
+          search={{ label: 'Search companies', placeholder: 'Name, GSTIN or PAN', value: filter.q, onChange: (q) => set({ q }) }}
+          filters={
+            <>
+              <PickFilter
+                label="Tally setup"
+                value={filter.setup}
+                options={SETUP_FILTERS.map((x) => ({ value: x.value, label: `${x.label} (${counts[x.value]})` }))}
+                onChange={(setup) => set({ setup })}
+              />
+              {states.length > 1 || filter.state ? (
+                <PickFilter
+                  label="State"
+                  value={filter.state}
+                  options={[
+                    { value: '', label: 'All states' },
+                    ...states.map((code) => ({ value: code, label: code === NO_STATE ? 'No state yet' : stateLabel(code) })),
+                  ]}
+                  onChange={(state) => set({ state })}
+                />
+              ) : null}
+              {isAdmin ? (
+                <PickFilter
+                  label="Who works on it"
+                  value={filter.person}
+                  options={[
+                    { value: '', label: 'Anyone' },
+                    ...staff.map((p) => ({ value: p.id, label: p.name })),
+                    { value: ONLY_ADMINS, label: 'Only Firm Admins' },
+                  ]}
+                  onChange={(person) => set({ person })}
+                />
+              ) : null}
+              <label className="check">
+                <input type="checkbox" checked={showArchived} onChange={(e) => setShowArchived(e.target.checked)} /> Show
+                archived companies
+              </label>
+              <PickSort
+                value={companySortValue(filter.sort)}
+                options={COMPANY_SORTS.filter((o) => isAdmin || !o.adminOnly)}
+                onChange={(v) => set({ sort: companySortFrom(v) })}
+              />
+            </>
+          }
+          on={countOn(filter.setup !== 'all', !!filter.state, !!filter.person, showArchived)}
+          total={list.data.length}
           shown={shown.length}
+          filtered={isCompanyFiltered(filter)}
+          onClear={() => setFilter((f) => ({ ...DEFAULT_COMPANY_FILTER, sort: f.sort }))}
+          always
         />
       ) : null}
-      {list.data && list.data.length > 0 && shown.length === 0 ? (
-        <Empty>
-          No company matches these filters.{' '}
-          <button type="button" className="link" onClick={() => setFilter({ ...DEFAULT_COMPANY_FILTER, sort: filter.sort })}>
-            Clear filters
-          </button>
-        </Empty>
-      ) : null}
+      {list.data && list.data.length > 0 && shown.length === 0 ? <Empty>No company matches.</Empty> : null}
       {shown.length > 0 ? (
         <table className="table">
           <thead>
             <tr>
               {heading('Name', 'name')}
-              <th>GSTINs</th>
-              {heading('State', 'state')}
+              <th>GSTIN</th>
               {heading('Tally setup', 'setup')}
               {isAdmin ? heading('Who works on it', 'people') : null}
-              <th>
-                <span className="sr-only">Actions</span>
+              <th className="col-more">
+                <span className="sr-only">More</span>
               </th>
             </tr>
           </thead>
           <tbody>
-            {shown.map((c) => (
-              <tr key={c.id} className={c.archived ? 'row-muted' : undefined}>
+            {shown.map((c) => {
+              const openIt = (): void => void navigate({ name: 'companies', edit: c.id });
+              const row = rowOpens(openIt);
+              return (
+              <tr key={c.id} {...row} className={`${row.className}${c.archived ? ' row-muted' : ''}`}>
                 <td>
-                  {c.name}
+                  <button type="button" className="link row-name" onClick={openIt}>
+                    {c.name}
+                  </button>
                   {c.archived ? <span className="badge">Archived</span> : null}
                   {c.aliases.length ? <div className="muted small">{c.aliases.join(', ')}</div> : null}
                 </td>
-                <td className="mono">{c.gstins.join(', ') || '—'}</td>
-                <td title={!c.state_code && stateOf(c) ? 'From the GSTIN' : undefined}>
-                  {stateOf(c) ? stateLabel(stateOf(c) ?? '') : '—'}
+                <td>
+                  <span className="mono">{c.gstins.join(', ') || 'None yet'}</span>
+                  {stateOf(c) ? <div className="muted small">{stateLabel(stateOf(c) ?? '')}</div> : null}
                 </td>
                 <td>
                   <SetupChip c={c} />
                 </td>
                 {isAdmin ? <td className="access-cell">{peopleSummary(c.people, staff)}</td> : null}
-                <td className="right nowrap">
-                  <span className="row-actions">
-                    {canEdit ? (
-                      <Button
-                        small
-                        variant="ghost"
-                        busy={busy === c.id}
-                        onClick={() => void setArchived(c, !c.archived)}
-                        title={c.archived ? 'Show it again in the company list' : 'Hide it from the company list; nothing is deleted'}
-                      >
-                        {c.archived ? 'Restore' : 'Archive'}
-                      </Button>
-                    ) : null}
-                    <IconButton
-                      icon={canEdit ? 'edit' : 'eye'}
-                      label={`${canEdit ? 'Edit' : 'View'} ${c.name}`}
-                      onClick={() => navigate({ name: 'companies', edit: c.id })}
-                    />
-                    {can('manage_settings') ? (
-                      <IconButton icon="trash" danger label={`Delete ${c.name}`} onClick={() => setDeleting(c)} />
-                    ) : null}
-                  </span>
+                <td className="col-more">
+                  <MenuButton
+                    label={`More for ${c.name}`}
+                    busy={busy === c.id}
+                    items={[
+                      canEdit && {
+                        label: c.archived ? 'Restore' : 'Archive',
+                        icon: c.archived ? 'undo' : 'folder',
+                        hint: c.archived ? 'Show it in the company list again' : 'Hide it; nothing is deleted',
+                        onSelect: () => void setArchived(c, !c.archived),
+                      },
+                      can('manage_settings') && {
+                        label: 'Delete…',
+                        icon: 'trash',
+                        danger: true,
+                        onSelect: () => setDeleting(c),
+                      },
+                    ]}
+                  />
                 </td>
               </tr>
-            ))}
+              );
+            })}
           </tbody>
         </table>
       ) : null}

@@ -202,6 +202,20 @@ describe('fields to check', () => {
     expect(attentionPaths(doc, issues, { 'buyer.legal_name': 'X' })).not.toContain('buyer.legal_name');
   });
 
+  it('does not ask for what the invoice does not need', () => {
+    const bill = (totals: Record<string, Field>, items: Record<string, Field>[] = []): string[] =>
+      attentionPaths({ ...doc, totals: { ...totals }, items } as unknown as ExtractedInvoice, new Map()).filter((p) => /^(totals|items)/.test(p));
+    const no = field(null);
+    expect(bill({ cgst: no, sgst: no, igst: field('180.00') })).toEqual([]);
+    expect(bill({ cgst: field('90.00'), sgst: field('90.00'), igst: no })).toEqual([]);
+    expect(bill({ cgst: field('90.00'), utgst: field('90.00'), sgst: no, igst: no })).toEqual([]);
+    // half of a pair, or no tax at all, still needs a look
+    expect(bill({ cgst: field('90.00'), sgst: no, igst: no })).toEqual(['totals.sgst', 'totals.igst']);
+    expect(bill({ cgst: no, sgst: no, igst: no })).toEqual(['totals.cgst', 'totals.sgst', 'totals.igst']);
+    expect(bill({}, [{ taxable_value: field('100.00'), line_total: no }])).toEqual([]);
+    expect(bill({}, [{ taxable_value: no, line_total: no }])).toEqual(['items.0.taxable_value', 'items.0.line_total']);
+  });
+
   it('steps forward and back, wrapping around', () => {
     const order = fieldOrder(doc);
     const att = attentionPaths(doc, new Map());

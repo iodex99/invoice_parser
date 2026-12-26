@@ -245,38 +245,38 @@ export function issueTarget(issue: Issue, inv: ExtractedInvoice | null): string 
 }
 
 export const DOC_STATUS_LABEL: Record<DocumentStatus, string> = {
-  queued: 'Queued',
-  processing: 'Processing',
-  needs_review: 'Needs review',
-  auto_ready: 'Auto-ready',
-  blocked: 'Blocked',
+  queued: 'Waiting',
+  processing: 'Being read',
+  needs_review: 'To check',
+  auto_ready: 'Ready to approve',
+  blocked: 'Must be fixed',
   approved: 'Approved',
   rejected: 'Rejected',
   duplicate: 'Duplicate',
-  excluded: 'Excluded',
+  excluded: 'Not an invoice',
   exported: 'Exported',
-  failed: 'Failed',
-  password_required: 'Password needed',
-  unsupported: 'Unsupported',
+  failed: 'Could not be read',
+  password_required: 'Needs its password',
+  unsupported: 'Wrong file type',
 };
 
 export const STATUS_LABEL: Record<FieldStatus, string> = {
-  ok: 'OK',
-  uncertain: 'Uncertain',
-  missing: 'Missing',
-  invalid: 'Invalid',
-  conflict: 'Conflict',
+  ok: 'Clear',
+  uncertain: 'Check this',
+  missing: 'Not found',
+  invalid: 'Looks wrong',
+  conflict: 'Two readings',
   corrected: 'Corrected',
 };
 
 export const METHOD_LABEL: Record<Method, string> = {
-  pdf_text: 'PDF text',
-  ocr: 'OCR',
-  qr: 'QR',
-  derived: 'Derived',
+  pdf_text: 'From the PDF',
+  ocr: 'From the scan',
+  qr: 'From the QR code',
+  derived: 'Worked out',
   learned: 'Learned',
-  config: 'Config',
-  user: 'User',
+  config: 'From settings',
+  user: 'Typed in',
 };
 
 // ------------------------------------------------------------------------------------------ form layout
@@ -447,6 +447,26 @@ const SECONDARY: ReadonlySet<string> = new Set(
   GROUPS.flatMap((g) => g.fields.filter((f) => f.secondary).map((f) => `${g.root}.${f.key}`)),
 );
 
+const has = (inv: ExtractedInvoice, path: string): boolean => {
+  const f = getField(inv, path);
+  const v = f ? effectiveValue(f) : null;
+  return v !== null && v !== '' && Number(v) !== 0;
+};
+
+/**
+ * Nothing is missing when the invoice does not need the value: CGST and SGST on a bill that charges IGST (and the
+ * other way round), or a line's total when its taxable value was read.
+ */
+function notNeeded(inv: ExtractedInvoice, path: string): boolean {
+  const [igst, cgst] = [has(inv, 'totals.igst'), has(inv, 'totals.cgst')];
+  const [sgst, utgst] = [has(inv, 'totals.sgst'), has(inv, 'totals.utgst')];
+  if (path === 'totals.cgst') return igst && !sgst && !utgst;
+  if (path === 'totals.sgst') return igst ? !cgst : utgst;
+  if (path === 'totals.igst') return cgst && (sgst || utgst);
+  const line = /^items\.(\d+)\.line_total$/.exec(path);
+  return !!line && has(inv, `items.${line[1]}.taxable_value`);
+}
+
 /**
  * Fields a reviewer still has to look at, in form order: a doubtful reading (uncertain, missing, invalid,
  * conflicting) not yet resolved by the reviewer, or a field with an error or warning. An empty optional field with
@@ -463,7 +483,7 @@ export function attentionPaths(
     if (sev === 'error' || sev === 'warning') return true;
     const f = getField(inv, path);
     if (!f || f.user_value !== null || !DOUBTFUL.has(f.status)) return false;
-    return !(f.status === 'missing' && (SECONDARY.has(path) || OFTEN_ABSENT.test(path)));
+    return !(f.status === 'missing' && (SECONDARY.has(path) || OFTEN_ABSENT.test(path) || notNeeded(inv!, path)));
   });
 }
 
@@ -474,4 +494,16 @@ export function nextAttention(order: string[], attention: string[], current: str
   if (dir === 1) return attention.find((p) => order.indexOf(p) > at) ?? attention[0]!;
   const before = attention.filter((p) => at < 0 || order.indexOf(p) < at);
   return before[before.length - 1] ?? attention[attention.length - 1]!;
+}
+
+const HEAD_LABEL = new Map<string, string>(
+  GROUPS.flatMap((g) => g.fields.map((f) => [`${g.root}.${f.key}`, g.root === 'document' || g.root === 'totals' ? f.label : `${g.title} ${f.label}`] as const)),
+);
+const ITEM_LABEL = new Map(ITEM_COLUMNS.map((c) => [c.key, c.label]));
+
+/** A field in words: "Supplier GSTIN", "Line 3 GST %". */
+export function pathLabel(path: string): string {
+  const m = /^items\.(\d+)\.(\w+)$/.exec(path);
+  if (m) return `Line ${Number(m[1]) + 1} ${ITEM_LABEL.get(m[2]!) ?? m[2]!.replace(/_/g, ' ')}`;
+  return HEAD_LABEL.get(path) ?? path.replace(/^.*\./, '').replace(/_/g, ' ');
 }

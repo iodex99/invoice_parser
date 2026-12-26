@@ -1,5 +1,6 @@
 import type { DocumentStatus, FieldStatus, Method } from '@invoice-parser/shared-types';
-import { useEffect, useId, useRef, useState, type ButtonHTMLAttributes, type ReactNode } from 'react';
+import { useEffect, useId, useRef, useState, type ButtonHTMLAttributes, type MouseEvent, type ReactNode } from 'react';
+import { createPortal } from 'react-dom';
 import { DOC_STATUS_LABEL, METHOD_LABEL, STATUS_LABEL } from '../lib/fields';
 import { createGate } from '../lib/gate';
 import { Icon, type IconName } from './Icon';
@@ -140,12 +141,13 @@ export function Modal({
   useEffect(() => {
     const prev = document.activeElement as HTMLElement | null;
     const first = ref.current?.querySelector<HTMLElement>(
-      'input, select, textarea, button:not([data-close]), [tabindex]:not([tabindex="-1"])',
+      'input:enabled, select:enabled, textarea:enabled, button:enabled:not([data-close]), [tabindex]:not([tabindex="-1"])',
     );
     (first ?? ref.current)?.focus();
     return () => prev?.focus?.();
   }, []);
-  return (
+  // on the page itself: inside a screen it would be placed, dimmed and cut by the screen's own box
+  return createPortal(
     <div className="modal-backdrop" onMouseDown={(e) => closable && e.target === e.currentTarget && onClose()}>
       <div
         ref={ref}
@@ -189,7 +191,8 @@ export function Modal({
         <div className="modal-body">{children}</div>
         {footer ? <div className="modal-foot">{footer}</div> : null}
       </div>
-    </div>
+    </div>,
+    document.body,
   );
 }
 
@@ -389,6 +392,19 @@ export function PageHeader({
       {actions ? <div className="actions">{actions}</div> : null}
     </div>
   );
+}
+
+/** Makes a whole table row open its item. Buttons, boxes and links in the row keep their own click, and dragging to
+ * select text does not open it. The row still needs a real link or button for the keyboard. */
+export function rowOpens(open: () => void): { className: string; onClick: (e: MouseEvent<HTMLElement>) => void } {
+  return {
+    className: 'row-open',
+    onClick: (e) => {
+      if ((e.target as HTMLElement).closest('button, a, input, select, textarea, label, summary, [role="menu"]')) return;
+      if (window.getSelection()?.toString()) return;
+      open();
+    },
+  };
 }
 
 /** A table heading that sorts by its column; clicking again turns the order round. */

@@ -85,14 +85,14 @@ export function ExportChoicesDialog({
             Cancel
           </Button>
           <Button variant="primary" busy={busy} disabled={!!blocked} onClick={() => onExport(toChoices(plan, a))}>
-            Make the Excel file ({formatCount(count)})
+            Make the file ({formatCount(count)})
           </Button>
         </>
       }
     >
       <p className="small">
-        Every client keeps TallyPrime its own way. The answers usual for <strong>{companyName}</strong> are chosen;
-        they apply to this export only, unless you tick the box at the end.
+        The usual answers for <strong>{companyName}</strong> are chosen. A change is for this export only, unless you
+        tick the box at the end.
       </p>
       {plan.unclassified ? (
         <Notice kind="warning">
@@ -239,8 +239,8 @@ export function ExportChoicesDialog({
 
       {!plan.tally_read ? (
         <div className="hint">
-          This company’s Tally files were not read, so its godowns, voucher types and TDS are not known. Read them in
-          Companies to be asked about those too.
+          This company’s Tally files have not been added, so its godowns, voucher types and TDS are not known (Companies,
+          Tally files).
         </div>
       ) : null}
 

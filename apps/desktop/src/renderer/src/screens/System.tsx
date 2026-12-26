@@ -1,7 +1,6 @@
 import type {
   AuditEntry,
   AuditVerify,
-  BackupInfo,
   BackupList,
   License,
   LicenseSeats,
@@ -12,6 +11,7 @@ import type {
 import { useEffect, useId, useMemo, useRef, useState, type FormEvent, type ReactNode } from 'react';
 import { errorMessage, get, post } from '../api';
 import { DateField } from '../components/DateField';
+import { ListTools, PickFilter, PickSort } from '../components/ListTools';
 import { UpdateProgress } from '../components/UpdateProgress';
 import {
   Button,
@@ -40,7 +40,6 @@ import {
   toggleBackupSort,
   type BackupFilter,
   type BackupSortColumn,
-  type CreatedFilter,
 } from '../lib/backupList';
 import {
   AUDIT_ORDERS,
@@ -49,11 +48,10 @@ import {
   auditQuery,
   isAuditFiltered,
   type AuditFilter,
-  type AuditOrder,
-  type AuditPeriod,
 } from '../lib/auditFilter';
-import { useLoad } from '../hooks';
+import { useInterval, useLoad } from '../hooks';
 import { formatBytes, formatDateTime } from '../lib/format';
+import { countOn } from '../lib/listTools';
 import {
   DEFAULT_SEAT_FILTER,
   SEAT_FILTERS,
@@ -85,100 +83,6 @@ import { useSession } from '../state/session';
 
 // ------------------------------------------------------------------------------------------ audit
 const AUDIT_PAGE = 100;
-
-/** Search, area, person, period and order. The service filters the whole log, not only the entries shown. */
-function AuditFilters({
-  filter,
-  onChange,
-  people,
-  dateError,
-}: {
-  filter: AuditFilter;
-  onChange: (f: AuditFilter) => void;
-  people: string[];
-  dateError: string | null;
-}): ReactNode {
-  const set = (part: Partial<AuditFilter>): void => onChange({ ...filter, ...part });
-  return (
-    <>
-      <div className="queue-tools user-tools">
-        <div className="search">
-          <label htmlFor="audit-search" className="sr-only">
-            Search the audit log
-          </label>
-          <input
-            id="audit-search"
-            className="input"
-            type="search"
-            placeholder="Search names, reasons, actions or ids"
-            value={filter.q}
-            maxLength={100}
-            onChange={(e) => set({ q: e.target.value })}
-            onKeyDown={(e) => {
-              if (e.key === 'Escape') set({ q: '' });
-            }}
-          />
-        </div>
-        <label className="sort">
-          <span className="muted small">Area</span>
-          <select className="input" value={filter.area} onChange={(e) => set({ area: e.target.value })}>
-            {ACTION_GROUPS.map((g) => (
-              <option key={g.prefix} value={g.prefix}>
-                {g.label}
-              </option>
-            ))}
-          </select>
-        </label>
-        <label className="sort">
-          <span className="muted small">Person</span>
-          <select className="input" value={filter.user} onChange={(e) => set({ user: e.target.value })}>
-            <option value="">Anyone</option>
-            {people.map((u) => (
-              <option key={u} value={u}>
-                {u}
-              </option>
-            ))}
-          </select>
-        </label>
-        <label className="sort">
-          <span className="muted small">When</span>
-          <select className="input" value={filter.period} onChange={(e) => set({ period: e.target.value as AuditPeriod })}>
-            {AUDIT_PERIODS.map((o) => (
-              <option key={o.value} value={o.value}>
-                {o.label}
-              </option>
-            ))}
-          </select>
-        </label>
-        <label className="sort">
-          <span className="muted small">Sort</span>
-          <select className="input" value={filter.order} onChange={(e) => set({ order: e.target.value as AuditOrder })}>
-            {AUDIT_ORDERS.map((o) => (
-              <option key={o.value} value={o.value}>
-                {o.label}
-              </option>
-            ))}
-          </select>
-        </label>
-      </div>
-      {filter.period === 'dates' ? (
-        <div className="row gap end wrap audit-dates">
-          <DateField label="From" value={filter.from} onChange={(v) => set({ from: v })} />
-          <DateField label="To" value={filter.to} onChange={(v) => set({ to: v })} />
-        </div>
-      ) : null}
-      <ErrorBox message={dateError} />
-      {isAuditFiltered(filter) ? (
-        <p className="small muted" role="status">
-          Showing entries that match these filters ·{' '}
-          <button type="button" className="link" onClick={() => onChange({ ...DEFAULT_AUDIT_FILTER, order: filter.order })}>
-            Clear filters
-          </button>
-        </p>
-      ) : null}
-    </>
-  );
-}
 
 export function AuditScreen(): ReactNode {
   const [rows, setRows] = useState<AuditEntry[]>([]);
@@ -236,73 +140,90 @@ export function AuditScreen(): ReactNode {
   };
 
   const oldest = filter.order === 'oldest';
+  const set = (part: Partial<AuditFilter>): void => setFilter((f) => ({ ...f, ...part }));
+  const clear = (): void => setFilter((f) => ({ ...DEFAULT_AUDIT_FILTER, order: f.order }));
   return (
     <div>
       <PageHeader
         title="Audit log"
-        sub="Every sign-in, change, decision and export, chained so that tampering is detectable."
+        sub="Every sign-in, change, decision and export."
         actions={
-          <Button busy={verifying} onClick={() => void runVerify()}>
-            Verify chain
+          <Button busy={verifying} onClick={() => void runVerify()} title="The entries are chained, so a changed or removed one shows">
+            Check for tampering
           </Button>
         }
       />
       {verify ? (
         verify.intact ? (
-          <Notice kind="success">The audit chain is intact: no entry has been changed or removed.</Notice>
+          <Notice kind="success">No entry has been changed or removed.</Notice>
         ) : (
           <Notice kind="error">
-            The audit chain is broken at entry #{verify.first_broken_id}. Entries from there on may have been altered.
+            The log was altered at entry #{verify.first_broken_id}: entries from there on cannot be trusted.
             Report this to the Firm Admin.
           </Notice>
         )
       ) : null}
-      <AuditFilters
-        filter={filter}
-        onChange={setFilter}
-        people={people.data ?? []}
-        dateError={'error' in asked ? asked.error : null}
+      <ListTools
+        always
+        search={{ label: 'Search the audit log', placeholder: 'Name, reason or action', value: filter.q, onChange: (v) => set({ q: v }) }}
+        filters={
+          <>
+            <PickFilter
+              label="Area"
+              value={filter.area}
+              options={ACTION_GROUPS.map((g) => ({ value: g.prefix, label: g.label }))}
+              onChange={(area) => set({ area })}
+            />
+            <PickFilter
+              label="Person"
+              value={filter.user}
+              options={[{ value: '', label: 'Anyone' }, ...(people.data ?? []).map((u) => ({ value: u, label: u }))]}
+              onChange={(user) => set({ user })}
+            />
+            <PickFilter label="When" value={filter.period} options={AUDIT_PERIODS} onChange={(period) => set({ period })} />
+            {filter.period === 'dates' ? (
+              <div className="lt-dates">
+                <DateField label="From" value={filter.from} onChange={(v) => set({ from: v })} />
+                <DateField label="To" value={filter.to} onChange={(v) => set({ to: v })} />
+              </div>
+            ) : null}
+            <PickFilter label="Sort by" value={filter.order} options={AUDIT_ORDERS} onChange={(order) => set({ order })} />
+          </>
+        }
+        on={countOn(filter.area !== DEFAULT_AUDIT_FILTER.area, !!filter.user, filter.period !== DEFAULT_AUDIT_FILTER.period)}
+        total={rows.length}
+        filtered={isAuditFiltered(filter)}
+        filteredBy="your choices"
+        onClear={clear}
       />
+      <ErrorBox message={'error' in asked ? asked.error : null} />
       <ErrorBox message={error} />
       {rows.length === 0 && loading ? <Loading /> : null}
       {rows.length === 0 && !loading && query ? (
-        isAuditFiltered(filter) ? (
-          <Empty>
-            No entries match these filters.{' '}
-            <button type="button" className="link" onClick={() => setFilter({ ...DEFAULT_AUDIT_FILTER, order: filter.order })}>
-              Clear filters
-            </button>
-          </Empty>
-        ) : (
-          <Empty>No entries.</Empty>
-        )
+        <Empty>{isAuditFiltered(filter) ? 'No entry matches.' : 'No entries.'}</Empty>
       ) : null}
       {rows.length ? (
         <table className="table">
           <thead>
             <tr>
-              <th>#</th>
               <SortHeading
                 label="When"
                 state={oldest ? 'ascending' : 'descending'}
                 onSort={() => setFilter((f) => ({ ...f, order: oldest ? 'newest' : 'oldest' }))}
               />
-              <th>User</th>
-              <th>Action</th>
-              <th>Entity</th>
+              <th>Who</th>
+              <th>What</th>
               <th>Details</th>
             </tr>
           </thead>
           <tbody>
             {rows.map((r) => (
               <tr key={r.id}>
-                <td className="muted">{r.id}</td>
-                <td className="nowrap">{formatDateTime(r.ts)}</td>
-                <td>{r.user ?? '—'}</td>
-                <td title={r.action}>{actionLabel(r.action)}</td>
-                <td className="small">
-                  {r.entity ?? ''} {r.entity_id ? <span className="mono muted">{r.entity_id.slice(0, 8)}</span> : null}
+                <td className="nowrap" title={`Entry #${r.id}`}>
+                  {formatDateTime(r.ts)}
                 </td>
+                <td>{r.user ?? '—'}</td>
+                <td title={[r.action, r.entity, r.entity_id].filter(Boolean).join(' · ')}>{actionLabel(r.action)}</td>
                 <td className="small break" title={r.details ? JSON.stringify(r.details) : undefined}>
                   {describeDetails(r.details)}
                 </td>
@@ -313,7 +234,7 @@ export function AuditScreen(): ReactNode {
       ) : null}
       {more && rows.length ? (
         <Button busy={loading} onClick={() => void load(rows[rows.length - 1]!.id)}>
-          {oldest ? 'Load later entries' : 'Load older entries'}
+          {oldest ? 'Show later entries' : 'Show older entries'}
         </Button>
       ) : null}
     </div>
@@ -321,96 +242,8 @@ export function AuditScreen(): ReactNode {
 }
 
 // ------------------------------------------------------------------------------------------ backups
-/** Search, how it was made, when and sort, with chips that count within the other filters. */
-function BackupFilters({
-  filter,
-  onChange,
-  backups,
-  shown,
-}: {
-  filter: BackupFilter;
-  onChange: (f: BackupFilter) => void;
-  backups: BackupInfo[];
-  shown: number;
-}): ReactNode {
-  const counts = kindCounts(backups, filter);
-  const set = (part: Partial<BackupFilter>): void => onChange({ ...filter, ...part });
-  const current = backupSortValue(filter.sort);
-  return (
-    <>
-      <div className="queue-tools user-tools">
-        <div className="search">
-          <label htmlFor="backup-search" className="sr-only">
-            Search backups
-          </label>
-          <input
-            id="backup-search"
-            className="input"
-            type="search"
-            placeholder="Search name or date, e.g. 14-12-2026"
-            value={filter.q}
-            maxLength={100}
-            onChange={(e) => set({ q: e.target.value })}
-            onKeyDown={(e) => {
-              if (e.key === 'Escape') set({ q: '' });
-            }}
-          />
-        </div>
-        <label className="sort">
-          <span className="muted small">Created</span>
-          <select className="input" value={filter.created} onChange={(e) => set({ created: e.target.value as CreatedFilter })}>
-            {CREATED_FILTERS.map((o) => (
-              <option key={o.value} value={o.value}>
-                {o.label}
-              </option>
-            ))}
-          </select>
-        </label>
-        <label className="sort">
-          <span className="muted small">Sort</span>
-          <select className="input" value={current} onChange={(e) => set({ sort: backupSortFrom(e.target.value) })}>
-            {BACKUP_SORTS.find((o) => o.value === current) ? null : <option value={current}>Column order</option>}
-            {BACKUP_SORTS.map((o) => (
-              <option key={o.value} value={o.value}>
-                {o.label}
-              </option>
-            ))}
-          </select>
-        </label>
-      </div>
-      <div className="chips user-chips" role="group" aria-label="Filter by how the backup was made">
-        {KIND_FILTERS.map((k) => {
-          const on = filter.kind === k.value;
-          return (
-            <button
-              key={k.value}
-              type="button"
-              className={`chip${on ? ' chip-on' : ''}`}
-              aria-pressed={on}
-              title={k.title}
-              onClick={() => set({ kind: k.value })}
-            >
-              {k.label}
-              <span className="chip-n">{counts[k.value]}</span>
-            </button>
-          );
-        })}
-        {isBackupFiltered(filter) ? (
-          <span className="user-shown muted small" role="status">
-            Showing {shown} of {backups.length}
-            {' · '}
-            <button type="button" className="link" onClick={() => onChange({ ...DEFAULT_BACKUP_FILTER, sort: filter.sort })}>
-              Clear filters
-            </button>
-          </span>
-        ) : null}
-      </div>
-    </>
-  );
-}
-
 export function BackupsScreen(): ReactNode {
-  const { readOnly, notify } = useSession();
+  const { notify } = useSession();
   const list = useLoad(() => get<BackupList>('/api/backups'), []);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -438,12 +271,14 @@ export function BackupsScreen(): ReactNode {
     }
   };
   const d = list.data;
+  const set = (part: Partial<BackupFilter>): void => setFilter((f) => ({ ...f, ...part }));
+  const counts = kindCounts(d?.backups ?? [], filter);
   return (
     <div>
       <PageHeader
         title="Backups"
         actions={
-          <Button variant="primary" busy={busy} disabled={readOnly} onClick={() => void create()}>
+          <Button variant="primary" busy={busy} onClick={() => void create()}>
             Back up now
           </Button>
         }
@@ -453,54 +288,57 @@ export function BackupsScreen(): ReactNode {
       {d ? (
         <>
           <section className="card">
-            <dl className="kv">
-              <dt>Folder on the server</dt>
-              <dd className="mono break">{d.folder}</dd>
-              <dt>Automatic backups</dt>
-              <dd>
-                {d.automatic_every_hours > 0
-                  ? `Every ${d.automatic_every_hours} hours, keeping the last ${d.keep_automatic}`
-                  : 'Off'}
-              </dd>
-            </dl>
-            <p className="small muted">
-              Copy this folder to an external drive or another machine regularly; a backup on the same disk does not
-              protect against disk failure.
+            <p>
+              {d.automatic_every_hours > 0
+                ? `Made by itself every ${d.automatic_every_hours} hours; the last ${d.keep_automatic} are kept.`
+                : 'Automatic backups are off.'}{' '}
+              <strong>Copy this folder to another drive regularly</strong>, in case this disk fails:
             </p>
+            <div className="mono small break select-all">{d.folder}</div>
           </section>
           {d.backups.length === 0 ? <Empty>No backups yet.</Empty> : null}
-          {d.backups.length > 0 ? (
-            <BackupFilters filter={filter} onChange={setFilter} backups={d.backups} shown={shown.length} />
-          ) : null}
-          {d.backups.length > 0 && shown.length === 0 ? (
-            <Empty>
-              No backup matches these filters.{' '}
-              <button type="button" className="link" onClick={() => setFilter({ ...DEFAULT_BACKUP_FILTER, sort: filter.sort })}>
-                Clear filters
-              </button>
-            </Empty>
-          ) : null}
+          <ListTools
+            search={{ label: 'Search backups', placeholder: 'Name or date', value: filter.q, onChange: (q) => set({ q }) }}
+            tabs={{
+              label: 'How it was made',
+              value: filter.kind,
+              options: KIND_FILTERS.map((k) => ({ ...k, n: counts[k.value] })),
+              onChange: (kind) => set({ kind }),
+            }}
+            filters={
+              <>
+                <PickFilter label="Made" value={filter.created} options={CREATED_FILTERS} onChange={(created) => set({ created })} />
+                <PickSort value={backupSortValue(filter.sort)} options={BACKUP_SORTS} onChange={(v) => set({ sort: backupSortFrom(v) })} />
+              </>
+            }
+            on={countOn(filter.created !== 'any')}
+            total={d.backups.length}
+            shown={shown.length}
+            filtered={isBackupFiltered(filter)}
+            onClear={() => setFilter((f) => ({ ...DEFAULT_BACKUP_FILTER, sort: f.sort }))}
+          />
+          {d.backups.length > 0 && shown.length === 0 ? <Empty>No backup matches.</Empty> : null}
           {shown.length > 0 ? (
             <table className="table">
               <thead>
                 <tr>
-                  <th>Name</th>
-                  <th>Made</th>
-                  {heading('Created', 'created')}
+                  {heading('Made', 'created')}
+                  <th>How</th>
                   {heading('Size', 'size', 'right')}
                   {heading('Files', 'files', 'right')}
-                  <th>Schema</th>
+                  <th>Name</th>
                 </tr>
               </thead>
               <tbody>
                 {shown.map((b) => (
                   <tr key={b.name}>
-                    <td className="mono small">{b.name}</td>
+                    <td className="nowrap">{formatDateTime(b.created_at)}</td>
                     <td>{KIND_LABEL[kindOf(b.name)]}</td>
-                    <td>{formatDateTime(b.created_at)}</td>
                     <td className="right">{formatBytes(b.size_bytes)}</td>
                     <td className="right">{b.files}</td>
-                    <td className="mono small">{b.schema_revision ?? '—'}</td>
+                    <td className="mono small" title={`Database version ${b.schema_revision ?? 'not known'}`}>
+                      {b.name}
+                    </td>
                   </tr>
                 ))}
               </tbody>
@@ -527,12 +365,12 @@ const STATE_TEXT: Record<LicenseState, { label: string; kind: 'success' | 'warni
 /** Who holds a licensed seat now: the same rule sign-in enforces when the seats run out. Firm Admin only. */
 function SeatList({ seats: licensed }: { seats: number | null | undefined }): ReactNode {
   const data = useLoad(() => get<LicenseSeats>('/api/license/seats'), []);
+  useInterval(() => void data.reload(), 30_000);
   const [filter, setFilter] = useState<SeatFilter>(DEFAULT_SEAT_FILTER);
   const set = (part: Partial<SeatFilter>): void => setFilter((f) => ({ ...f, ...part }));
   const people = data.data?.people ?? [];
   const shown = useMemo(() => filterSeats(people, filter), [people, filter]);
   const counts = seatCounts(people, filter);
-  const current = seatSortValue(filter.sort);
   const limit = data.data?.seats ?? licensed ?? null;
   const heading = (label: string, by: SeatSortColumn, className?: string): ReactNode => (
     <SortHeading
@@ -544,100 +382,47 @@ function SeatList({ seats: licensed }: { seats: number | null | undefined }): Re
   );
   return (
     <section className="card" aria-labelledby="seats-h">
-      <div className="row gap between wrap">
-        <h2 id="seats-h">Who is using the seats</h2>
-        <Button small busy={data.loading && !!data.data} onClick={() => void data.reload()}>
-          Refresh
-        </Button>
-      </div>
+      <h2 id="seats-h">Who is using the seats</h2>
       {data.data ? (
         <p className="small muted">
           <strong className="seat-count">
             {limit != null ? `${data.data.in_use} of ${limit} seats in use` : `${data.data.in_use} in use; this licence has no seat limit`}
           </strong>
-          . A seat is held by anyone who used the app in the last {data.data.idle_minutes} minutes. Someone idle longer
-          holds none until they are active again; signing out frees a seat at once.
+          . Anyone who used the app in the last {data.data.idle_minutes} minutes holds one; signing out frees it at once.
         </p>
       ) : null}
       <ErrorBox message={data.error} onRetry={() => void data.reload()} />
       {!data.data && data.loading ? <Loading /> : null}
-      {people.length ? (
-        <>
-          <div className="queue-tools user-tools">
-            <div className="search">
-              <label htmlFor="seat-search" className="sr-only">
-                Search people
-              </label>
-              <input
-                id="seat-search"
-                className="input"
-                type="search"
-                placeholder="Search name, username or device"
-                value={filter.q}
-                maxLength={100}
-                onChange={(e) => set({ q: e.target.value })}
-                onKeyDown={(e) => {
-                  if (e.key === 'Escape') set({ q: '' });
-                }}
-              />
-            </div>
-            <label className="sort">
-              <span className="muted small">Role</span>
-              <select className="input" value={filter.role} onChange={(e) => set({ role: e.target.value as SeatRole })}>
-                <option value="all">Everyone</option>
-                <option value="user">Users</option>
-                <option value="firm_admin">Firm Admins</option>
-              </select>
-            </label>
-            <label className="sort">
-              <span className="muted small">Sort</span>
-              <select className="input" value={current} onChange={(e) => set({ sort: seatSortFrom(e.target.value) })}>
-                {SEAT_SORTS.find((o) => o.value === current) ? null : <option value={current}>Column order</option>}
-                {SEAT_SORTS.map((o) => (
-                  <option key={o.value} value={o.value}>
-                    {o.label}
-                  </option>
-                ))}
-              </select>
-            </label>
-          </div>
-          <div className="chips user-chips" role="group" aria-label="Seat">
-            {SEAT_FILTERS.map((c) => {
-              const on = filter.seat === c.value;
-              return (
-                <button
-                  key={c.value}
-                  type="button"
-                  className={`chip${on ? ' chip-on' : ''}`}
-                  aria-pressed={on}
-                  title={c.title}
-                  onClick={() => set({ seat: c.value })}
-                >
-                  {c.label}
-                  <span className="chip-n">{counts[c.value]}</span>
-                </button>
-              );
-            })}
-            {isSeatFiltered(filter) ? (
-              <span className="user-shown muted small" role="status">
-                Showing {shown.length} of {people.length}
-                {' · '}
-                <button type="button" className="link" onClick={() => setFilter({ ...DEFAULT_SEAT_FILTER, sort: filter.sort })}>
-                  Clear filters
-                </button>
-              </span>
-            ) : null}
-          </div>
-        </>
-      ) : null}
-      {people.length && !shown.length ? (
-        <Empty>
-          Nobody matches these filters.{' '}
-          <button type="button" className="link" onClick={() => setFilter({ ...DEFAULT_SEAT_FILTER, sort: filter.sort })}>
-            Clear filters
-          </button>
-        </Empty>
-      ) : null}
+      <ListTools
+        search={{ label: 'Search people', placeholder: 'Name or device', value: filter.q, onChange: (q) => set({ q }) }}
+        tabs={{
+          label: 'Seat',
+          value: filter.seat,
+          options: SEAT_FILTERS.map((c) => ({ ...c, n: counts[c.value] })),
+          onChange: (seat) => set({ seat }),
+        }}
+        filters={
+          <>
+            <PickFilter
+              label="Role"
+              value={filter.role}
+              options={[
+                { value: 'all' as SeatRole, label: 'Everyone' },
+                { value: 'user', label: 'Users' },
+                { value: 'firm_admin', label: 'Firm Admins' },
+              ]}
+              onChange={(role) => set({ role })}
+            />
+            <PickSort value={seatSortValue(filter.sort)} options={SEAT_SORTS} onChange={(v) => set({ sort: seatSortFrom(v) })} />
+          </>
+        }
+        on={countOn(filter.role !== 'all')}
+        total={people.length}
+        shown={shown.length}
+        filtered={isSeatFiltered(filter)}
+        onClear={() => setFilter((f) => ({ ...DEFAULT_SEAT_FILTER, sort: f.sort }))}
+      />
+      {people.length && !shown.length ? <Empty>Nobody matches.</Empty> : null}
       {shown.length ? (
         <table className="table">
           <thead>
@@ -754,7 +539,7 @@ export function LicenseScreen(): ReactNode {
   const sig = authenticodeText(rel?.authenticode);
   return (
     <div>
-      <PageHeader title="Licence" />
+      <PageHeader title="Licence & updates" />
       <ErrorBox message={error ?? lic.error} />
       {!l && lic.loading ? <Loading /> : null}
       {l && st ? (
@@ -992,14 +777,14 @@ export function PrivacyScreen(): ReactNode {
   const d = p.data;
   return (
     <div>
-      <PageHeader title="Privacy & security" sub="What this installation keeps, and what (if anything) leaves it." />
+      <PageHeader title="Privacy" sub="What is kept on this server, and what (if anything) leaves it." />
       <ErrorBox message={p.error} onRetry={() => void p.reload()} />
       {!d && p.loading ? <Loading /> : null}
       {d ? (
         <>
           <div className="grid-3">
             <section className="card stat-card">
-              <h2>Telemetry</h2>
+              <h2>Usage tracking</h2>
               <p>{d.telemetry}</p>
             </section>
             <section className="card stat-card">
@@ -1007,7 +792,7 @@ export function PrivacyScreen(): ReactNode {
               <p>{d.ai_services}</p>
             </section>
             <section className="card stat-card">
-              <h2>Processing</h2>
+              <h2>Reading invoices</h2>
               <p>{d.processing}</p>
             </section>
           </div>
@@ -1031,8 +816,8 @@ export function PrivacyScreen(): ReactNode {
               <dd>{d.retention.policy}</dd>
               <dt>Backups</dt>
               <dd>{d.retention.backups}</dd>
-              <dt>Deleting one document</dt>
-              <dd>A Firm Admin can delete any document from the review screen, with a reason. It is recorded in the audit log without its contents.</dd>
+              <dt>Deleting one invoice</dt>
+              <dd>A Firm Admin can delete any invoice (the … menu), with a reason. It is recorded in the audit log without its contents.</dd>
             </dl>
           </section>
           <section className="card">

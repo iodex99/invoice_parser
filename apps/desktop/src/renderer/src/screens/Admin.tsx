@@ -1,25 +1,28 @@
 import type { Company, Role, TotpSetup, User } from '@invoice-parser/shared-types';
-import { useMemo, useState, type FormEvent, type ReactNode } from 'react';
+import { useId, useMemo, useState, type FormEvent, type ReactNode } from 'react';
 import { del, errorMessage, get, patch, post } from '../api';
 import {
   Button,
   Empty,
   ErrorBox,
-  IconButton,
   Loading,
   Modal,
   Notice,
   PageHeader,
   PromptDialog,
+  rowOpens,
   SelectField,
   SortHeading,
   TextField,
 } from '../components/ui';
+import { ListTools, PickFilter, PickSort } from '../components/ListTools';
+import { MenuButton } from '../components/Menu';
 import { MultiSelect } from '../components/MultiSelect';
 import { Icon } from '../components/Icon';
 import { useLoad } from '../hooks';
 import { companiesSummary, type Named } from '../lib/access';
 import { formatDateTime } from '../lib/format';
+import { countOn } from '../lib/listTools';
 import {
   DEFAULT_FILTER,
   NO_COMPANY,
@@ -43,8 +46,8 @@ import { BulkUsers } from './BulkUsers';
 // Staff do all the daily work; the Firm Admin also runs the installation. ("reviewer" accounts from before the
 // roles were merged have the same permissions as User and are shown as User.)
 const ROLES: { value: Role; label: string }[] = [
-  { value: 'user', label: 'User — upload, review, approve, Tally export, companies' },
-  { value: 'firm_admin', label: 'Firm Admin — also users, licence, backups, audit log' },
+  { value: 'user', label: 'User: does the daily work' },
+  { value: 'firm_admin', label: 'Firm Admin: also manages users, licence and backups' },
 ];
 const roleName = (r: Role): string => (r === 'firm_admin' ? 'Firm Admin' : 'User');
 
@@ -72,7 +75,7 @@ function CompanyTicks({
       onChange={onChange}
       noun="companies"
       placeholder="Choose one or more companies"
-      hint="They see only these companies: their invoices, batches and exports. Firm Admins see every company."
+      hint="They see only these companies: their invoices, uploads and exports. Firm Admins see every company."
       emptyText="No companies yet. Add one under Companies first."
     />
   );
@@ -89,9 +92,10 @@ function EditUserDialog({
   isMe: boolean;
   companies: Named[];
   onClose: () => void;
-  onSaved: () => void;
+  onSaved: (u: User) => void;
 }): ReactNode {
   const { notify } = useSession();
+  const formId = useId();
   const [name, setName] = useState(user.display_name);
   const [role, setRole] = useState<Role>(user.role === 'reviewer' ? 'user' : user.role);
   const [active, setActive] = useState(user.active);
@@ -114,9 +118,9 @@ function EditUserDialog({
     setBusy(true);
     setError(null);
     try {
-      await patch<User>(`/api/users/${user.id}`, change);
-      notify(`Saved ${user.username}.`, 'success');
-      onSaved();
+      const saved = await patch<User>(`/api/users/${user.id}`, change);
+      notify(`Saved ${user.display_name}.`, 'success');
+      onSaved(saved);
     } catch (err) {
       setError(errorMessage(err));
     } finally {
@@ -124,8 +128,19 @@ function EditUserDialog({
     }
   };
   return (
-    <Modal title={`Edit ${user.username}`} onClose={onClose}>
-      <form className="stack" onSubmit={(e) => void save(e)}>
+    <Modal
+      title={`Edit ${user.display_name}`}
+      onClose={onClose}
+      footer={
+        <>
+          <Button onClick={onClose}>Cancel</Button>
+          <Button type="submit" form={formId} variant="primary" busy={busy}>
+            Save
+          </Button>
+        </>
+      }
+    >
+      <form id={formId} className="stack" onSubmit={(e) => void save(e)}>
         <TextField label="Full name" value={name} onChange={setName} required maxLength={128} />
         <SelectField<Role> label="Role" value={role} onChange={setRole} options={ROLES} />
         <CompanyTicks role={role} companies={companies} selected={companyIds} onChange={setCompanyIds} />
@@ -144,19 +159,22 @@ function EditUserDialog({
             : 'When required, they cannot turn it off themselves.'}
         </p>
         <ErrorBox message={error} />
-        <div className="row gap">
-          <Button type="submit" variant="primary" busy={busy}>
-            Save
-          </Button>
-          <Button onClick={onClose}>Cancel</Button>
-        </div>
       </form>
     </Modal>
   );
 }
 
-function NewUserForm({ companies, onCreated }: { companies: Named[]; onCreated: () => void }): ReactNode {
+function NewUserDialog({
+  companies,
+  onCreated,
+  onClose,
+}: {
+  companies: Named[];
+  onCreated: () => void;
+  onClose: () => void;
+}): ReactNode {
   const { notify } = useSession();
+  const formId = useId();
   const [username, setUsername] = useState('');
   const [name, setName] = useState('');
   const [role, setRole] = useState<Role>('user');
@@ -182,11 +200,6 @@ function NewUserForm({ companies, onCreated }: { companies: Named[]; onCreated: 
         `Created ${username}. They must change the password${totpRequired ? ' and set up two-step sign-in' : ''} at first sign-in.`,
         'success',
       );
-      setUsername('');
-      setName('');
-      setPassword('');
-      setTotpRequired(false);
-      setCompanyIds([]);
       onCreated();
     } catch (err) {
       setError(errorMessage(err));
@@ -195,12 +208,25 @@ function NewUserForm({ companies, onCreated }: { companies: Named[]; onCreated: 
     }
   };
   return (
-    <form className="card" onSubmit={(e) => void submit(e)} aria-label="New user">
-      <h2>New user</h2>
-      <div className="grid-4">
-        <TextField label="Username" value={username} onChange={setUsername} required maxLength={64}
-          hint="lowercase, 3–64 characters" />
+    <Modal
+      title="New user"
+      onClose={onClose}
+      footer={
+        <>
+          <Button onClick={onClose}>Cancel</Button>
+          <Button type="submit" form={formId} variant="primary" busy={busy}>
+            Create user
+          </Button>
+        </>
+      }
+    >
+    <form id={formId} className="stack" onSubmit={(e) => void submit(e)}>
+      <div className="grid-2">
         <TextField label="Full name" value={name} onChange={setName} required maxLength={128} />
+        <TextField label="Username" value={username} onChange={setUsername} required maxLength={64}
+          hint="To sign in with. Small letters, at least 3." />
+      </div>
+      <div className="grid-2">
         <SelectField<Role> label="Role" value={role} onChange={setRole} options={ROLES} />
         <TextField label="Temporary password" type="password" value={password} onChange={setPassword} required
           maxLength={256} autoComplete="new-password" hint="At least 10 characters. Tell the person in person." />
@@ -211,149 +237,18 @@ function NewUserForm({ companies, onCreated }: { companies: Named[]; onCreated: 
         two-step sign-in (set up at first sign-in)
       </label>
       <ErrorBox message={error} />
-      <div className="form-actions">
-        <Button type="submit" variant="primary" busy={busy}>
-          Create user
-        </Button>
-      </div>
     </form>
-  );
-}
-
-/** Search, role, company and sort, with status chips that count within the other filters. */
-function UserFilters({
-  filter,
-  onChange,
-  users,
-  companies,
-  shown,
-}: {
-  filter: UserFilter;
-  onChange: (f: UserFilter) => void;
-  users: User[];
-  companies: Named[];
-  shown: number;
-}): ReactNode {
-  const counts = statusCounts(users, filter);
-  const set = (part: Partial<UserFilter>): void => onChange({ ...filter, ...part });
-  return (
-    <>
-      <div className="queue-tools user-tools">
-        <div className="search">
-          <label htmlFor="user-search" className="sr-only">
-            Search people
-          </label>
-          <input
-            id="user-search"
-            className="input"
-            type="search"
-            placeholder="Search name or username"
-            value={filter.q}
-            maxLength={100}
-            onChange={(e) => set({ q: e.target.value })}
-            onKeyDown={(e) => {
-              if (e.key === 'Escape') set({ q: '' });
-            }}
-          />
-        </div>
-        <label className="sort">
-          <span className="muted small">Role</span>
-          <select className="input" value={filter.role} onChange={(e) => set({ role: e.target.value as RoleFilter })}>
-            <option value="all">All roles</option>
-            <option value="user">User</option>
-            <option value="firm_admin">Firm Admin</option>
-          </select>
-        </label>
-        <label className="sort">
-          <span className="muted small">Company</span>
-          <select
-            className="input"
-            value={filter.company}
-            onChange={(e) => set({ company: e.target.value })}
-            title="Who sees the company: the people ticked for it and every Firm Admin"
-          >
-            <option value="">All companies</option>
-            {companies.map((c) => (
-              <option key={c.id} value={c.id}>
-                {c.name}
-              </option>
-            ))}
-            <option value={NO_COMPANY}>No companies yet</option>
-          </select>
-        </label>
-        <label className="sort">
-          <span className="muted small">Sort</span>
-          <select className="input" value={sortValue(filter.sort)} onChange={(e) => set({ sort: sortFrom(e.target.value) })}>
-            {SORTS.find((o) => o.value === sortValue(filter.sort)) ? null : (
-              <option value={sortValue(filter.sort)}>Column order</option>
-            )}
-            {SORTS.map((o) => (
-              <option key={o.value} value={o.value}>
-                {o.label}
-              </option>
-            ))}
-          </select>
-        </label>
-      </div>
-      <div className="chips user-chips" role="group" aria-label="Filter by status">
-        {STATUS_FILTERS.map((s) => {
-          const on = filter.status === s.value;
-          return (
-            <button
-              key={s.value}
-              type="button"
-              className={`chip${on ? ' chip-on' : ''}`}
-              aria-pressed={on}
-              onClick={() => set({ status: s.value })}
-            >
-              {s.label}
-              <span className="chip-n">{counts[s.value]}</span>
-            </button>
-          );
-        })}
-        {isFiltered(filter) ? (
-          <span className="user-shown muted small" role="status">
-            Showing {shown} of {users.length}
-            {' · '}
-            <button type="button" className="link" onClick={() => onChange({ ...DEFAULT_FILTER, sort: filter.sort })}>
-              Clear filters
-            </button>
-          </span>
-        ) : null}
-      </div>
-    </>
+    </Modal>
   );
 }
 
 export function UsersScreen(): ReactNode {
-  const { user: me, setUser, readOnly, notify } = useSession();
+  // people and sign-in can be managed also when the licence has lapsed (the server allows it)
+  const { user: me, setUser, notify } = useSession();
   const list = useLoad(() => get<User[]>('/api/users'), []);
   const companyList = useLoad(() => get<Company[]>('/api/companies'), []);
   const companies: Named[] = (companyList.data ?? []).map((c) => ({ id: c.id, name: c.name }));
   const [error, setError] = useState<string | null>(null);
-  const [requiring, setRequiring] = useState<string | null>(null);
-
-  const setRequired = async (u: User, required: boolean): Promise<void> => {
-    setRequiring(u.id);
-    setError(null);
-    try {
-      const saved = await patch<User>(`/api/users/${u.id}`, { totp_required: required });
-      notify(
-        required
-          ? saved.totp_enabled
-            ? `Two-step sign-in is now required for ${u.username}; they cannot turn it off.`
-            : `${u.username} must set up two-step sign-in before doing anything else.`
-          : `Two-step sign-in is optional for ${u.username} again.`,
-        'success',
-      );
-      if (u.id === me.id) setUser({ ...me, totp_required: saved.totp_required, totp_setup_required: saved.totp_setup_required });
-      await list.reload();
-    } catch (e) {
-      setError(errorMessage(e));
-    } finally {
-      setRequiring(null);
-    }
-  };
   const [resetFor, setResetFor] = useState<User | null>(null);
   const [totpFor, setTotpFor] = useState<User | null>(null);
   const [editing, setEditing] = useState<User | null>(null);
@@ -362,6 +257,8 @@ export function UsersScreen(): ReactNode {
   const [showBulk, setShowBulk] = useState(false);
   const [filter, setFilter] = useState<UserFilter>(DEFAULT_FILTER);
   const shown = useMemo(() => filterUsers(list.data ?? [], filter), [list.data, filter]);
+  const set = (part: Partial<UserFilter>): void => setFilter((f) => ({ ...f, ...part }));
+  const counts = statusCounts(list.data ?? [], filter);
   const sortBy = (by: SortColumn): void => setFilter((f) => ({ ...f, sort: toggleSort(f.sort, by) }));
   const [switching, setSwitching] = useState<string | null>(null);
   const [switchingOff, setSwitchingOff] = useState<User | null>(null);
@@ -389,34 +286,39 @@ export function UsersScreen(): ReactNode {
     <div>
       <PageHeader
         title="Users"
-        sub="People who can sign in to this server."
         actions={
-          !readOnly ? (
-            <>
-              <Button
-                onClick={() => {
-                  setShowBulk((v) => !v);
-                  setShowNew(false);
-                }}
-                aria-expanded={showBulk}
-              >
-                <Icon name="table" size={16} /> Add several users
-              </Button>
-              <Button
-                variant="primary"
-                onClick={() => {
-                  setShowNew((v) => !v);
-                  setShowBulk(false);
-                }}
-                aria-expanded={showNew}
-              >
-                {showNew ? 'Close' : 'New user'}
-              </Button>
-            </>
-          ) : null
+          <>
+            <Button
+              onClick={() => {
+                setShowBulk((v) => !v);
+                setShowNew(false);
+              }}
+              aria-expanded={showBulk}
+            >
+              <Icon name="table" size={16} /> Add several users
+            </Button>
+            <Button
+              variant="primary"
+              onClick={() => {
+                setShowNew(true);
+                setShowBulk(false);
+              }}
+            >
+              New user
+            </Button>
+          </>
         }
       />
-      {showNew ? <NewUserForm companies={companies} onCreated={() => void list.reload()} /> : null}
+      {showNew ? (
+        <NewUserDialog
+          companies={companies}
+          onClose={() => setShowNew(false)}
+          onCreated={() => {
+            setShowNew(false);
+            void list.reload();
+          }}
+        />
+      ) : null}
       {showBulk ? (
         <BulkUsers companies={companies} onCreated={() => void list.reload()} onClose={() => setShowBulk(false)} />
       ) : null}
@@ -445,8 +347,11 @@ export function UsersScreen(): ReactNode {
           isMe={editing.id === me.id}
           companies={companies}
           onClose={() => setEditing(null)}
-          onSaved={() => {
+          onSaved={(u) => {
             setEditing(null);
+            if (u.id === me.id) {
+              setUser({ ...me, display_name: u.display_name, totp_required: u.totp_required, totp_setup_required: u.totp_setup_required });
+            }
             void list.reload();
           }}
         />
@@ -475,24 +380,56 @@ export function UsersScreen(): ReactNode {
           }}
         >
           <p>
-            {deleting.display_name} will be signed out and will not be able to sign in again. Batches, exports and
-            reviews they did keep their name. The username can be given to someone new.
+            {deleting.display_name} will be signed out and will not be able to sign in again. Uploads, exports and
+            approvals they did keep their name. The username can be given to someone new.
           </p>
         </PromptDialog>
       ) : null}
       {list.loading && !list.data ? <Loading /> : null}
       {list.data?.length === 0 ? <Empty>No users.</Empty> : null}
       {list.data?.length ? (
-        <UserFilters filter={filter} onChange={setFilter} users={list.data} companies={companies} shown={shown.length} />
+        <ListTools
+          search={{ label: 'Search people', placeholder: 'Name or username', value: filter.q, onChange: (q) => set({ q }) }}
+          tabs={{
+            label: 'Status',
+            value: filter.status,
+            options: STATUS_FILTERS.map((x) => ({ ...x, n: counts[x.value] })),
+            onChange: (status) => set({ status }),
+          }}
+          filters={
+            <>
+              <PickFilter
+                label="Role"
+                value={filter.role}
+                options={[
+                  { value: 'all' as RoleFilter, label: 'All roles' },
+                  { value: 'user', label: 'User' },
+                  { value: 'firm_admin', label: 'Firm Admin' },
+                ]}
+                onChange={(role) => set({ role })}
+              />
+              <PickFilter
+                label="Company"
+                value={filter.company}
+                title="Who sees the company: the people ticked for it and every Firm Admin"
+                options={[
+                  { value: '', label: 'All companies' },
+                  ...companies.map((c) => ({ value: c.id, label: c.name })),
+                  { value: NO_COMPANY, label: 'No companies yet' },
+                ]}
+                onChange={(company) => set({ company })}
+              />
+              <PickSort value={sortValue(filter.sort)} options={SORTS} onChange={(v) => set({ sort: sortFrom(v) })} />
+            </>
+          }
+          on={countOn(filter.role !== 'all', !!filter.company)}
+          total={list.data.length}
+          shown={shown.length}
+          filtered={isFiltered(filter)}
+          onClear={() => setFilter((f) => ({ ...DEFAULT_FILTER, sort: f.sort }))}
+        />
       ) : null}
-      {list.data?.length && !shown.length ? (
-        <Empty>
-          No one matches these filters.{' '}
-          <button type="button" className="link" onClick={() => setFilter({ ...DEFAULT_FILTER, sort: filter.sort })}>
-            Clear filters
-          </button>
-        </Empty>
-      ) : null}
+      {list.data?.length && !shown.length ? <Empty>No one matches.</Empty> : null}
       {shown.length ? (
         <table className="table">
           <thead>
@@ -503,14 +440,21 @@ export function UsersScreen(): ReactNode {
               <SortHeading label="Status" state={ariaSort(filter.sort, 'status')} onSort={() => sortBy('status')} />
               <th>Two-step</th>
               <SortHeading label="Last sign-in" state={ariaSort(filter.sort, 'last')} onSort={() => sortBy('last')} />
-              <th className="right">Actions</th>
+              <th className="col-more">
+                <span className="sr-only">More</span>
+              </th>
             </tr>
           </thead>
           <tbody>
-            {shown.map((u) => (
-              <tr key={u.id} className={u.active ? undefined : 'row-muted'}>
+            {shown.map((u) => {
+              const row = rowOpens(() => setEditing(u));
+              return (
+              <tr key={u.id} {...row} className={`${row.className}${u.active ? '' : ' row-muted'}`}>
                 <td>
-                  {u.display_name} <span className="muted mono small">{u.username}</span>
+                  <button type="button" className="link row-name" onClick={() => setEditing(u)}>
+                    {u.display_name}
+                  </button>
+                  <span className="sub-line mono">{u.username}</span>
                   {u.must_change_password ? <span className="badge">Must change password</span> : null}
                 </td>
                 <td>{roleName(u.role)}</td>
@@ -533,7 +477,7 @@ export function UsersScreen(): ReactNode {
                       role="switch"
                       checked={u.active}
                       aria-label={`${u.display_name} can sign in`}
-                      disabled={readOnly || u.id === me.id || switching === u.id}
+                      disabled={u.id === me.id || switching === u.id}
                       onChange={(e) => (e.target.checked ? void setActive(u, true) : setSwitchingOff(u))}
                     />
                     <span className="switch-track" aria-hidden />
@@ -541,43 +485,27 @@ export function UsersScreen(): ReactNode {
                   </label>
                 </td>
                 <td>
-                  <div>
-                    {u.totp_enabled
-                      ? `On (${u.recovery_codes_left ?? 0} codes left)`
-                      : u.totp_required
-                        ? 'Not set up yet'
-                        : 'Off'}
-                  </div>
-                  <label className="check small" title="Require two-step sign-in for this person">
-                    <input
-                      type="checkbox"
-                      checked={u.totp_required}
-                      disabled={readOnly || requiring === u.id}
-                      onChange={(e) => void setRequired(u, e.target.checked)}
-                    />{' '}
-                    Required
-                  </label>
+                  {u.totp_enabled ? 'On' : u.totp_required ? 'Not set up yet' : 'Off'}
+                  {u.totp_required ? <span className="sub-line">Required</span> : null}
+                  {u.totp_enabled && (u.recovery_codes_left ?? 0) < 3 ? (
+                    <span className="sub-line">{u.recovery_codes_left ?? 0} recovery codes left</span>
+                  ) : null}
                 </td>
                 <td>{formatDateTime(u.last_login_at)}</td>
-                <td className="right nowrap">
-                  <Button small disabled={readOnly} onClick={() => setResetFor(u)}>
-                    Reset password…
-                  </Button>
-                  {u.totp_enabled ? (
-                    <Button small disabled={readOnly} onClick={() => setTotpFor(u)}>
-                      Reset two-step…
-                    </Button>
-                  ) : null}
-                  <span className="row-icons">
-                    <IconButton icon="edit" label={`Edit ${u.username}`} disabled={readOnly} onClick={() => setEditing(u)} />
-                    {u.id !== me.id ? (
-                      <IconButton icon="trash" danger label={`Delete ${u.username}`} disabled={readOnly}
-                        onClick={() => setDeleting(u)} />
-                    ) : null}
-                  </span>
+                <td className="col-more">
+                  <MenuButton
+                    label={`More for ${u.display_name}`}
+                    items={[
+                      { label: 'Edit…', icon: 'edit', onSelect: () => setEditing(u) },
+                      { label: 'Reset password…', icon: 'key', onSelect: () => setResetFor(u) },
+                      u.totp_enabled && { label: 'Reset two-step sign-in…', icon: 'lock', onSelect: () => setTotpFor(u) },
+                      u.id !== me.id && { label: 'Delete…', icon: 'trash', danger: true, onSelect: () => setDeleting(u) },
+                    ]}
+                  />
                 </td>
               </tr>
-            ))}
+              );
+            })}
           </tbody>
         </table>
       ) : null}
@@ -626,7 +554,7 @@ export function UsersScreen(): ReactNode {
 }
 
 function TotpSection(): ReactNode {
-  const { user, setUser, readOnly, notify } = useSession();
+  const { user, setUser, notify } = useSession();
   const [setup, setSetup] = useState<TotpSetup | null>(null);
   const [code, setCode] = useState('');
   const [codes, setCodes] = useState<string[] | null>(null);
@@ -694,7 +622,7 @@ function TotpSection(): ReactNode {
           {user.totp_required ? (
             <p className="small muted">Your Firm Admin requires two-step sign-in for your account.</p>
           ) : (
-            <Button disabled={readOnly} onClick={() => setDisabling(true)}>
+            <Button onClick={() => setDisabling(true)}>
               Turn off…
             </Button>
           )}
@@ -726,7 +654,7 @@ function TotpSection(): ReactNode {
       ) : (
         <>
           <p>Off. Two-step sign-in asks for a code from your phone in addition to your password.</p>
-          <Button variant="primary" busy={busy} disabled={readOnly && !user.totp_setup_required} onClick={() => void start()}>
+          <Button variant="primary" busy={busy} onClick={() => void start()}>
             Set up two-step sign-in
           </Button>
         </>
@@ -770,8 +698,6 @@ export function AccountScreen(): ReactNode {
           <dd className="mono">{user.username}</dd>
           <dt>Role</dt>
           <dd>{roleName(user.role)}</dd>
-          <dt>Permissions</dt>
-          <dd className="small">{user.permissions.map((p) => p.replace('_', ' ')).join(', ')}</dd>
           <dt>Last sign-in</dt>
           <dd>{formatDateTime(user.last_login_at)}</dd>
         </dl>

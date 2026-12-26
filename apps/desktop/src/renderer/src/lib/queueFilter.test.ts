@@ -8,6 +8,7 @@ import {
   toggleQueueSort,
   ariaQueueSort,
   queueFiltersOn,
+  otherParty,
 } from './queueFilter';
 
 // 15 Dec 2026, 00:30 in India (still 14 Dec in UTC)
@@ -83,5 +84,20 @@ describe('queue sort and filters', () => {
     expect(isQueueFiltered({ batchId: 'b1' })).toBe(true);
     expect(isQueueFiltered({ q: '  ' })).toBe(false);
     expect(queueFiltersOn({ q: 'abc', period: 'last_fy', dup: true })).toEqual(['search', 'invoice date', 'possible duplicates']);
+  });
+});
+
+describe('whose invoice it is', () => {
+  const d = { supplier: 'Acme Traders', buyer: 'Bharat Steel Pvt. Ltd.', category: null };
+  it('is the side that is not the client company, however its name is punctuated', () => {
+    expect(otherParty(d, 'BHARAT STEEL PVT LTD')).toBe('Acme Traders');
+    expect(otherParty(d, 'Acme Traders')).toBe('Bharat Steel Pvt. Ltd.');
+  });
+  it('goes by the type when neither name is the client, and by what was read when one is missing', () => {
+    expect(otherParty({ ...d, category: 'sales' }, 'Other Co')).toBe('Bharat Steel Pvt. Ltd.');
+    expect(otherParty({ ...d, category: 'purchase' }, 'Other Co')).toBe('Acme Traders');
+    expect(otherParty({ ...d, buyer: null, category: 'sales' }, 'Other Co')).toBe('Acme Traders');
+    // the client's own name is never shown as the other party
+    expect(otherParty({ ...d, supplier: null }, 'Bharat Steel Pvt Ltd')).toBeNull();
   });
 });

@@ -2,9 +2,9 @@
 import { createHash } from 'node:crypto';
 import { openAsBlob } from 'node:fs';
 import { stat, writeFile } from 'node:fs/promises';
-import { basename, extname, join } from 'node:path';
+import { basename, dirname, extname, join } from 'node:path';
 import { app, BrowserWindow, clipboard, dialog, ipcMain, shell, type IpcMainInvokeEvent } from 'electron';
-import type { ImportedPerson, TallyMastersSuggestion, UploadResult } from '@invoice-parser/shared-types';
+import type { Batch, ImportedPerson, TallyMastersSuggestion, UploadResult } from '@invoice-parser/shared-types';
 import {
   IpcValidationError,
   validateDroppedPaths,
@@ -13,6 +13,7 @@ import {
   validateRequest,
   validateSha256,
   validateString,
+  validateUploadTarget,
 } from '../shared/allowlist';
 import {
   CH,
@@ -22,9 +23,10 @@ import {
   type ExportPart,
   type TallyMastersOutcome,
   type UploadOutcome,
+  type UploadTarget,
   type UsersFileOutcome,
 } from '../shared/ipc';
-import { filenameFromDisposition } from '../shared/filename';
+import { filenameFromDisposition, freeName } from '../shared/filename';
 import { ApiClient, failure } from './api-client';
 import { isReleaseVersion, updatedAppPath } from './relaunch';
 
@@ -76,24 +78,24 @@ function handle(ctx: IpcContext, channel: string, fn: Handler): void {
   });
 }
 
-async function upload(ctx: IpcContext, batchId: string): Promise<Result<UploadOutcome>> {
+async function upload(ctx: IpcContext, target: UploadTarget): Promise<Result<UploadOutcome>> {
   const win = ctx.getWindow();
   if (!win) return failure(0, 'no_window', 'No window.');
   const pick = await dialog.showOpenDialog(win, {
-    title: 'Add invoices to the batch',
+    title: 'Choose invoices to upload',
     properties: ['openFile', 'multiSelections', 'dontAddToRecent'],
     filters: [{ name: 'Invoices (PDF or image)', extensions: UPLOAD_EXTENSIONS }],
   });
   if (pick.canceled || pick.filePaths.length === 0) {
     return { ok: true, status: 200, data: { cancelled: true, accepted: 0, rejected: [], failed: [] } };
   }
-  return sendFiles(ctx, win, batchId, pick.filePaths);
+  return sendFiles(ctx, win, target, pick.filePaths);
 }
 
 async function sendFiles(
   ctx: IpcContext,
   win: BrowserWindow,
-  batchId: string,
+  target: UploadTarget,
   filePaths: string[],
 ): Promise<Result<UploadOutcome>> {
   const outcome: UploadOutcome = { cancelled: false, accepted: 0, rejected: [], failed: [] };
@@ -108,6 +110,15 @@ async function sendFiles(
     }
   }
   if (paths.length === 0) return { ok: true, status: 200, data: outcome };
+  // a new upload is made only now that it has files, so changing one's mind leaves no empty one behind
+  let batchId: string;
+  if (typeof target === 'string') batchId = target;
+  else {
+    const made = await ctx.api.json<Batch>('POST', `/api/companies/${target.companyId}/batches`, { body: { name: target.name } });
+    if (!made.ok) return made;
+    batchId = made.data.id;
+    outcome.batch = { id: made.data.id, name: made.data.name };
+  }
   const total = paths.length;
   let sent = 0;
   const progress = (): void => win.webContents.send(CH.uploadProgress, { batchId, sent, total });
@@ -144,14 +155,12 @@ async function sendFiles(
 /** Files this app saved in this run; only these may be shown in Explorer (the renderer cannot name others). */
 const savedFiles = new Set<string>();
 
-async function saveExport(
+async function fetchExport(
   ctx: IpcContext,
   exportId: string,
   sha256: string | null,
   part: ExportPart,
-): Promise<Result<SaveOutcome>> {
-  const win = ctx.getWindow();
-  if (!win) return failure(0, 'no_window', 'No window.');
+): Promise<{ ok: true; buf: Buffer; name: string } | Extract<Result<never>, { ok: false }>> {
   const r = await ctx.api.raw('GET', `/api/exports/${exportId}/download`, {
     query: [['part', part]],
     timeoutMs: 10 * 60_000,
@@ -167,17 +176,60 @@ async function saveExport(
     }
   }
   const name = filenameFromDisposition(r.res.headers.get('content-disposition'), `Tally_export_${exportId.slice(0, 8)}.xlsx`);
-  const excel = name.toLowerCase().endsWith('.xlsx');
+  return { ok: true, buf, name };
+}
+
+async function saveExport(
+  ctx: IpcContext,
+  exportId: string,
+  sha256: string | null,
+  part: ExportPart,
+  mastersSha256: string | null,
+): Promise<Result<SaveOutcome>> {
+  const win = ctx.getWindow();
+  if (!win) return failure(0, 'no_window', 'No window.');
+  // both files are fetched and checked before the person is asked where to save them
+  const file = await fetchExport(ctx, exportId, sha256, part);
+  if (!file.ok) return file;
+  const masters = mastersSha256 && part === 'vouchers' ? await fetchExport(ctx, exportId, mastersSha256, 'masters') : null;
+  if (masters && !masters.ok) return masters;
+  const excel = file.name.toLowerCase().endsWith('.xlsx');
   const choice = await dialog.showSaveDialog(win, {
-    title: part === 'masters' ? 'Save the masters file' : excel ? 'Save Tally import file' : 'Save Tally import package',
-    defaultPath: join(app.getPath('downloads'), name),
+    title: masters
+      ? 'Save the vouchers file (the masters file is saved next to it)'
+      : part === 'masters'
+        ? 'Save the masters file'
+        : excel
+          ? 'Save the Excel file for Tally'
+          : 'Save Tally import package',
+    defaultPath: join(app.getPath('downloads'), file.name),
     filters: [excel ? { name: 'Excel workbook', extensions: ['xlsx'] } : { name: 'Zip package', extensions: ['zip'] }],
     properties: ['showOverwriteConfirmation', 'dontAddToRecent'],
   });
   if (choice.canceled || !choice.filePath) return { ok: true, status: 200, data: { cancelled: true } };
-  await writeFile(choice.filePath, buf);
+  await writeFile(choice.filePath, file.buf);
   savedFiles.add(choice.filePath);
-  return { ok: true, status: 200, data: { cancelled: false, path: choice.filePath } };
+  if (!masters) return { ok: true, status: 200, data: { cancelled: false, path: choice.filePath } };
+  // nobody was asked about replacing this one, so it never does: "… (2).xlsx" when the name is taken
+  const folder = dirname(choice.filePath);
+  const name = await freeName(masters.name, (n) =>
+    stat(join(folder, n)).then(
+      () => true,
+      () => false,
+    ),
+  );
+  const mastersPath = join(folder, name);
+  try {
+    await writeFile(mastersPath, masters.buf, { flag: 'wx' });
+  } catch {
+    return failure(
+      0,
+      'masters_not_saved',
+      `The vouchers file was saved as ${choice.filePath}, but the masters file could not be saved next to it. Open How to import it, in the ⋯ menu of this export, and click Download masters file.`,
+    );
+  }
+  savedFiles.add(mastersPath);
+  return { ok: true, status: 200, data: { cancelled: false, path: choice.filePath, mastersPath } };
 }
 
 /**
@@ -301,16 +353,22 @@ export function registerIpc(ctx: IpcContext): void {
     pageImage(ctx, validateId(docId), validateInt(page, 0, 10_000), validateInt(dpi, 50, 200)),
   );
 
-  handle(ctx, CH.upload, async (_e, batchId) => upload(ctx, validateId(batchId)));
+  handle(ctx, CH.upload, async (_e, target) => upload(ctx, validateUploadTarget(target)));
 
-  handle(ctx, CH.uploadPaths, async (_e, batchId, paths) => {
+  handle(ctx, CH.uploadPaths, async (_e, target, paths) => {
     const win = ctx.getWindow();
     if (!win) return failure(0, 'no_window', 'No window.');
-    return sendFiles(ctx, win, validateId(batchId), validateDroppedPaths(paths, 5 * MAX_FILES));
+    return sendFiles(ctx, win, validateUploadTarget(target), validateDroppedPaths(paths, 5 * MAX_FILES));
   });
 
-  handle(ctx, CH.saveExport, async (_e, exportId, sha256, part) =>
-    saveExport(ctx, validateId(exportId), validateSha256(sha256), part === 'masters' ? 'masters' : 'vouchers'),
+  handle(ctx, CH.saveExport, async (_e, exportId, sha256, part, mastersSha256) =>
+    saveExport(
+      ctx,
+      validateId(exportId),
+      validateSha256(sha256),
+      part === 'masters' ? 'masters' : 'vouchers',
+      validateSha256(mastersSha256),
+    ),
   );
 
   handle(ctx, CH.showSavedFile, async (_e, path) => {

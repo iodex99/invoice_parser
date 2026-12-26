@@ -53,6 +53,13 @@ const PATHS = {
   rupee: 'M7 5h10M7 9h10M14.5 5c2.5 0 2.5 8-3 8H8l7 6',
   bolt: 'M13 3 5 13.5h6L10 21l8-10.5h-6z',
   filter: 'M4 5h16l-6 7.5V19l-4 2v-8.5z',
+  more: 'M5.5 12h.01M12 12h.01M18.5 12h.01',
+  settings: 'M4 7h9M17 7h3M4 17h3M11 17h9M15 9a2 2 0 1 0 0-4 2 2 0 0 0 0 4zM9 19a2 2 0 1 0 0-4 2 2 0 0 0 0 4z',
+  phone: 'M8 2.5h8a1.5 1.5 0 0 1 1.5 1.5v16a1.5 1.5 0 0 1-1.5 1.5H8A1.5 1.5 0 0 1 6.5 20V4A1.5 1.5 0 0 1 8 2.5zM11 18.5h2',
+  pause: 'M9 5v14M15 5v14',
+  play: 'M7 4.5v15l12-7.5z',
+  undo: 'M8 5 4 9l4 4M4 9h10a6 6 0 0 1 0 12h-3',
+  split: 'M12 3v18M5 7l-2 5 2 5M19 7l2 5-2 5',
 } as const;
 
 export type IconName = keyof typeof PATHS;

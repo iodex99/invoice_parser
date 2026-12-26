@@ -129,7 +129,7 @@ export function CommandPalette({
             value={query}
             onChange={(e) => setQuery(e.target.value)}
             onKeyDown={onKey}
-            placeholder="Type a screen, an action, or search invoices by number, party, GSTIN or amount…"
+            placeholder="Invoice number, party, GSTIN, amount, or a screen…"
             role="combobox"
             aria-expanded="true"
             aria-controls={listId}

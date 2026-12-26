@@ -24,11 +24,14 @@ import { Button, DOC_STATUS_LABEL, ErrorBox, Loading, Modal, Notice, SelectField
 export function PhoneCaptureDialog({
   companyId,
   batchId,
+  batchName,
   onClose,
   onOpenBatch,
 }: {
   companyId: string;
   batchId: string | null;
+  /** The name for a new upload; without one the server names it. */
+  batchName?: string;
   onClose: () => void;
   onOpenBatch: (batchId: string) => void;
 }): ReactNode {
@@ -51,8 +54,9 @@ export function PhoneCaptureDialog({
     try {
       const s = await post<CaptureSessionView>('/api/capture-sessions', {
         company_id: companyId,
-        // a new code after one ended keeps adding to the same batch
+        // a new code after one ended keeps adding to the same upload
         batch_id: batchId ?? session?.batch_id ?? null,
+        ...(!batchId && !session && batchName ? { batch_name: batchName } : {}),
         minutes: Number(minutes),
         ...(config?.code_required ? { code: code.replace(/\s/g, '') } : {}),
       });
@@ -135,19 +139,19 @@ export function PhoneCaptureDialog({
 
   return (
     <Modal
-      title="Photograph invoices with a phone"
+      title="Use a phone as the scanner"
       onClose={onClose}
       wide
       footer={
         <>
           {session ? (
             <Button variant="ghost" onClick={() => onOpenBatch(session.batch_id)}>
-              Open the batch
+              See the invoices
             </Button>
           ) : null}
           {open ? (
             <Button busy={busy} onClick={() => void closeCode()}>
-              Close the code
+              Stop the code
             </Button>
           ) : config?.enabled && !preparing ? (
             <Button onClick={() => setPreparing(true)}>Make a new code</Button>
@@ -164,14 +168,13 @@ export function PhoneCaptureDialog({
         <Notice kind="warning">
           <strong>Phone capture is not set up on this server.</strong>{' '}
           {config.problem ?? 'An administrator turns it on by giving the server’s office-network address.'} See
-          Help → Phone capture.
+          Help.
         </Notice>
       ) : null}
       {config?.enabled && preparing ? (
         <form className="stack capture-prepare" onSubmit={(e) => void start(e)}>
           <p>
-            The phone scans a QR code to send photos to this server. Choose how long the code should work; it stops
-            sooner if you close this window.
+            A phone on the office Wi-Fi scans a QR code and sends photos straight to this server. No app is needed.
           </p>
           <SelectField
             label="Keep the code working for"
@@ -211,7 +214,7 @@ export function PhoneCaptureDialog({
             {open ? <div className="capture-timer">{countdown(session.ends_at, now)}</div> : null}
             {open ? (
               <p className="small muted capture-caption">
-                Works for one phone, until the time runs out or this window closes.
+                For one phone, until the time runs out or you close this window.
               </p>
             ) : (
               <p className="small muted capture-caption">{endedReason(session)}</p>
@@ -247,8 +250,7 @@ export function PhoneCaptureDialog({
               </ul>
             )}
             <p className="small muted capture-note">
-              Photos travel only over the office network to this server, encrypted by the phone. Nothing goes to the
-              internet.
+              Photos go only to this server, over the office network. Nothing goes to the internet.
             </p>
           </div>
         </div>

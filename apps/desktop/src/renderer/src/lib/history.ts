@@ -54,25 +54,25 @@ export function leave(nav: Nav, to: Route): Nav {
 }
 
 const LABEL: Record<Route['name'], string> = {
-  dashboard: 'Dashboard',
+  dashboard: 'Home',
   companies: 'Companies',
-  batches: 'Batches & upload',
-  queue: 'Document queue',
+  batches: 'Upload',
+  queue: 'Invoices',
   review: 'the invoice',
-  exports: 'Tally exports',
+  exports: 'Export to Tally',
   users: 'Users',
   account: 'My account',
   audit: 'Audit log',
   backups: 'Backups',
-  license: 'Licence',
-  privacy: 'Privacy & security',
+  license: 'Licence & updates',
+  privacy: 'Privacy',
   help: 'Help',
 };
 
 /** What a Back button says it returns to. */
 export function routeLabel(r: Route): string {
   if (r.name === 'companies' && r.edit) return r.edit === 'new' ? 'the new company' : 'the company';
-  if (r.name === 'queue' && r.batchId) return 'the batch';
+  if (r.name === 'queue' && r.batchId) return 'the upload';
   if (r.name === 'help' && r.guide) return 'the how-to';
   return LABEL[r.name];
 }

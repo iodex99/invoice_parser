@@ -10,9 +10,10 @@ import {
   validateInt,
   validateRequest,
   validateSha256,
+  validateUploadTarget,
 } from './allowlist';
 import { ApiBaseError, DEFAULT_API_URL, resolveApiBase } from './api-base';
-import { filenameFromDisposition } from './filename';
+import { filenameFromDisposition, freeName } from './filename';
 
 const ID = '0123456789abcdef0123456789abcdef';
 
@@ -163,6 +164,13 @@ describe('argument validators', () => {
     }
     expect(() => validateDroppedPaths(['C:\\a.pdf', 'C:\\b.pdf'], 1)).toThrow();
   });
+  it('where files go: an upload, or a company and a name for a new one', () => {
+    expect(validateUploadTarget(ID)).toBe(ID);
+    expect(validateUploadTarget({ companyId: ID, name: ' April bills ' })).toEqual({ companyId: ID, name: 'April bills' });
+    for (const bad of [null, '../x', {}, { companyId: 'a/b', name: 'a' }, { companyId: ID, name: '  ' }, { companyId: ID, name: 'x'.repeat(300) }]) {
+      expect(() => validateUploadTarget(bad)).toThrow(IpcValidationError);
+    }
+  });
   it('strips session secrets from responses', () => {
     expect(stripSecrets({ token: 't', mfa_token: 'm', user: { id: '1' } })).toEqual({ user: { id: '1' } });
     expect(stripSecrets([1, 2])).toEqual([1, 2]);
@@ -170,6 +178,13 @@ describe('argument validators', () => {
 });
 
 describe('export file names', () => {
+  it('never replaces a file nobody was asked about', async () => {
+    const there = new Set(['Masters.xlsx', 'Masters (2).xlsx']);
+    const taken = async (n: string): Promise<boolean> => there.has(n);
+    expect(await freeName('Masters.xlsx', taken)).toBe('Masters (3).xlsx');
+    expect(await freeName('Other.xlsx', taken)).toBe('Other.xlsx');
+    await expect(freeName('x.xlsx', async () => true)).rejects.toThrow();
+  });
   it('uses the server name when safe', () => {
     expect(filenameFromDisposition('attachment; filename="Tally_Acme_20240401_1200.zip"', 'x.zip')).toBe(
       'Tally_Acme_20240401_1200.zip',

@@ -454,7 +454,7 @@ def test_review_asks_for_the_line_rates_the_export_needs(api: Api, synth: Module
     synth.render(spec, pdf)
     d = api.upload(c["id"], pdf)
     refused = [i for i in d["extraction"]["issues"] if i["code"] == "export_refused"]
-    assert d["status"] == "blocked" and refused and "Enter the GST rate" in refused[0]["message"]
+    assert d["status"] == "blocked" and refused and "Type the GST %" in refused[0]["message"]
     assert refused[0]["fields"] == [f"items.{n}.gst_rate" for n in range(len(spec.items))]
     r = api.c.post(f"/api/documents/{d['id']}/approve", headers=api.h, json={"version": d["version"]})
     assert r.status_code == 409  # not approved while the export would leave it out
@@ -479,7 +479,7 @@ def test_review_asks_for_the_line_rates_the_export_needs(api: Api, synth: Module
     assert r.status_code == 409, r.text
     detail = r.json()["detail"]
     assert detail["code"] == "nothing_to_export" and detail["held_back"] == 1
-    assert "can go into Tally yet" in detail["message"] and "Enter the GST rate" in detail["message"]
+    assert "can go into Tally yet" in detail["message"] and "Type the GST %" in detail["message"]
     assert api.get(f"/documents/{d2['id']}")["status"] == "approved"  # still waiting, not lost
 
 

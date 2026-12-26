@@ -1,5 +1,6 @@
 import type { DocumentStatus, FieldStatus, Method } from '@invoice-parser/shared-types';
 import { Fragment, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
+import { ListTools, PickFilter } from '../components/ListTools';
 import { Button, DocStatusBadge, Empty, FieldStatusBadge, Kbd, MethodTag, PageHeader } from '../components/ui';
 import {
   boldRuns,
@@ -12,7 +13,6 @@ import {
   topicCounts,
   type GlossEntry,
   type GlossFilter,
-  type GlossSort,
   type GlossTopic,
   type GlossTopicId,
 } from '../lib/glossary';
@@ -27,8 +27,8 @@ import {
   type Guide,
   type GuideFilter,
   type GuideScreen,
-  type GuideSort,
 } from '../lib/guides';
+import { countOn } from '../lib/listTools';
 import { useSession } from '../state/session';
 
 function GuideItem({ g, open }: { g: Guide; open: boolean }): ReactNode {
@@ -68,58 +68,32 @@ function HowTo({ guide }: { guide?: string }): ReactNode {
   return (
     <section className="card" aria-labelledby="h-howto">
       <h2 id="h-howto">How to…</h2>
-      <div className="queue-tools user-tools">
-        <div className="search">
-          <label htmlFor="guide-search" className="sr-only">
-            Search the how-to guides
-          </label>
-          <input
-            id="guide-search"
-            className="input"
-            type="search"
-            placeholder="Search the guides, e.g. tally masters"
-            value={filter.q}
-            maxLength={100}
-            onChange={(e) => set({ q: e.target.value })}
-            onKeyDown={(e) => {
-              if (e.key === 'Escape') set({ q: '' });
-            }}
-          />
-        </div>
-        <label className="sort">
-          <span className="muted small">Screen</span>
-          <select className="input" value={filter.screen} onChange={(e) => set({ screen: e.target.value as GuideScreen | '' })}>
-            <option value="">Every screen</option>
-            {filter.screen && !screens.some(([s]) => s === filter.screen) ? (
-              <option value={filter.screen}>{GUIDE_SCREEN_LABEL[filter.screen]} (0)</option>
-            ) : null}
-            {screens.map(([s, n]) => (
-              <option key={s} value={s}>
-                {GUIDE_SCREEN_LABEL[s]} ({n})
-              </option>
-            ))}
-          </select>
-        </label>
-        <label className="sort">
-          <span className="muted small">Sort</span>
-          <select className="input" value={filter.sort} onChange={(e) => set({ sort: e.target.value as GuideSort })}>
-            {GUIDE_SORTS.map((o) => (
-              <option key={o.value} value={o.value}>
-                {o.label}
-              </option>
-            ))}
-          </select>
-        </label>
-      </div>
-      {isGuideFiltered(filter) ? (
-        <p className="muted small" role="status">
-          Showing {guides.length} of {all}
-          {' · '}
-          <button type="button" className="link" onClick={() => setFilter({ ...DEFAULT_GUIDE_FILTER, sort: filter.sort })}>
-            Clear filters
-          </button>
-        </p>
-      ) : null}
+      <ListTools
+        always
+        search={{ label: 'Search the how-to guides', placeholder: 'What do you want to do?', value: filter.q, onChange: (q) => set({ q }) }}
+        filters={
+          <>
+            <PickFilter
+              label="Screen"
+              value={filter.screen}
+              options={[
+                { value: '' as GuideScreen | '', label: 'Every screen' },
+                ...(filter.screen && !screens.some(([x]) => x === filter.screen)
+                  ? [{ value: filter.screen, label: `${GUIDE_SCREEN_LABEL[filter.screen]} (0)` }]
+                  : []),
+                ...screens.map(([x, n]) => ({ value: x, label: `${GUIDE_SCREEN_LABEL[x]} (${n})` })),
+              ]}
+              onChange={(screen) => set({ screen })}
+            />
+            <PickFilter label="Sort by" value={filter.sort} options={GUIDE_SORTS} onChange={(sort) => set({ sort })} />
+          </>
+        }
+        on={countOn(!!filter.screen)}
+        total={all}
+        shown={guides.length}
+        filtered={isGuideFiltered(filter)}
+        onClear={() => setFilter((f) => ({ ...DEFAULT_GUIDE_FILTER, sort: f.sort }))}
+      />
       {guides.length ? (
         guides.map((g) => <GuideItem key={g.id} g={g} open={g.id === guide} />)
       ) : (
@@ -144,7 +118,7 @@ function TopicNote({ id }: { id: GlossTopicId }): ReactNode {
           <>
             ; see{' '}
             <button type="button" className="link" onClick={() => navigate({ name: 'privacy' })}>
-              Privacy & security
+              Privacy
             </button>
           </>
         ) : null}
@@ -234,70 +208,28 @@ function GoodToKnow(): ReactNode {
   const clear = (): void => setFilter({ ...DEFAULT_GLOSS_FILTER, sort: filter.sort });
   return (
     <section className="card" aria-labelledby="h-more">
-      <h2 id="h-more">Good to know</h2>
-      <div className="queue-tools user-tools">
-        <div className="search">
-          <label htmlFor="gloss-search" className="sr-only">
-            Search the glossary
-          </label>
-          <input
-            id="gloss-search"
-            className="input"
-            type="search"
-            placeholder="Search the glossary, e.g. blocked or learned"
-            value={filter.q}
-            maxLength={100}
-            onChange={(e) => set({ q: e.target.value })}
-            onKeyDown={(e) => {
-              if (e.key === 'Escape') set({ q: '' });
-            }}
-          />
-        </div>
-        <label className="sort">
-          <span className="muted small">Sort</span>
-          <select className="input" value={filter.sort} onChange={(e) => set({ sort: e.target.value as GlossSort })}>
-            {GLOSS_SORTS.map((o) => (
-              <option key={o.value} value={o.value}>
-                {o.label}
-              </option>
-            ))}
-          </select>
-        </label>
-      </div>
-      <div className="chips user-chips" role="group" aria-label="Topic">
-        {[{ id: 'all' as const, chip: 'All' }, ...GLOSS_TOPICS].map((t) => {
-          const on = filter.topic === t.id;
-          return (
-            <button
-              key={t.id}
-              type="button"
-              className={`chip${on ? ' chip-on' : ''}`}
-              aria-pressed={on}
-              onClick={() => set({ topic: t.id })}
-            >
-              {t.chip}
-              <span className="chip-n">{counts[t.id]}</span>
-            </button>
-          );
-        })}
-        {filtered ? (
-          <span className="user-shown muted small" role="status">
-            Showing {shown} of {GLOSSARY.length}
-            {' · '}
-            <button type="button" className="link" onClick={clear}>
-              Clear filters
-            </button>
-          </span>
-        ) : null}
-      </div>
-      {groups.length === 0 ? (
-        <Empty>
-          Nothing in the glossary matches these filters.{' '}
-          <button type="button" className="link" onClick={clear}>
-            Clear filters
-          </button>
-        </Empty>
-      ) : null}
+      <h2 id="h-more">What the words mean</h2>
+      <ListTools
+        always
+        search={{ label: 'Search the glossary', placeholder: 'A word or a label', value: filter.q, onChange: (q) => set({ q }) }}
+        filters={
+          <>
+            <PickFilter
+              label="Topic"
+              value={filter.topic}
+              options={[{ id: 'all' as const, chip: 'All' }, ...GLOSS_TOPICS].map((t) => ({ value: t.id, label: `${t.chip} (${counts[t.id]})` }))}
+              onChange={(topic) => set({ topic })}
+            />
+            <PickFilter label="Sort by" value={filter.sort} options={GLOSS_SORTS} onChange={(sort) => set({ sort })} />
+          </>
+        }
+        on={countOn(filter.topic !== 'all')}
+        total={GLOSSARY.length}
+        shown={shown}
+        filtered={filtered}
+        onClear={clear}
+      />
+      {groups.length === 0 ? <Empty>Nothing matches.</Empty> : null}
       {groups.map(({ topic, entries }) => (
         // opened while filtering, so what was found is in view; closed again when the filters are cleared
         <details key={`${topic.id}${filtered ? '-found' : ''}`} className="guide" id={`h-${topic.id}`} open={filtered || undefined}>
@@ -316,7 +248,7 @@ function GoodToKnow(): ReactNode {
 export function HelpScreen({ guide }: { guide?: string }): ReactNode {
   return (
     <div className="help">
-      <PageHeader title="Help" sub="Short how-tos, and what the labels mean" />
+      <PageHeader title="Help" />
       <HowTo guide={guide} />
       <GoodToKnow />
     </div>

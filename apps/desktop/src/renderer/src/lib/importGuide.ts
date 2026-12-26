@@ -96,7 +96,7 @@ export function importSteps(e: ExportRecord, companyName: string): ImportStep[] 
       key: 'masters',
       title: `Make sure the ${n(total, 'master')} the file uses exist`,
       detail:
-        'They were not checked, because the company has no Tally files. Details lists them. Add the client’s Tally files to the company (Companies, then the pencil) to have them checked next time.',
+        'They were not checked, because the company has no Tally files. Details lists them. Add the client’s Tally files to the company (Companies, the company, Tally files) to have them checked next time.',
     });
   }
   steps.push({
@@ -138,12 +138,3 @@ export const IMPORT_PROBLEMS: { problem: string; fix: string }[] = [
     fix: 'Import the .xlsx file exactly as downloaded, in TallyPrime 4.0 or later (earlier releases cannot import Excel files).',
   },
 ];
-
-export type ExportStage = 'make' | 'download' | 'import';
-
-/** Which of the three steps (make the file, download it, import it) to point at now. */
-export function exportStage(approved: number, latest: ExportRecord | null, downloaded: ReadonlySet<string>): ExportStage {
-  if (latest && latest.exported > 0 && !downloaded.has(latest.id)) return 'download';
-  if (approved > 0 || !latest) return 'make';
-  return 'import';
-}
